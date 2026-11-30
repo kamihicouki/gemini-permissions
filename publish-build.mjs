@@ -1,6 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,6 +40,29 @@ function resolveBranchName() {
   }
 }
 
+function resolveDriveRepoDir() {
+  if (process.env.GEMINI_PERMISSIONS_SKIP_DRIVE === "1") return null;
+  const home = homedir();
+  const candidates = [
+    process.env.GEMINI_PERMISSIONS_DRIVE_DIR,
+    join(home, "Library/CloudStorage/GoogleDrive-kamihicouki@gmail.com/My Drive/repo/gemini-permissions"),
+    join(home, "Library/CloudStorage/GoogleDrive-kamihicouki@gmail.com/マイドライブ/repo/gemini-permissions")
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (existsSync(dir)) return dir;
+  }
+  return null;
+}
+
+function writeBuildBundle(targetDir, runtimeFiles, buildInfo) {
+  rmSync(targetDir, { recursive: true, force: true });
+  mkdirSync(targetDir, { recursive: true });
+  for (const name of runtimeFiles) {
+    copyFileSync(join(baseDir, name), join(targetDir, name));
+  }
+  writeFileSync(join(targetDir, "build-info.json"), buildInfo);
+}
+
 const runtimeFiles = ["manifest.json", "background.js", "content.js", "popup.html", "popup.css", "popup.js"];
 const files = {};
 for (const name of runtimeFiles) {
@@ -50,11 +83,17 @@ renameSync(temporary, marker);
 const branch = resolveBranchName();
 const safeBranch = branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "default";
 const distBranchDir = join(baseDir, "dist", safeBranch);
-rmSync(distBranchDir, { recursive: true, force: true });
-mkdirSync(distBranchDir, { recursive: true });
-for (const name of runtimeFiles) {
-  copyFileSync(join(baseDir, name), join(distBranchDir, name));
-}
-writeFileSync(join(distBranchDir, "build-info.json"), buildInfo);
+writeBuildBundle(distBranchDir, runtimeFiles, buildInfo);
 
-console.log(`ビルド ${manifest.version} を登録し、dist/${safeBranch}/ へ出力しました。`);
+// Google Drive マウント先が存在する場合は dist/<branch>/ を自動ミラーリング
+const driveRepoDir = resolveDriveRepoDir();
+if (driveRepoDir) {
+  const sameDirectory = realpathSync(driveRepoDir) === realpathSync(baseDir);
+  const driveDistBranchDir = join(driveRepoDir, "dist", safeBranch);
+  if (!sameDirectory) {
+    writeBuildBundle(driveDistBranchDir, runtimeFiles, buildInfo);
+  }
+  console.log(`ビルド ${manifest.version} を登録し、dist/${safeBranch}/ および Google Drive (${driveDistBranchDir}) へ反映しました。`);
+} else {
+  console.log(`ビルド ${manifest.version} を登録し、dist/${safeBranch}/ へ出力しました。`);
+}

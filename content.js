@@ -10,6 +10,15 @@
   const reportedHeldReasons = new WeakMap();
   const inFlightKeys = new Set();
   const instanceId = crypto.randomUUID();
+  const observedAttributes = [
+    "disabled",
+    "hidden",
+    "aria-disabled",
+    "class",
+    "inert",
+    "style",
+    "aria-label"
+  ];
   let lastCardId = 0;
   let dashboardMonitoring = false;
   let monitorRevision = 0;
@@ -19,10 +28,13 @@
     targets: []
   };
   let timer;
+  let fallbackScanInterval;
+  let microtaskScheduled = false;
+  let lastObservedHref = location.href;
   let lastStatus;
   let evaluating = false;
   let pendingEvaluate = false;
-  const observer = new MutationObserver(scheduleReport);
+  const observer = new MutationObserver(onDomMutation);
 
   function currentUrl() {
     return /^(?:\/u\/\d+)?\/app\/[^/]+\/?$/.test(location.pathname) ? location.href : null;
@@ -41,15 +53,34 @@
     return autoApprovalConfig.targets.some((target) => target?.id === cid && target.watching === true);
   }
 
+  function syncFallbackScanner() {
+    const shouldPoll = isTargetConversation();
+    if (shouldPoll && fallbackScanInterval === undefined) {
+      fallbackScanInterval = setInterval(() => {
+        if (location.href !== lastObservedHref) {
+          onUrlChanged();
+          return;
+        }
+        if (isTargetConversation()) {
+          void evaluateAutoApproval();
+        }
+      }, 2500);
+    } else if (!shouldPoll && fallbackScanInterval !== undefined) {
+      clearInterval(fallbackScanInterval);
+      fallbackScanInterval = undefined;
+    }
+  }
+
   function syncObserver() {
     const active = dashboardMonitoring || isTargetConversation();
+    syncFallbackScanner();
     if (active) {
       observer.observe(document.documentElement, {
         subtree: true,
         childList: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ["disabled", "hidden", "aria-disabled", "class"]
+        attributeFilter: observedAttributes
       });
       scheduleReport();
     } else {
@@ -59,15 +90,50 @@
     }
   }
 
-  function onPopState() {
+  function onUrlChanged() {
+    lastObservedHref = location.href;
     lastStatus = undefined;
     syncObserver();
     scheduleReport();
   }
 
+  function onVisibilityChange() {
+    if (dashboardMonitoring || isTargetConversation()) {
+      scheduleReport();
+    }
+  }
+
+  function onDomMutation() {
+    if (location.href !== lastObservedHref) {
+      onUrlChanged();
+      return;
+    }
+    scheduleReport();
+  }
+
+  function scheduleImmediateAutoApproval() {
+    if (microtaskScheduled || !isTargetConversation()) return;
+    microtaskScheduled = true;
+    queueMicrotask(() => {
+      microtaskScheduled = false;
+      if (isTargetConversation()) {
+        void evaluateAutoApproval();
+      }
+    });
+  }
+
   function scheduleReport() {
-    const active = dashboardMonitoring || isTargetConversation();
-    if (!active || timer !== undefined) return;
+    const targetActive = isTargetConversation();
+    const active = dashboardMonitoring || targetActive;
+    if (!active) return;
+
+    // バックグラウンドタブでは setTimeout が Chrome にスロットリングされるため、
+    // Mutation 検知直後のマイクロタスクでも即座に自動承認判定を走らせる。
+    if (targetActive && document.visibilityState !== "visible") {
+      scheduleImmediateAutoApproval();
+    }
+
+    if (timer !== undefined) return;
     timer = setTimeout(() => {
       timer = undefined;
       if (dashboardMonitoring) {
@@ -132,9 +198,16 @@
   }
 
   function isAvailable(button) {
-    return button && !button.closest("[hidden], [inert], [aria-disabled='true']") &&
+    // バックグラウンド（非表示）タブでは Chromium が CSS / Web Animations API の
+    // フェードイン（opacity: 0 → 1）を t=0 で凍結するため、非表示時は opacityProperty を除外し、
+    // display:none / content-visibility:hidden / visibility:hidden / disabled / inert 等で厳密に判定する。
+    return Boolean(button) &&
+      !button.closest("[hidden], [inert], [aria-disabled='true']") &&
       !button.matches(":disabled") &&
-      button.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+      button.checkVisibility({
+        visibilityProperty: true,
+        opacityProperty: document.visibilityState === "visible"
+      });
   }
 
   function extractResponseInfo(cardElement) {
@@ -224,8 +297,14 @@
     void reportDecision({ outcome: "held", reason, detail, url, command, cardKey: null });
   }
 
+  function hasCardTransitioned(element, allow) {
+    return !element.isConnected ||
+      !element.classList.contains("draft-approval") ||
+      !isAvailable(allow);
+  }
+
   function waitForCardTransition(element, allow, timeoutMs = 2000) {
-    if (!element.isConnected || !isAvailable(allow)) return Promise.resolve(true);
+    if (hasCardTransitioned(element, allow)) return Promise.resolve(true);
     return new Promise((resolve) => {
       let settled = false;
       const done = (changed) => {
@@ -236,16 +315,16 @@
         resolve(changed);
       };
       const check = () => {
-        if (!element.isConnected || !isAvailable(allow)) done(true);
+        if (hasCardTransitioned(element, allow)) done(true);
       };
       const transitionObserver = new MutationObserver(check);
       transitionObserver.observe(document.documentElement, {
         subtree: true,
         childList: true,
         attributes: true,
-        attributeFilter: ["disabled", "hidden", "aria-disabled", "class", "inert"]
+        attributeFilter: observedAttributes
       });
-      const timeoutId = setTimeout(() => done(false), timeoutMs);
+      const timeoutId = setTimeout(() => done(hasCardTransitioned(element, allow)), timeoutMs);
     });
   }
 
@@ -395,9 +474,11 @@
       respond(true);
       return;
     }
-    if (message?.source === "gemini-auto-approval" && message.type === "config") {
+    if (message?.source === "gemini-auto-approval" &&
+        (message.type === "config" || message.type === "heartbeat")) {
       autoApprovalRevision += 1;
-      setAutoApprovalConfig(message.config);
+      if (message.config) setAutoApprovalConfig(message.config);
+      if (isTargetConversation()) void evaluateAutoApproval();
       respond(true);
       return;
     }
@@ -428,7 +509,13 @@
     dispose() {
       setDashboardMonitoring(false);
       setAutoApprovalConfig(null);
-      window.removeEventListener("popstate", onPopState);
+      if (fallbackScanInterval !== undefined) {
+        clearInterval(fallbackScanInterval);
+        fallbackScanInterval = undefined;
+      }
+      window.removeEventListener("popstate", onUrlChanged);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      globalThis.navigation?.removeEventListener("navigatesuccess", onUrlChanged);
       try {
         chrome.runtime.onMessage.removeListener(handleMessage);
       } catch {
@@ -437,7 +524,9 @@
     }
   };
   chrome.runtime.onMessage.addListener(handleMessage);
-  window.addEventListener("popstate", onPopState);
+  window.addEventListener("popstate", onUrlChanged);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  globalThis.navigation?.addEventListener("navigatesuccess", onUrlChanged);
   void chrome.runtime.sendMessage({ source: "gemini-dashboard-content", type: "settings" })
     .then((enabled) => { if (monitorRevision === 0) setDashboardMonitoring(enabled === true); }).catch(() => {});
   void chrome.runtime.sendMessage({ source: "gemini-auto-approval-content", type: "get-config" })
