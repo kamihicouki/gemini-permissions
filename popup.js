@@ -609,6 +609,7 @@ const uiState = {
   filterConv: "all",
   filterOutcome: "all",
   filterQuery: "",
+  expandedConvIds: new Set(),
   lastPayload: null
 };
 
@@ -796,10 +797,16 @@ function buildMergedConversations(payload) {
   const { config, openTabs = [], history = [] } = payload;
   const openMap = new Map(openTabs.map((t) => [t.id, t]));
   const countMap = new Map();
+  const recentMap = new Map();
   for (const item of history) {
     if (!item.conversationId) continue;
     if (item.outcome === "click-accepted" || item.outcome === "click-unconfirmed") {
       countMap.set(item.conversationId, (countMap.get(item.conversationId) ?? 0) + 1);
+    }
+    const bucket = recentMap.get(item.conversationId) ?? [];
+    if (bucket.length < 3) {
+      bucket.push(item);
+      recentMap.set(item.conversationId, bucket);
     }
   }
 
@@ -819,7 +826,8 @@ function buildMergedConversations(payload) {
       tabId: open?.tabId ?? null,
       grouped: Boolean(open?.grouped),
       autoDiscardable: open?.autoDiscardable ?? true,
-      approvedCount: countMap.get(target.id) ?? 0
+      approvedCount: countMap.get(target.id) ?? 0,
+      recentHistory: recentMap.get(target.id) ?? []
     });
   }
   for (const open of openTabs) {
@@ -834,18 +842,90 @@ function buildMergedConversations(payload) {
       tabId: open.tabId,
       grouped: Boolean(open.grouped),
       autoDiscardable: open.autoDiscardable ?? true,
-      approvedCount: countMap.get(open.id) ?? 0
+      approvedCount: countMap.get(open.id) ?? 0,
+      recentHistory: recentMap.get(open.id) ?? []
     });
   }
   return merged;
 }
 
+function formatShortTime(ts) {
+  return new Date(ts).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function formatFullTime(ts) {
+  return new Date(ts).toLocaleTimeString("ja-JP", { hour12: false });
+}
+
+function openHistoryForConversation(convId) {
+  uiState.filterConv = convId || "all";
+  uiState.filterOutcome = "all";
+  uiState.filterQuery = "";
+  if (filterQueryInput) filterQueryInput.value = "";
+  for (const b of outcomeChipBtns) {
+    b.classList.toggle("is-active", b.dataset.filterOutcome === "all");
+  }
+  if (uiState.lastPayload) renderHistory(uiState.lastPayload);
+  setUiTab("logs");
+}
+
+function renderMiniDrawer(conv) {
+  const drawer = document.createElement("div");
+  drawer.className = "g-mini-drawer";
+  drawer.dataset.drawerConvId = conv.id;
+
+  const tl = document.createElement("div");
+  tl.className = "g-mini-tl";
+
+  for (const item of conv.recentHistory) {
+    const row = document.createElement("div");
+    row.className = "g-mini-tl-row";
+
+    const dot = document.createElement("span");
+    dot.className = "g-mini-tl-dot" + (item.outcome === "click-accepted" ? "" : " is-warn");
+    dot.title = outcomeShortLabel(item.outcome);
+
+    const timeEl = document.createElement("span");
+    timeEl.className = "g-mini-tl-time";
+    timeEl.textContent = formatFullTime(item.at);
+
+    const cmdEl = document.createElement("span");
+    cmdEl.className = "g-mini-tl-cmd";
+    cmdEl.textContent = (item.command || item.detail || "コマンド承認").replace(/\s+/g, " ").trim();
+    cmdEl.title = "クリックで全文を展開";
+    cmdEl.addEventListener("click", () => {
+      cmdEl.classList.toggle("is-expanded");
+    });
+
+    row.append(dot, timeEl, cmdEl);
+    tl.append(row);
+  }
+
+  const foot = document.createElement("div");
+  foot.className = "g-mini-drawer-foot";
+  const moreBtn = document.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "g-drawer-more-btn";
+  moreBtn.textContent = "この会話の履歴をすべて見る ›";
+  moreBtn.addEventListener("click", () => openHistoryForConversation(conv.id));
+  foot.append(moreBtn);
+
+  drawer.append(tl, foot);
+  return drawer;
+}
+
 function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "g-conv-item";
+
   const pill = document.createElement("div");
   pill.className = "g-conv-pill" +
     (isWatchingStack ? " is-watching" : "") +
     (isWatchingStack && masterPaused ? " is-paused" : "");
   pill.dataset.convId = conv.id;
+
+  const main = document.createElement("div");
+  main.className = "g-conv-main";
 
   const btn = document.createElement("button");
   btn.type = "button";
@@ -879,16 +959,67 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
     badge.textContent = "タブ外";
     titleRow.append(badge);
   }
+  btn.append(titleRow);
+  main.append(btn);
 
-  const sub = document.createElement("div");
-  sub.className = "g-conv-sub";
-  const stateText = conv.watching
-    ? (masterPaused ? "一時停止中" : `自動承認 ${conv.approvedCount} 回`)
-    : "Request Review";
-  const protectHint = conv.watching && conv.openInTab ? " · グループ保護中" : "";
-  sub.textContent = `${stateText}${protectHint} · ${conv.id.slice(0, 8)}…`;
+  const recent = conv.recentHistory ?? [];
+  const latestItem = recent[0] ?? null;
+  const isExpanded = recent.length > 0 && uiState.expandedConvIds.has(conv.id);
 
-  btn.append(titleRow, sub);
+  if (latestItem) {
+    const metaRow = document.createElement("div");
+    metaRow.className = "g-conv-meta-row";
+
+    const countChip = document.createElement("button");
+    countChip.type = "button";
+    countChip.className = "g-count-chip";
+    countChip.setAttribute("aria-expanded", String(isExpanded));
+    countChip.title = "直近の承認履歴を表示";
+    const countLabel = document.createElement("span");
+    countLabel.textContent = `✓ ${conv.approvedCount}`;
+    const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    chev.setAttribute("viewBox", "0 0 20 20");
+    chev.setAttribute("fill", "currentColor");
+    chev.setAttribute("aria-hidden", "true");
+    chev.setAttribute("class", "g-count-chev");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("fill-rule", "evenodd");
+    path.setAttribute("clip-rule", "evenodd");
+    path.setAttribute("d", "M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z");
+    chev.append(path);
+    countChip.append(countLabel, chev);
+    countChip.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (uiState.expandedConvIds.has(conv.id)) {
+        uiState.expandedConvIds.delete(conv.id);
+      } else {
+        uiState.expandedConvIds.add(conv.id);
+      }
+      if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    });
+
+    const timeEl = document.createElement("span");
+    timeEl.className = "g-conv-time";
+    timeEl.textContent = formatShortTime(latestItem.at);
+    timeEl.title = formatFullTime(latestItem.at);
+
+    const cmdPreview = document.createElement("span");
+    cmdPreview.className = "g-conv-cmd-preview";
+    cmdPreview.textContent = (latestItem.command || latestItem.detail || "").replace(/\s+/g, " ").trim();
+    cmdPreview.title = latestItem.command || latestItem.detail || "";
+
+    metaRow.append(countChip, timeEl, cmdPreview);
+    main.append(metaRow);
+  } else {
+    const sub = document.createElement("div");
+    sub.className = "g-conv-sub";
+    const stateText = conv.watching
+      ? (masterPaused ? "一時停止中" : "自動承認 0 回")
+      : "Request Review";
+    const protectHint = conv.watching && conv.openInTab ? " · グループ保護中" : "";
+    sub.textContent = `${stateText}${protectHint} · ${conv.id.slice(0, 8)}…`;
+    main.append(sub);
+  }
 
   const modePill = createModePillButton(conv, masterPaused);
 
@@ -907,16 +1038,21 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
         openBtn.disabled = false;
       }
     });
-    pill.append(btn, openBtn, modePill);
+    pill.append(main, openBtn, modePill);
   } else {
-    pill.append(btn, modePill);
+    pill.append(main, modePill);
   }
-  return pill;
+
+  wrapper.append(pill);
+  if (isExpanded) {
+    wrapper.append(renderMiniDrawer(conv));
+  }
+  return wrapper;
 }
 
 function outcomeShortLabel(outcome) {
-  if (outcome === "click-accepted") return "受付確認";
-  if (outcome === "click-unconfirmed") return "未確認";
+  if (outcome === "click-accepted") return "✓ 承認";
+  if (outcome === "click-unconfirmed") return "! 再確認";
   if (outcome === "recovery-reload") return "自動復帰";
   return "保留";
 }
@@ -925,40 +1061,52 @@ function createLogItemNode(item, showConvTitle = true) {
   const card = document.createElement("div");
   card.className = "g-history-item";
 
+  const dot = document.createElement("span");
+  dot.className = "g-tl-dot" + (item.outcome === "click-accepted" ? "" : " is-warn");
+  card.append(dot);
+
   const head = document.createElement("div");
   head.className = "g-history-head";
 
-  const titleWrap = document.createElement("div");
-  titleWrap.className = "g-history-title-wrap";
+  const left = document.createElement("div");
+  left.className = "g-history-left";
+
+  const timeEl = document.createElement("span");
+  timeEl.className = "g-tl-time";
+  timeEl.textContent = formatFullTime(item.at);
+  left.append(timeEl);
+
+  if (showConvTitle) {
+    const convChip = document.createElement("button");
+    convChip.type = "button";
+    convChip.className = "g-tl-conv-chip";
+    convChip.textContent = item.title || item.conversationId || "Gemini";
+    convChip.title = "この会話で絞り込み";
+    convChip.addEventListener("click", () => {
+      if (item.conversationId) {
+        uiState.filterConv = item.conversationId;
+        if (uiState.lastPayload) renderHistory(uiState.lastPayload);
+      }
+    });
+    left.append(convChip);
+  }
 
   const badge = document.createElement("span");
   badge.className = "g-outcome-badge " + (item.outcome === "click-accepted" ? "is-ok" : "is-warn");
   badge.textContent = outcomeShortLabel(item.outcome);
-  titleWrap.append(badge);
 
-  if (showConvTitle) {
-    const titleEl = document.createElement("span");
-    titleEl.className = "g-history-title";
-    titleEl.textContent = item.title || item.conversationId || "Gemini";
-    titleWrap.append(titleEl);
-  }
-
-  const timeEl = document.createElement("span");
-  timeEl.className = "g-muted";
-  timeEl.textContent = new Date(item.at).toLocaleTimeString("ja-JP", { hour12: false });
-
-  head.append(titleWrap, timeEl);
+  head.append(left, badge);
   card.append(head);
 
-  if (item.command) {
+  const cmdText = item.command || item.detail || "";
+  if (cmdText) {
     const pre = document.createElement("pre");
     pre.className = "g-history-cmd";
-    pre.textContent = item.command;
-    card.append(pre);
-  } else if (item.detail) {
-    const pre = document.createElement("pre");
-    pre.className = "g-history-cmd";
-    pre.textContent = item.detail;
+    pre.textContent = cmdText;
+    pre.title = "クリックでコマンド全文を展開";
+    pre.addEventListener("click", () => {
+      pre.classList.toggle("is-expanded");
+    });
     card.append(pre);
   }
   return card;
@@ -1005,7 +1153,10 @@ function renderHistory(payload) {
   }
 
   if (uiState.groupBy === "timeline") {
-    historyListEl.replaceChildren(...filtered.map((item) => createLogItemNode(item, true)));
+    const tl = document.createElement("div");
+    tl.className = "g-timeline";
+    tl.append(...filtered.map((item) => createLogItemNode(item, true)));
+    historyListEl.replaceChildren(tl);
     return;
   }
 
@@ -1027,7 +1178,10 @@ function renderHistory(payload) {
       count.className = "g-tab-badge";
       count.textContent = `${group.items.length} 件`;
       summary.append(label, count);
-      details.append(summary, ...group.items.map((item) => createLogItemNode(item, false)));
+      const tl = document.createElement("div");
+      tl.className = "g-timeline";
+      tl.append(...group.items.map((item) => createLogItemNode(item, false)));
+      details.append(summary, tl);
       return details;
     });
     historyListEl.replaceChildren(...nodes);
@@ -1053,7 +1207,10 @@ function renderHistory(payload) {
     count.className = "g-tab-badge";
     count.textContent = `${items.length} 件`;
     summary.append(label, count);
-    details.append(summary, ...items.map((item) => createLogItemNode(item, true)));
+    const tl = document.createElement("div");
+    tl.className = "g-timeline";
+    tl.append(...items.map((item) => createLogItemNode(item, true)));
+    details.append(summary, tl);
     nodes.push(details);
   }
   historyListEl.replaceChildren(...nodes);
@@ -1135,17 +1292,8 @@ function renderAutoApproval(payload) {
     offListEl.replaceChildren(empty);
   }
 
-  // 最新ログミニカード（結果種別を明示）
-  const latest = history[0];
-  if (latest) {
-    latestJumpBtn.hidden = false;
-    const prefix = `[${outcomeShortLabel(latest.outcome)}]`;
-    showText(latestTitleEl, `最新 ${prefix}: ${latest.title || latest.conversationId}`);
-    showText(latestTimeEl, `${new Date(latest.at).toLocaleTimeString("ja-JP", { hour12: false })} ›`);
-    showText(latestCmdEl, latest.command || latest.detail || "");
-  } else {
-    latestJumpBtn.hidden = true;
-  }
+  // 各監視カード内へ最新ログ＋ミニタイムライン展開を統合したため、下部の単発カードは非表示
+  if (latestJumpBtn) latestJumpBtn.hidden = true;
 
   renderHistory(payload);
 

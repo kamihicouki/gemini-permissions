@@ -559,8 +559,20 @@ button, input, select {
   opacity: .88;
 }
 
-.g-conv-btn {
+.g-conv-item {
+  display: grid;
+  gap: .28rem;
+}
+
+.g-conv-main {
   flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: .22rem;
+}
+
+.g-conv-btn {
+  width: 100%;
   min-width: 0;
   border: 0;
   background: transparent;
@@ -584,7 +596,7 @@ button, input, select {
 }
 
 .g-mini-badge {
-  font-size: .65rem;
+  font-size: .64rem;
   font-weight: 600;
   padding: .08rem .4rem;
   border-radius: 9999px;
@@ -601,10 +613,161 @@ button, input, select {
 .g-conv-sub {
   font-size: .68rem;
   opacity: .78;
-  margin-top: .12rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 案B: スリムカード内 回数ピル + 時刻 + 直近コマンド抜粋 */
+.g-conv-meta-row {
+  display: flex;
+  align-items: center;
+  gap: .32rem;
+  min-width: 0;
+}
+
+.g-count-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .2rem;
+  border: 0;
+  border-radius: 9999px;
+  padding: .1rem .44rem;
+  font-size: .66rem;
+  font-weight: 700;
+  background: var(--g-ok-bg);
+  color: var(--g-ok-text);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter .12s ease, transform .12s ease;
+}
+
+.g-count-chip:hover {
+  filter: brightness(0.95);
+}
+
+.g-count-chip[aria-expanded="true"] .g-count-chev {
+  transform: rotate(180deg);
+}
+
+.g-count-chev {
+  width: 10px;
+  height: 10px;
+  transition: transform .15s ease;
+  flex-shrink: 0;
+}
+
+.g-conv-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .66rem;
+  opacity: .84;
+  flex-shrink: 0;
+}
+
+.g-conv-cmd-preview {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .66rem;
+  opacity: .78;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+/* 案B: 直近3件ミニタイムライン展開ドロワー */
+.g-mini-drawer {
+  margin-inline: .35rem;
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 14px;
+  padding: .5rem .62rem .45rem;
+  display: grid;
+  gap: .38rem;
+}
+
+.g-mini-tl {
+  position: relative;
+  display: grid;
+  gap: .36rem;
+  padding-left: .85rem;
+}
+
+.g-mini-tl::before {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: 7px;
+  bottom: 7px;
+  width: 1.5px;
+  background: var(--g-border);
+}
+
+.g-mini-tl-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: .38rem;
+  min-width: 0;
+}
+
+.g-mini-tl-dot {
+  position: absolute;
+  left: -.85rem;
+  top: .34rem;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--g-ok-text);
+  box-shadow: 0 0 0 2px var(--g-card);
+}
+
+.g-mini-tl-dot.is-warn {
+  background: var(--g-warn-text);
+}
+
+.g-mini-tl-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .66rem;
+  color: var(--g-muted);
+  flex-shrink: 0;
+}
+
+.g-mini-tl-cmd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .69rem;
+  color: var(--g-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.g-mini-tl-cmd.is-expanded {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.g-mini-drawer-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: .12rem;
+  border-top: 1px solid var(--g-border);
+}
+
+.g-drawer-more-btn {
+  border: 0;
+  background: transparent;
+  color: var(--g-accent);
+  font-size: .68rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: .1rem .2rem;
+}
+
+.g-drawer-more-btn:hover {
+  text-decoration: underline;
 }
 
 .g-empty-box {
@@ -927,6 +1090,23 @@ button, input, select {
   gap: .5rem;
 }
 
+.g-timeline {
+  position: relative;
+  display: grid;
+  gap: .45rem;
+  padding-left: .95rem;
+}
+
+.g-timeline::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 14px;
+  bottom: 14px;
+  width: 1.5px;
+  background: var(--g-border);
+}
+
 .g-history-group {
   background: var(--g-surface);
   border-radius: 16px;
@@ -946,40 +1126,80 @@ button, input, select {
 }
 
 .g-history-item {
+  position: relative;
   background: var(--g-card);
   border: 1px solid var(--g-border);
   border-radius: 14px;
-  padding: .55rem .65rem;
+  padding: .5rem .62rem;
   display: grid;
-  gap: .35rem;
+  gap: .32rem;
+}
+
+.g-tl-dot {
+  position: absolute;
+  left: -.95rem;
+  top: .78rem;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--g-ok-text);
+  box-shadow: 0 0 0 2.5px var(--g-bg);
+}
+
+.g-history-group .g-tl-dot {
+  box-shadow: 0 0 0 2.5px var(--g-surface);
+}
+
+.g-tl-dot.is-warn {
+  background: var(--g-warn-text);
 }
 
 .g-history-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: .4rem;
-}
-
-.g-history-title-wrap {
-  display: flex;
-  align-items: center;
   gap: .35rem;
   min-width: 0;
 }
 
-.g-history-title {
-  font-size: .74rem;
+.g-history-left {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.g-tl-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .68rem;
+  color: var(--g-muted);
+  flex-shrink: 0;
+}
+
+.g-tl-conv-chip {
+  border: 0;
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-radius: 9999px;
+  padding: .08rem .46rem;
+  font-size: .66rem;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.g-tl-conv-chip:hover {
+  filter: brightness(0.96);
 }
 
 .g-outcome-badge {
-  font-size: .66rem;
+  font-size: .64rem;
   font-weight: 600;
-  padding: .1rem .45rem;
+  padding: .08rem .42rem;
   border-radius: 9999px;
   flex-shrink: 0;
 }
@@ -998,12 +1218,19 @@ button, input, select {
   margin: 0;
   background: var(--g-code-bg);
   border-radius: 10px;
-  padding: .4rem .5rem;
+  padding: .36rem .48rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .7rem;
+  font-size: .69rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.g-history-cmd.is-expanded {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 5.5rem;
+  max-height: 7.5rem;
   overflow: auto;
 }
 
