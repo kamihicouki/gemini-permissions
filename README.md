@@ -34,9 +34,13 @@ Google Gemini Web（`gemini.google.com/app/*` および `gemini.google.com/u/*/a
 ## インストール（Chrome への読み込み）
 
 1. このリポジトリをクローンまたはダウンロードします。
-2. Chrome で `chrome://extensions/` を開き、右上の **デベロッパー モード** をオンにします。
-3. **［パッケージ化されていない拡張機能を読み込む］** をクリックし、このディレクトリ（`manifest.json` があるフォルダ）を選択します。
-4. ツールバーの［Gemini Permissions］アイコンをクリックしてサイドパネルを開きます。
+2. ビルドを実行してブランチ別の最新拡張ビルドを `dist/<branch>/` に出力します。
+   ```bash
+   node publish-build.mjs
+   ```
+3. Chrome で `chrome://extensions/` を開き、右上の **デベロッパー モード** をオンにします。
+4. **［パッケージ化されていない拡張機能を読み込む］** をクリックし、`dist/<branch>/`（例: `dist/main/`）を選択します。
+5. ツールバーの［Gemini Permissions］アイコンをクリックしてサイドパネルを開きます。
 
 ## 注意事項
 
@@ -45,7 +49,7 @@ Google Gemini Web（`gemini.google.com/app/*` および `gemini.google.com/u/*/a
 
 ## 開発・ビルド手順
 
-ソースコードを変更した場合は、`manifest.json` の `version` を上げたうえで以下を実行し、構文チェックと `build-info.json` の更新を行います。
+ソースコードを変更した場合は、`manifest.json` の `version` を上げたうえで以下を実行します。構文チェック・`build-info.json` の更新・`dist/<branch>/` への最新ビルド出力を同時に行います（`dist/` は `.gitignore` 対象です）。
 
 ```bash
 node publish-build.mjs

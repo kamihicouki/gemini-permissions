@@ -24,6 +24,6 @@
 
 ## 開発・ビルド・検証ルール
 
-1. ソースを変更したら `manifest.json` の `version` を上げ、`node publish-build.mjs` を実行して構文チェックと `build-info.json` を更新する。
+1. ソースを変更したら `manifest.json` の `version` を上げ、`node publish-build.mjs` を実行する。これにより構文チェック・`build-info.json` 更新・ブランチ別の最新拡張ビルド出力（`dist/<branch>/`、`dist/` は `.gitignore` 対象）が行われる。
 2. `manifest.json` の `permissions` / `host_permissions` / `content_scripts.matches` は安易に増やさない（開発版自動更新が権限増加を検知して保留するため）。
 3. 変更後は隔離プロファイルの E2E テスト一式（`verify-auto-approval.mjs`, `verify-panel-approval.mjs`, `verify-duplicate-conversations.mjs`, `verify-dashboard-latency.mjs`）で回帰がないことを確認する。
