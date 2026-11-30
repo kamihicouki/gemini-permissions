@@ -425,9 +425,55 @@
     for (const ro of activeROInstances) io._flushUnnotified();
   }
 
-  window.addEventListener(wakeupEventName, pulseForegroundWakeup);
+  // 5. Web Locks API による Chromium Intensive Wake Up Throttling（裏タブ5分後の1分凍結）免除
+  // 監視中 (Turbo) の間だけ軽量な共有ロックを保持し、監視オフ時は即座に解放する
+  let keepaliveLockHeld = false;
+  let releaseKeepaliveLock = null;
+
+  function syncKeepaliveLock() {
+    const shouldHold = isEmulationActive();
+    if (shouldHold && !keepaliveLockHeld) {
+      if (!navigator.locks?.request) return;
+      keepaliveLockHeld = true;
+      const lockName = `gemini-permissions-keepalive:${location.pathname}`;
+      navigator.locks.request(lockName, { mode: "shared" }, () => new Promise((resolve) => {
+        releaseKeepaliveLock = () => {
+          releaseKeepaliveLock = null;
+          keepaliveLockHeld = false;
+          resolve();
+        };
+        if (!isEmulationActive()) {
+          releaseKeepaliveLock();
+        }
+      })).catch(() => {
+        keepaliveLockHeld = false;
+        releaseKeepaliveLock = null;
+      });
+    } else if (!shouldHold && keepaliveLockHeld) {
+      releaseKeepaliveLock?.();
+    }
+  }
+
+  const attrObserver = new MutationObserver(() => {
+    syncKeepaliveLock();
+  });
+  if (document.documentElement) {
+    attrObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [activeAttr]
+    });
+  }
+  syncKeepaliveLock();
+  window.addEventListener("pagehide", () => releaseKeepaliveLock?.());
+
+  window.addEventListener(wakeupEventName, () => {
+    syncKeepaliveLock();
+    pulseForegroundWakeup();
+  });
 
   globalThis[bridgeKey] = {
-    pulse: pulseForegroundWakeup
+    pulse: pulseForegroundWakeup,
+    syncKeepaliveLock,
+    isLockHeld: () => keepaliveLockHeld
   };
 })();

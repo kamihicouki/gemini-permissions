@@ -1280,9 +1280,24 @@ historyClearBtn.addEventListener("click", async () => {
   }
 });
 
+// サイドパネル表示中は Service Worker と持続ポートを接続し、裏タブの即時ウェイクアップを維持する
+let panelKeepalivePort = null;
+function connectPanelKeepalive() {
+  try {
+    panelKeepalivePort = chrome.runtime.connect({ name: "gemini-panel-keepalive" });
+    panelKeepalivePort.onDisconnect.addListener(() => {
+      panelKeepalivePort = null;
+      setTimeout(connectPanelKeepalive, 1500);
+    });
+  } catch {
+    panelKeepalivePort = null;
+  }
+}
+connectPanelKeepalive();
+
 void refreshAutoApproval();
 setInterval(() => {
   if (!document.hidden && !modeMenuState.open) {
     void pollWatchedConversations();
   }
-}, 5000);
+}, 1500);
