@@ -18,6 +18,8 @@ const autoReload = document.querySelector("#auto-reload");
 const checkBuild = document.querySelector("#check-build");
 const checkBuildIcon = document.querySelector("#check-build-icon");
 const buildStatus = document.querySelector("#build-status");
+const modeMenuEl = document.querySelector("#permission-mode-menu");
+const modeMenuItems = Array.from(document.querySelectorAll("[data-perm-mode]"));
 const manifestVersion = chrome.runtime.getManifest().version;
 const geminiUrl = "https://gemini.google.com/";
 const windowId = chrome.windows.getCurrent().then((window) => window.id);
@@ -54,6 +56,12 @@ const devUiState = {
   popoverOpen: false,
   lastState: null,
   customMessage: ""
+};
+
+const modeMenuState = {
+  open: false,
+  anchorEl: null,
+  targetConv: null
 };
 
 function showText(element, text) {
@@ -187,7 +195,7 @@ nanoStart.addEventListener("click", startAnalysis);
 refresh.addEventListener("click", () => {
   void sync(true);
   void probeNano();
-  void refreshAutoApproval();
+  void pollWatchedConversations();
 });
 
 openGemini.addEventListener("click", async () => {
@@ -221,13 +229,19 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     void sync();
     queueDashboardRefresh();
-    void refreshAutoApproval();
+    void pollWatchedConversations();
     void developerAction("status").then((s) => renderBuild(s)).catch(() => {});
   }
 });
 window.setInterval(() => {
-  if (!document.hidden) void sync();
-}, 5000);
+  if (!document.hidden) {
+    void sync();
+    const cfg = uiState.lastPayload?.config;
+    if (cfg && !cfg.masterPaused && cfg.targets?.some((t) => t.watching)) {
+      void pollWatchedConversations();
+    }
+  }
+}, 4000);
 
 // ==================== タイトルバー バージョン表示 & 開発版自動更新 UI ====================
 async function developerAction(type, details = {}) {
@@ -241,6 +255,7 @@ function isWarnBuildMessage(text) {
 }
 
 function setDevPopoverOpen(open) {
+  if (open) closeModeMenu();
   devUiState.popoverOpen = Boolean(open && devUiState.available);
   devPopover.hidden = !devUiState.popoverOpen;
   devVersionPill.setAttribute("aria-expanded", String(devUiState.popoverOpen));
@@ -297,17 +312,6 @@ devVersionPill.addEventListener("click", (event) => {
 
 devPopover.addEventListener("click", (event) => {
   event.stopPropagation();
-});
-
-document.addEventListener("click", () => {
-  if (devUiState.popoverOpen) setDevPopoverOpen(false);
-});
-
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && devUiState.popoverOpen) {
-    setDevPopoverOpen(false);
-    devVersionPill.focus();
-  }
 });
 
 autoReload.addEventListener("click", async () => {
@@ -564,7 +568,7 @@ chrome.tabs.onUpdated.addListener((_id, change, tab) => {
 refresh.addEventListener("click", queueDashboardRefresh);
 void refreshDashboard();
 
-// ==================== 複数会話監視 UI ====================
+// ==================== 複数会話監視 UI & 4モード Permission 選択（案1） ====================
 const masterBtn = document.querySelector("#auto-approval-master");
 const masterIcon = document.querySelector("#auto-approval-master-icon");
 const masterLabel = document.querySelector("#auto-approval-master-label");
@@ -633,7 +637,151 @@ async function autoApprovalAction(type, details = {}) {
   return response;
 }
 
+function closeModeMenu() {
+  if (!modeMenuState.open) return;
+  if (modeMenuState.anchorEl) {
+    modeMenuState.anchorEl.setAttribute("aria-expanded", "false");
+  }
+  modeMenuState.open = false;
+  modeMenuState.anchorEl = null;
+  modeMenuState.targetConv = null;
+  if (modeMenuEl) modeMenuEl.hidden = true;
+}
+
+function openModeMenu(anchorEl, conv) {
+  setDevPopoverOpen(false);
+  if (modeMenuState.open && modeMenuState.anchorEl === anchorEl) {
+    closeModeMenu();
+    return;
+  }
+  closeModeMenu();
+
+  modeMenuState.open = true;
+  modeMenuState.anchorEl = anchorEl;
+  modeMenuState.targetConv = conv;
+  anchorEl.setAttribute("aria-expanded", "true");
+
+  const currentMode = conv.mode || (conv.watching ? "turbo" : "review");
+  for (const item of modeMenuItems) {
+    const mode = item.dataset.permMode;
+    const isSelected = mode === currentMode;
+    item.classList.toggle("is-selected", isSelected);
+    item.setAttribute("aria-checked", String(isSelected));
+  }
+
+  modeMenuEl.hidden = false;
+  const rect = anchorEl.getBoundingClientRect();
+  const menuRect = modeMenuEl.getBoundingClientRect();
+  const viewportW = document.documentElement.clientWidth || window.innerWidth;
+  const viewportH = document.documentElement.clientHeight || window.innerHeight;
+
+  let left = rect.right - menuRect.width;
+  if (left < 10) left = 10;
+  if (left + menuRect.width > viewportW - 10) {
+    left = Math.max(10, viewportW - menuRect.width - 10);
+  }
+
+  let top = rect.bottom + 6;
+  if (top + menuRect.height > viewportH - 10 && rect.top - menuRect.height - 6 >= 8) {
+    top = rect.top - menuRect.height - 6;
+  }
+
+  modeMenuEl.style.left = `${Math.round(left)}px`;
+  modeMenuEl.style.top = `${Math.round(top)}px`;
+}
+
+function createModePillButton(conv, masterPaused) {
+  const mode = conv.mode || (conv.watching ? "turbo" : "review");
+  const isTurbo = mode === "turbo";
+  const pill = document.createElement("button");
+  pill.type = "button";
+  pill.className = "g-mode-pill " +
+    (isTurbo ? "is-turbo" : "is-review") +
+    (isTurbo && masterPaused ? " is-paused" : "");
+  pill.setAttribute("aria-haspopup", "menu");
+  pill.setAttribute("aria-expanded", "false");
+  pill.title = "Permission モードを選択";
+
+  const label = document.createElement("span");
+  label.textContent = isTurbo ? "⚡ Turbo" : "Review";
+
+  const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  chev.setAttribute("viewBox", "0 0 20 20");
+  chev.setAttribute("fill", "currentColor");
+  chev.setAttribute("aria-hidden", "true");
+  chev.setAttribute("class", "g-mode-pill-chev");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("fill-rule", "evenodd");
+  path.setAttribute("clip-rule", "evenodd");
+  path.setAttribute("d", "M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z");
+  chev.append(path);
+
+  pill.append(label, chev);
+  pill.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openModeMenu(pill, conv);
+  });
+  return pill;
+}
+
+modeMenuEl?.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+
+for (const item of modeMenuItems) {
+  item.addEventListener("click", async () => {
+    if (item.disabled || item.getAttribute("aria-disabled") === "true") return;
+    const targetConv = modeMenuState.targetConv;
+    const nextMode = item.dataset.permMode;
+    closeModeMenu();
+    if (!targetConv || !nextMode) return;
+
+    const prevMode = targetConv.mode || (targetConv.watching ? "turbo" : "review");
+    if (prevMode === nextMode) return;
+
+    try {
+      const nextPayload = await autoApprovalAction("set-conversation-mode", {
+        id: targetConv.id,
+        url: targetConv.url,
+        title: targetConv.title,
+        mode: nextMode
+      });
+      showText(autoFeedback, "");
+      renderAutoApproval(nextPayload);
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    }
+  });
+}
+
+document.addEventListener("click", () => {
+  if (devUiState.popoverOpen) setDevPopoverOpen(false);
+  if (modeMenuState.open) closeModeMenu();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    if (modeMenuState.open) {
+      const anchor = modeMenuState.anchorEl;
+      closeModeMenu();
+      anchor?.focus();
+    } else if (devUiState.popoverOpen) {
+      setDevPopoverOpen(false);
+      devVersionPill.focus();
+    }
+  }
+});
+
+window.addEventListener("scroll", () => {
+  if (modeMenuState.open) closeModeMenu();
+}, { passive: true });
+
+window.addEventListener("resize", () => {
+  if (modeMenuState.open) closeModeMenu();
+});
+
 function setUiTab(tab) {
+  closeModeMenu();
   uiState.activeTab = tab;
   const isWatch = tab === "watch";
   panelWatch.hidden = !isWatch;
@@ -642,17 +790,6 @@ function setUiTab(tab) {
   tabLogsBtn.classList.toggle("is-active", !isWatch);
   tabWatchBtn.setAttribute("aria-selected", String(isWatch));
   tabLogsBtn.setAttribute("aria-selected", String(!isWatch));
-}
-
-function createSwitch(checked, onClick) {
-  const sw = document.createElement("button");
-  sw.type = "button";
-  sw.className = "m3-switch";
-  sw.setAttribute("role", "switch");
-  sw.setAttribute("aria-checked", String(checked));
-  sw.title = "監視 ON/OFF";
-  sw.addEventListener("click", onClick);
-  return sw;
 }
 
 function buildMergedConversations(payload) {
@@ -671,11 +808,13 @@ function buildMergedConversations(payload) {
   for (const target of config.targets ?? []) {
     seen.add(target.id);
     const open = openMap.get(target.id);
+    const mode = target.mode || (target.watching === true ? "turbo" : "review");
     merged.push({
       id: target.id,
       url: open?.url ?? target.url,
       title: open?.title || target.title,
-      watching: target.watching === true,
+      mode,
+      watching: mode !== "review",
       openInTab: Boolean(open),
       tabId: open?.tabId ?? null,
       grouped: Boolean(open?.grouped),
@@ -689,6 +828,7 @@ function buildMergedConversations(payload) {
       id: open.id,
       url: open.url,
       title: open.title,
+      mode: "review",
       watching: false,
       openInTab: true,
       tabId: open.tabId,
@@ -744,28 +884,13 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
   sub.className = "g-conv-sub";
   const stateText = conv.watching
     ? (masterPaused ? "一時停止中" : `自動承認 ${conv.approvedCount} 回`)
-    : "監視オフ";
+    : "Request Review";
   const protectHint = conv.watching && conv.openInTab ? " · グループ保護中" : "";
   sub.textContent = `${stateText}${protectHint} · ${conv.id.slice(0, 8)}…`;
 
   btn.append(titleRow, sub);
 
-  const sw = createSwitch(conv.watching, async () => {
-    sw.disabled = true;
-    try {
-      const nextPayload = await autoApprovalAction("toggle-conversation", {
-        id: conv.id,
-        url: conv.url,
-        title: conv.title,
-        watching: !conv.watching
-      });
-      renderAutoApproval(nextPayload);
-    } catch (error) {
-      showText(autoFeedback, error.message);
-    } finally {
-      sw.disabled = false;
-    }
-  });
+  const modePill = createModePillButton(conv, masterPaused);
 
   if (conv.watching && !conv.openInTab) {
     const openBtn = document.createElement("button");
@@ -782,11 +907,18 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
         openBtn.disabled = false;
       }
     });
-    pill.append(btn, openBtn, sw);
+    pill.append(btn, openBtn, modePill);
   } else {
-    pill.append(btn, sw);
+    pill.append(btn, modePill);
   }
   return pill;
+}
+
+function outcomeShortLabel(outcome) {
+  if (outcome === "click-accepted") return "受付確認";
+  if (outcome === "click-unconfirmed") return "未確認";
+  if (outcome === "recovery-reload") return "自動復帰";
+  return "保留";
 }
 
 function createLogItemNode(item, showConvTitle = true) {
@@ -801,8 +933,7 @@ function createLogItemNode(item, showConvTitle = true) {
 
   const badge = document.createElement("span");
   badge.className = "g-outcome-badge " + (item.outcome === "click-accepted" ? "is-ok" : "is-warn");
-  badge.textContent = item.outcome === "click-accepted" ? "受付確認"
-    : item.outcome === "click-unconfirmed" ? "未確認" : "保留";
+  badge.textContent = outcomeShortLabel(item.outcome);
   titleWrap.append(badge);
 
   if (showConvTitle) {
@@ -824,6 +955,11 @@ function createLogItemNode(item, showConvTitle = true) {
     pre.className = "g-history-cmd";
     pre.textContent = item.command;
     card.append(pre);
+  } else if (item.detail) {
+    const pre = document.createElement("pre");
+    pre.className = "g-history-cmd";
+    pre.textContent = item.detail;
+    card.append(pre);
   }
   return card;
 }
@@ -832,7 +968,6 @@ function renderHistory(payload) {
   const history = payload.history ?? [];
   const merged = buildMergedConversations(payload);
 
-  // 会話フィルタの選択肢を更新
   const prevValue = uiState.filterConv;
   const options = [new Option("すべての会話", "all")];
   const seenIds = new Set();
@@ -926,6 +1061,13 @@ function renderHistory(payload) {
 
 function renderAutoApproval(payload) {
   if (!payload?.config) return;
+  const openMenuCtx = modeMenuState.open && modeMenuState.targetConv
+    ? {
+        convId: modeMenuState.targetConv.id,
+        inCurrentRow: Boolean(modeMenuState.anchorEl?.closest("#auto-approval-current-row"))
+      }
+    : null;
+  if (!openMenuCtx) closeModeMenu();
   uiState.lastPayload = payload;
   const { config, history = [], activeTab = null } = payload;
   const masterPaused = config.masterPaused === true;
@@ -944,7 +1086,7 @@ function renderAutoApproval(payload) {
     openMissingBtn.hidden = !hasMissing;
   }
 
-  // 最上部「現在開いている会話」行
+  // 最上部「現在開いている会話」行（同じく4モードピルで操作可能）
   const meta = document.createElement("div");
   meta.className = "g-current-meta";
   const label = document.createElement("div");
@@ -956,37 +1098,15 @@ function renderAutoApproval(payload) {
   if (activeTab) {
     title.textContent = activeTab.title;
     meta.append(label, title);
-    const activeConv = merged.find((c) => c.id === activeTab.id);
-    if (activeConv?.watching) {
-      const chip = document.createElement("span");
-      chip.className = "g-watching-chip";
-      chip.textContent = masterPaused ? "一時停止中" : "監視中";
-      currentRow.replaceChildren(meta, chip);
-    } else {
-      const quickBtn = document.createElement("button");
-      quickBtn.type = "button";
-      quickBtn.id = "auto-approval-quick-add";
-      quickBtn.className = "g-accent-btn";
-      quickBtn.textContent = "＋ すぐ監視";
-      quickBtn.addEventListener("click", async () => {
-        quickBtn.disabled = true;
-        try {
-          const nextPayload = await autoApprovalAction("toggle-conversation", {
-            id: activeTab.id,
-            url: activeTab.url,
-            title: activeTab.title,
-            watching: true
-          });
-          showText(autoFeedback, "");
-          renderAutoApproval(nextPayload);
-        } catch (error) {
-          showText(autoFeedback, error.message);
-        } finally {
-          quickBtn.disabled = false;
-        }
-      });
-      currentRow.replaceChildren(meta, quickBtn);
-    }
+    const activeConv = merged.find((c) => c.id === activeTab.id) ?? {
+      id: activeTab.id,
+      url: activeTab.url,
+      title: activeTab.title,
+      mode: "review",
+      watching: false
+    };
+    const currentModePill = createModePillButton(activeConv, masterPaused);
+    currentRow.replaceChildren(meta, currentModePill);
   } else {
     title.textContent = "Gemini 会話タブがアクティブではありません";
     meta.append(label, title);
@@ -1002,7 +1122,7 @@ function renderAutoApproval(payload) {
   } else {
     const empty = document.createElement("div");
     empty.className = "g-empty-box";
-    empty.textContent = "監視中の会話はありません";
+    empty.textContent = "Turbo 監視中の会話はありません";
     activeListEl.replaceChildren(empty);
   }
 
@@ -1011,15 +1131,16 @@ function renderAutoApproval(payload) {
   } else {
     const empty = document.createElement("div");
     empty.className = "g-empty-box";
-    empty.textContent = "監視オフの会話はありません";
+    empty.textContent = "Request Review の会話はありません";
     offListEl.replaceChildren(empty);
   }
 
-  // 最新ログミニカード
+  // 最新ログミニカード（結果種別を明示）
   const latest = history[0];
   if (latest) {
     latestJumpBtn.hidden = false;
-    showText(latestTitleEl, `最新の処理: ${latest.title || latest.conversationId}`);
+    const prefix = `[${outcomeShortLabel(latest.outcome)}]`;
+    showText(latestTitleEl, `最新 ${prefix}: ${latest.title || latest.conversationId}`);
     showText(latestTimeEl, `${new Date(latest.at).toLocaleTimeString("ja-JP", { hour12: false })} ›`);
     showText(latestCmdEl, latest.command || latest.detail || "");
   } else {
@@ -1027,6 +1148,23 @@ function renderAutoApproval(payload) {
   }
 
   renderHistory(payload);
+
+  if (openMenuCtx) {
+    const updatedConv = merged.find((c) => c.id === openMenuCtx.convId) ??
+      (activeTab?.id === openMenuCtx.convId
+        ? { id: activeTab.id, url: activeTab.url, title: activeTab.title, mode: "review", watching: false }
+        : null);
+    const nextAnchor = openMenuCtx.inCurrentRow
+      ? currentRow.querySelector(".g-mode-pill")
+      : document.querySelector(`.g-conv-pill[data-conv-id="${CSS.escape(openMenuCtx.convId)}"] .g-mode-pill`);
+    if (updatedConv && nextAnchor) {
+      modeMenuState.anchorEl = nextAnchor;
+      modeMenuState.targetConv = updatedConv;
+      nextAnchor.setAttribute("aria-expanded", "true");
+    } else {
+      closeModeMenu();
+    }
+  }
 }
 
 async function refreshAutoApproval() {
@@ -1034,6 +1172,14 @@ async function refreshAutoApproval() {
     renderAutoApproval(await autoApprovalAction("status"));
   } catch {
     showText(autoFeedback, "自動承認の状態を取得できませんでした。");
+  }
+}
+
+async function pollWatchedConversations() {
+  try {
+    renderAutoApproval(await autoApprovalAction("poll-watched"));
+  } catch {
+    // 一時的な通信失敗は次回サイクルで再取得
   }
 }
 
@@ -1064,7 +1210,7 @@ manualForm.addEventListener("submit", async (event) => {
     manualUrlInput.value = "";
     manualTitleInput.value = "";
     manualDetails.open = false;
-    showText(autoFeedback, "監視対象に追加しました。");
+    showText(autoFeedback, "Turbo モードで監視対象に追加しました。");
     renderAutoApproval(nextPayload);
   } catch (error) {
     showText(autoFeedback, error.message);
@@ -1135,3 +1281,8 @@ historyClearBtn.addEventListener("click", async () => {
 });
 
 void refreshAutoApproval();
+setInterval(() => {
+  if (!document.hidden && !modeMenuState.open) {
+    void pollWatchedConversations();
+  }
+}, 5000);

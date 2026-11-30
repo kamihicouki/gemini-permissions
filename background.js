@@ -1,16 +1,30 @@
 const reloadAlarm = "gemini-check-local-build";
 const watchHeartbeatAlarm = "gemini-watch-heartbeat";
+const mainBridgeScriptId = "gemini-main-page-bridge";
 const scriptChannel = "command-approval-reloader";
 const panelChannel = "command-approval-dev-panel";
 const geminiOrigin = "https://gemini.google.com";
 const installedVersion = chrome.runtime.getManifest().version;
 const runtimeFiles = [
-  "manifest.json", "background.js", "content.js", "popup.html", "popup.css", "popup.js"
+  "manifest.json",
+  "background.js",
+  "page-bridge.js",
+  "content.js",
+  "popup.html",
+  "popup.css",
+  "popup.js"
 ];
+const allPermissionModes = ["review", "default", "auto", "turbo"];
+const selectablePermissionModes = new Set(["review", "turbo"]);
 const watchedGroupTitle = "Gemini 監視中";
 const watchedGroupColor = "blue";
 const watchedGroupsSessionKey = "gemini-watched-tab-groups";
 const protectedTabsSessionKey = "gemini-protected-tabs";
+
+const inFlightLeaseMs = 10_000;
+const unconfirmedRetryCooldownMs = 1_500;
+const acceptedDedupWindowMs = 15_000;
+
 let checkInProgress = false;
 
 function isGeminiOriginUrl(value) {
@@ -33,6 +47,40 @@ function isTrustedGeminiTaskSender(sender, messageUrl) {
 
 async function queryGeminiTasks() {
   return (await chrome.tabs.query({})).filter((tab) => isGeminiTaskUrl(tab.url || tab.pendingUrl));
+}
+
+async function ensureMainWorldPageBridgeRegistered() {
+  if (!chrome.scripting?.registerContentScripts) return;
+  try {
+    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [mainBridgeScriptId] });
+    const definition = {
+      id: mainBridgeScriptId,
+      matches: ["https://gemini.google.com/*"],
+      js: ["page-bridge.js"],
+      runAt: "document_start",
+      world: "MAIN",
+      persistAcrossSessions: true
+    };
+    if (existing.length > 0) {
+      await chrome.scripting.updateContentScripts([definition]);
+    } else {
+      await chrome.scripting.registerContentScripts([definition]);
+    }
+  } catch {
+    // 並列呼び出し時の競合は無視
+  }
+}
+
+async function injectPageBridgeIntoTab(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      files: ["page-bridge.js"]
+    });
+  } catch {
+    // 読み込み途中・破棄済みタブでは次回イベントで適用
+  }
 }
 
 function addsChromeAccess(manifest) {
@@ -109,8 +157,12 @@ async function checkLocalBuild() {
       return { message: "同じ版は再試行しません。次の版を発行してください。" };
     }
 
-    const filesMatch = await Promise.all(runtimeFiles.map(async (file) =>
-      marker.files?.[file] === await digestAsset(file)
+    const filesToVerify = Object.keys(marker.files ?? {});
+    if (filesToVerify.length === 0) {
+      return { message: "ビルド情報が空のため更新を保留しています。" };
+    }
+    const filesMatch = await Promise.all(filesToVerify.map(async (file) =>
+      marker.files[file] === await digestAsset(file)
     ));
     const diskManifest = await (await readLocalAsset("manifest.json")).json();
     if (!filesMatch.every(Boolean) || diskManifest.version !== marker.version) {
@@ -123,7 +175,6 @@ async function checkLocalBuild() {
     await chrome.storage.local.set({
       lastReload: { version: marker.version, at: Date.now() }
     });
-    // 呼び出し元に結果を返した後で旧サービスワーカーを終了する。
     setTimeout(() => {
       try {
         chrome.runtime.reload();
@@ -143,6 +194,7 @@ async function activateOpenTabs() {
   await chrome.storage.local.remove("reloadHandoff");
   const tabs = await queryGeminiTasks();
   const outcomes = await Promise.allSettled(tabs.map(async (tab) => {
+    await injectPageBridgeIntoTab(tab.id);
     const [frame] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       files: ["content.js"]
@@ -167,6 +219,7 @@ async function activateOpenTabs() {
 
 chrome.runtime.onInstalled.addListener(async () => {
   const result = await Promise.allSettled([
+    ensureMainWorldPageBridgeRegistered(),
     chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }),
     chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }),
     activateOpenTabs(),
@@ -206,6 +259,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 void reconcileAlarm().catch(console.error);
+void ensureMainWorldPageBridgeRegistered().catch(console.error);
 
 const dashboardKey = (tabId, kind) => "gemini-dashboard:" + tabId + ":" + kind;
 
@@ -226,7 +280,6 @@ async function dashboardState() {
     const previous = byUrl.get(url);
     const approval = recordedApproval?.url === url && recordedApproval.at > (previous?.approval?.at ?? 0)
       ? recordedApproval : previous?.approval ?? null;
-    // 待ちのあるタブを優先し、同じ状態なら表示中または直近に開いたタブを使う。
     const priority = status === "pending" || status === "multiple" ? 2 : Number(status === "idle");
     const better = !previous || priority > previous.priority ||
       (priority === previous.priority && (
@@ -328,14 +381,21 @@ function normalizeTargetUrl(value, id) {
   return `${geminiOrigin}/app/${id}`;
 }
 
+function normalizePermissionMode(rawMode, fallbackWatching = false) {
+  if (typeof rawMode === "string" && selectablePermissionModes.has(rawMode)) {
+    return rawMode;
+  }
+  return fallbackWatching === true ? "turbo" : "review";
+}
+
 function normalizeAutoApprovalConfig(raw) {
   const base = defaultAutoApprovalConfig();
   if (!raw || typeof raw !== "object") return base;
 
-  // 旧 1.9.x 形式からの自動マイグレーション
   if (!Array.isArray(raw.targets) && typeof raw.targetConversationId === "string") {
     const legacyId = extractConversationId(raw.targetConversationId);
     if (!legacyId) return base;
+    const mode = raw.enabled === true ? "turbo" : "review";
     return {
       masterPaused: false,
       autoOpenBackgroundTab: true,
@@ -343,7 +403,8 @@ function normalizeAutoApprovalConfig(raw) {
         id: legacyId,
         url: normalizeTargetUrl(raw.targetUrlInput, legacyId),
         title: `会話 ${legacyId.slice(0, 8)}`,
-        watching: raw.enabled === true,
+        mode,
+        watching: mode !== "review",
         addedAt: Date.now()
       }]
     };
@@ -356,11 +417,13 @@ function normalizeAutoApprovalConfig(raw) {
     const id = extractConversationId(item.id || item.url);
     if (!id || seen.has(id)) continue;
     seen.add(id);
+    const mode = normalizePermissionMode(item.mode, item.watching === true);
     targets.push({
       id,
       url: normalizeTargetUrl(item.url, id),
       title: cleanGeminiTitle(item.title) || `会話 ${id.slice(0, 8)}`,
-      watching: item.watching === true,
+      mode,
+      watching: mode !== "review",
       addedAt: Number.isFinite(item.addedAt) ? item.addedAt : Date.now()
     });
   }
@@ -375,93 +438,6 @@ function enqueueTabEnsure(fn) {
   const next = tabEnsureQueue.then(fn, fn);
   tabEnsureQueue = next.catch(() => {});
   return next;
-}
-
-// MAIN ワールド側で非表示タブの requestAnimationFrame 停止（0 fps）を安全に補完するブリッジ
-function setMainWorldHiddenRafBridge(enabled) {
-  const key = "__geminiPermissionsRafBridge";
-  let state = globalThis[key];
-  if (!state) {
-    const nativeRaf = window.requestAnimationFrame.bind(window);
-    const nativeCancel = window.cancelAnimationFrame.bind(window);
-    const pending = new Map();
-    let timerId = null;
-    let seq = 1_000_000_000;
-
-    const flush = () => {
-      timerId = null;
-      if (!state.enabled || !document.hidden || pending.size === 0) return;
-      const batch = Array.from(pending.entries());
-      pending.clear();
-      const now = performance.now();
-      for (const [, entry] of batch) {
-        nativeCancel(entry.nativeId);
-        try {
-          entry.callback(now);
-        } catch (err) {
-          setTimeout(() => { throw err; }, 0);
-        }
-      }
-    };
-
-    const ensureTimer = () => {
-      if (timerId !== null || !state.enabled || !document.hidden || pending.size === 0) return;
-      timerId = window.setTimeout(flush, 250);
-    };
-
-    state = {
-      enabled: false,
-      onVisibilityChange() {
-        if (document.hidden) ensureTimer();
-        else if (timerId !== null) {
-          clearTimeout(timerId);
-          timerId = null;
-        }
-      }
-    };
-
-    window.requestAnimationFrame = function patchedRaf(callback) {
-      if (typeof callback !== "function" || !state.enabled) return nativeRaf(callback);
-      const id = ++seq;
-      const nativeId = nativeRaf((ts) => {
-        if (!pending.delete(id)) return;
-        callback(ts);
-      });
-      pending.set(id, { callback, nativeId });
-      if (document.hidden) ensureTimer();
-      return id;
-    };
-
-    window.cancelAnimationFrame = function patchedCancel(id) {
-      const entry = pending.get(id);
-      if (entry) {
-        pending.delete(id);
-        nativeCancel(entry.nativeId);
-        return;
-      }
-      nativeCancel(id);
-    };
-
-    document.addEventListener("visibilitychange", state.onVisibilityChange);
-    globalThis[key] = state;
-  }
-  state.enabled = Boolean(enabled);
-  if (state.enabled && document.hidden) {
-    state.onVisibilityChange();
-  }
-}
-
-async function syncHiddenRafBridge(tabId, enabled) {
-  try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      func: setMainWorldHiddenRafBridge,
-      args: [Boolean(enabled)]
-    });
-  } catch {
-    // 読み込み途中や破棄済みタブでは次回更新時に再適用する
-  }
 }
 
 async function resolveWatchedGroupForTab(windowId, tabId, currentTabGroupId, groupMap) {
@@ -501,7 +477,7 @@ async function resolveWatchedGroupForTab(windowId, tabId, currentTabGroupId, gro
   }
 
   if (currentTabGroupId !== undefined && currentTabGroupId !== noGroup) {
-    // 既に別グループにある場合も監視専用グループを新規作成して移動する
+    // 別グループ所属時も監視専用グループへ移動
   }
   const createdGroupId = await chrome.tabs.group({
     createProperties: { windowId },
@@ -549,7 +525,6 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
 
     if (shouldManage) {
       try {
-        // ピン留めタブは Chrome の仕様上タブグループへ入れられないため通常タブへ戻す
         if (tab.pinned) {
           await chrome.tabs.update(tab.id, { pinned: false });
         }
@@ -567,7 +542,7 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
         }
         nextProtected.add(tab.id);
         if (!tab.discarded) {
-          await syncHiddenRafBridge(tab.id, !config.masterPaused);
+          await injectPageBridgeIntoTab(tab.id);
         }
       } catch {
         // 閉じられたタブ等は無視
@@ -584,9 +559,6 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
       if ((inManagedGroup || wasProtected) && tab.autoDiscardable === false) {
         await chrome.tabs.update(tab.id, { autoDiscardable: true }).catch(() => {});
       }
-      if (isGemini && !tab.discarded && wasProtected) {
-        await syncHiddenRafBridge(tab.id, false);
-      }
     }
   }
 
@@ -598,6 +570,27 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
 
 function reconcileWatchedTabsAndGroups(configArg) {
   return enqueueTabEnsure(() => reconcileWatchedTabsAndGroupsInternal(configArg));
+}
+
+function schedulePostOpenHeartbeats(tabId) {
+  for (const delayMs of [1200, 3200, 6500]) {
+    setTimeout(() => {
+      void (async () => {
+        try {
+          const [tab, config] = await Promise.all([
+            chrome.tabs.get(tabId),
+            getAutoApprovalConfig()
+          ]);
+          if (!tab || tab.discarded || config.masterPaused) return;
+          if (!isTargetWatching(config, extractConversationId(tab.url || tab.pendingUrl))) return;
+          await injectPageBridgeIntoTab(tab.id);
+          await deliverAutoApprovalToTab(tab, config, "heartbeat");
+        } catch {
+          // タブが閉じられていた場合等は無視
+        }
+      })();
+    }, delayMs);
+  }
 }
 
 async function ensureBackgroundTabForConversation(target, configArg) {
@@ -617,7 +610,6 @@ async function ensureBackgroundTabForConversation(target, configArg) {
       }
     } else {
       try {
-        // ピン留めせず非アクティブ通常タブとして起動し、直後に監視タブグループへ格納する
         targetTab = await chrome.tabs.create({
           url: target.url,
           active: false,
@@ -629,6 +621,9 @@ async function ensureBackgroundTabForConversation(target, configArg) {
     }
 
     await reconcileWatchedTabsAndGroupsInternal(config);
+    if (targetTab?.id !== undefined) {
+      schedulePostOpenHeartbeats(targetTab.id);
+    }
     return targetTab;
   });
 }
@@ -638,7 +633,7 @@ async function reconcileWatchHeartbeatAlarm(configArg) {
   const hasActiveWatch = !config.masterPaused && config.targets.some((t) => t.watching === true);
   if (hasActiveWatch) {
     if (!await chrome.alarms.get(watchHeartbeatAlarm)) {
-      await chrome.alarms.create(watchHeartbeatAlarm, { periodInMinutes: 1 });
+      await chrome.alarms.create(watchHeartbeatAlarm, { periodInMinutes: 0.5 });
     }
   } else {
     await chrome.alarms.clear(watchHeartbeatAlarm);
@@ -647,6 +642,10 @@ async function reconcileWatchHeartbeatAlarm(configArg) {
 
 async function deliverAutoApprovalToTab(tab, config, type = "config") {
   if (tab?.id === undefined || tab.discarded) return;
+  const isWatched = isTargetWatching(config, extractConversationId(tab.url || tab.pendingUrl));
+  if (isWatched) {
+    await injectPageBridgeIntoTab(tab.id);
+  }
   try {
     await chrome.tabs.sendMessage(tab.id, {
       source: "gemini-auto-approval",
@@ -654,7 +653,6 @@ async function deliverAutoApprovalToTab(tab, config, type = "config") {
       config
     });
   } catch {
-    // /app から SPA 遷移したタブなど content.js 未注入のケースを自動復旧する
     try {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
       await chrome.tabs.sendMessage(tab.id, {
@@ -663,7 +661,7 @@ async function deliverAutoApprovalToTab(tab, config, type = "config") {
         config
       });
     } catch {
-      // 読み込み途中や遷移直後のタブは tabs.onUpdated で再試行される
+      // 読み込み途中や遷移直後のタブは tabs.onUpdated / heartbeat で再試行
     }
   }
 }
@@ -682,7 +680,6 @@ async function runWatchHeartbeat() {
       await chrome.tabs.reload(tab.id).catch(() => {});
       return;
     }
-    await syncHiddenRafBridge(tab.id, true);
     await deliverAutoApprovalToTab(tab, config, "heartbeat");
   }));
 }
@@ -713,7 +710,7 @@ async function recordRecoveryReload(tabUrl, reason, detail) {
 
 function isTargetWatching(config, conversationId) {
   if (!config || config.masterPaused || !conversationId) return false;
-  return config.targets.some((target) => target.id === conversationId && target.watching === true);
+  return config.targets.some((target) => target.id === conversationId && target.mode === "turbo");
 }
 
 async function getAutoApprovalConfig() {
@@ -727,8 +724,12 @@ async function getAutoApprovalHistory() {
 }
 
 function trimProcessedRecords(records) {
-  const entries = Object.entries(records);
-  if (entries.length <= maxProcessedRecords) return records;
+  const now = Date.now();
+  const entries = Object.entries(records).filter(([, value]) => {
+    const ts = value?.updatedAt ?? value?.at ?? 0;
+    return now - ts < 600_000;
+  });
+  if (entries.length <= maxProcessedRecords) return Object.fromEntries(entries);
   entries.sort((a, b) => (a[1]?.at ?? 0) - (b[1]?.at ?? 0));
   return Object.fromEntries(entries.slice(entries.length - maxProcessedRecords));
 }
@@ -767,17 +768,33 @@ async function handleClaim(message) {
     const cardKey = typeof message.cardKey === "string" ? message.cardKey : "";
     if (!cardKey) return { granted: false, reason: "invalid-card-key" };
 
+    const now = Date.now();
     const processed = data[autoApprovalProcessedKey] && typeof data[autoApprovalProcessedKey] === "object"
       ? { ...data[autoApprovalProcessedKey] }
       : {};
-    if (Object.hasOwn(processed, cardKey)) {
-      return { granted: false, reason: "already-processed" };
+    const existing = Object.hasOwn(processed, cardKey) ? processed[cardKey] : null;
+
+    if (existing && typeof existing === "object") {
+      const refTime = existing.updatedAt ?? existing.at ?? 0;
+      const elapsed = now - refTime;
+
+      if (existing.status === "claimed" && elapsed < inFlightLeaseMs) {
+        return { granted: false, reason: "in-flight", retryAfterMs: inFlightLeaseMs - elapsed + 100 };
+      }
+      if (existing.status === "click-unconfirmed" && elapsed < unconfirmedRetryCooldownMs) {
+        return { granted: false, reason: "retry-cooldown", retryAfterMs: unconfirmedRetryCooldownMs - elapsed + 100 };
+      }
+      if (existing.status === "click-accepted" && elapsed < acceptedDedupWindowMs) {
+        return { granted: false, reason: "already-processed" };
+      }
     }
 
     processed[cardKey] = {
-      at: Date.now(),
+      at: now,
+      updatedAt: now,
       conversationId: message.conversationId,
       status: "claimed",
+      attempts: (existing?.attempts ?? 0) + 1,
       command: typeof message.command === "string" ? message.command.slice(0, 1000) : ""
     };
     const trimmed = trimProcessedRecords(processed);
@@ -788,67 +805,123 @@ async function handleClaim(message) {
 
 async function handleReportDecision(message, senderTab) {
   return enqueueClaim(async () => {
-  const at = Number.isFinite(message.at) ? message.at : Date.now();
-  const url = typeof message.url === "string" ? message.url : "";
-  const conversationId = extractConversationId(url);
-  const tabTitle = cleanGeminiTitle(senderTab?.title);
+    const at = Number.isFinite(message.at) ? message.at : Date.now();
+    const url = typeof message.url === "string" ? message.url : "";
+    const conversationId = extractConversationId(url);
+    const tabTitle = cleanGeminiTitle(senderTab?.title);
 
-  const [config, history, processedData] = await Promise.all([
-    getAutoApprovalConfig(),
-    getAutoApprovalHistory(),
-    chrome.storage.local.get(autoApprovalProcessedKey)
-  ]);
+    const [config, history, processedData] = await Promise.all([
+      getAutoApprovalConfig(),
+      getAutoApprovalHistory(),
+      chrome.storage.local.get(autoApprovalProcessedKey)
+    ]);
 
-  const targetEntry = config.targets.find((t) => t.id === conversationId);
-  const title = tabTitle || targetEntry?.title || (conversationId ? `会話 ${conversationId.slice(0, 8)}` : "Gemini");
+    const targetEntry = config.targets.find((t) => t.id === conversationId);
+    const title = tabTitle || targetEntry?.title || (conversationId ? `会話 ${conversationId.slice(0, 8)}` : "Gemini");
 
-  const decision = {
-    id: crypto.randomUUID(),
-    at,
-    conversationId,
-    title,
-    outcome: typeof message.outcome === "string" ? message.outcome : "held",
-    reason: typeof message.reason === "string" ? message.reason : "",
-    detail: typeof message.detail === "string" ? message.detail : "",
-    url,
-    command: typeof message.command === "string" ? message.command.slice(0, 1000) : "",
-    cardKey: typeof message.cardKey === "string" ? message.cardKey : null
-  };
+    const decision = {
+      id: crypto.randomUUID(),
+      at,
+      conversationId,
+      title,
+      outcome: typeof message.outcome === "string" ? message.outcome : "held",
+      reason: typeof message.reason === "string" ? message.reason : "",
+      detail: typeof message.detail === "string" ? message.detail : "",
+      url,
+      command: typeof message.command === "string" ? message.command.slice(0, 1000) : "",
+      cardKey: typeof message.cardKey === "string" ? message.cardKey : null
+    };
 
-  const nextHistory = [decision, ...history].slice(0, maxHistoryRecords);
-  const updates = {
-    [autoApprovalLastDecisionKey]: decision,
-    [autoApprovalHistoryKey]: nextHistory
-  };
+    const nextHistory = [decision, ...history].slice(0, maxHistoryRecords);
+    const updates = {
+      [autoApprovalLastDecisionKey]: decision,
+      [autoApprovalHistoryKey]: nextHistory
+    };
 
-  if (targetEntry && tabTitle && targetEntry.title !== tabTitle) {
-    targetEntry.title = tabTitle;
-    updates[autoApprovalConfigKey] = config;
-  }
-
-  if (decision.cardKey && (decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed")) {
-    const processed = processedData[autoApprovalProcessedKey] && typeof processedData[autoApprovalProcessedKey] === "object"
-      ? { ...processedData[autoApprovalProcessedKey] }
-      : {};
-    if (Object.hasOwn(processed, decision.cardKey)) {
-      processed[decision.cardKey] = { ...processed[decision.cardKey], status: decision.outcome, updatedAt: at };
-      updates[autoApprovalProcessedKey] = processed;
+    if (targetEntry && tabTitle && targetEntry.title !== tabTitle) {
+      targetEntry.title = tabTitle;
+      updates[autoApprovalConfigKey] = config;
     }
-  }
-  await chrome.storage.local.set(updates);
 
-  if ((decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed") &&
-      senderTab?.id !== undefined && decision.url && decision.command) {
-    await chrome.storage.session.set({
-      [dashboardKey(senderTab.id, "approval")]: {
-        url: decision.url,
-        at,
-        command: decision.command
+    if (decision.cardKey) {
+      const processed = processedData[autoApprovalProcessedKey] && typeof processedData[autoApprovalProcessedKey] === "object"
+        ? { ...processedData[autoApprovalProcessedKey] }
+        : {};
+      if (Object.hasOwn(processed, decision.cardKey)) {
+        if (decision.outcome === "held") {
+          delete processed[decision.cardKey];
+        } else if (decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed") {
+          processed[decision.cardKey] = {
+            ...processed[decision.cardKey],
+            status: decision.outcome,
+            updatedAt: at
+          };
+        }
+        updates[autoApprovalProcessedKey] = processed;
       }
+    }
+    await chrome.storage.local.set(updates);
+
+    if ((decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed") &&
+        senderTab?.id !== undefined && decision.url && decision.command) {
+      await chrome.storage.session.set({
+        [dashboardKey(senderTab.id, "approval")]: {
+          url: decision.url,
+          at,
+          command: decision.command
+        }
+      });
+    }
+    return decision;
+  });
+}
+
+async function applyConversationModeChange(message) {
+  const config = await getAutoApprovalConfig();
+  const id = extractConversationId(message.id || message.url);
+  if (!id) throw new Error("対象の会話 ID を確認できません。");
+
+  let nextMode;
+  if (typeof message.mode === "string") {
+    if (!allPermissionModes.includes(message.mode)) {
+      throw new Error("不正な権限モードです。");
+    }
+    if (!selectablePermissionModes.has(message.mode)) {
+      throw new Error(`${message.mode} モードは現在準備中です。`);
+    }
+    nextMode = message.mode;
+  } else {
+    nextMode = message.watching === true ? "turbo" : "review";
+  }
+
+  const watching = nextMode !== "review";
+  const idx = config.targets.findIndex((t) => t.id === id);
+  if (idx >= 0) {
+    config.targets[idx] = {
+      ...config.targets[idx],
+      mode: nextMode,
+      watching,
+      url: normalizeTargetUrl(message.url || config.targets[idx].url, id),
+      title: cleanGeminiTitle(message.title) || config.targets[idx].title
+    };
+  } else {
+    config.targets.unshift({
+      id,
+      url: normalizeTargetUrl(message.url, id),
+      title: cleanGeminiTitle(message.title) || `会話 ${id.slice(0, 8)}`,
+      mode: nextMode,
+      watching,
+      addedAt: Date.now()
     });
   }
-  return decision;
-  });
+
+  await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+  if (watching && !config.masterPaused && config.autoOpenBackgroundTab) {
+    const target = config.targets.find((t) => t.id === id);
+    await ensureBackgroundTabForConversation(target, config);
+  }
+  await syncWatchedEnvironment(config);
+  return await autoApprovalPanelState();
 }
 
 async function autoApprovalPanelState() {
@@ -878,7 +951,6 @@ async function autoApprovalPanelState() {
     }
   }
 
-  // 開いているタブの最新タイトルを保存済みターゲットへ反映
   let configChanged = false;
   for (const target of config.targets) {
     const open = openByConv.get(target.id);
@@ -928,35 +1000,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.source === "gemini-auto-approval-panel" && sender.url === chrome.runtime.getURL("popup.html")) {
     const run = async () => {
       if (message.type === "status") return await autoApprovalPanelState();
-      if (message.type === "toggle-conversation") {
-        const config = await getAutoApprovalConfig();
-        const id = extractConversationId(message.id || message.url);
-        if (!id) throw new Error("対象の会話 ID を確認できません。");
-        const watching = message.watching === true;
-        const idx = config.targets.findIndex((t) => t.id === id);
-        if (idx >= 0) {
-          config.targets[idx] = {
-            ...config.targets[idx],
-            watching,
-            url: normalizeTargetUrl(message.url || config.targets[idx].url, id),
-            title: cleanGeminiTitle(message.title) || config.targets[idx].title
-          };
-        } else {
-          config.targets.unshift({
-            id,
-            url: normalizeTargetUrl(message.url, id),
-            title: cleanGeminiTitle(message.title) || `会話 ${id.slice(0, 8)}`,
-            watching,
-            addedAt: Date.now()
-          });
-        }
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
-        if (watching && !config.masterPaused && config.autoOpenBackgroundTab) {
-          const target = config.targets.find((t) => t.id === id);
-          await ensureBackgroundTabForConversation(target, config);
-        }
-        await syncWatchedEnvironment(config);
+      if (message.type === "poll-watched") {
+        await runWatchHeartbeat();
         return await autoApprovalPanelState();
+      }
+      if (message.type === "set-conversation-mode" || message.type === "toggle-conversation") {
+        return await applyConversationModeChange(message);
       }
       if (message.type === "add-manual") {
         const config = await getAutoApprovalConfig();
@@ -969,6 +1018,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (idx >= 0) {
           config.targets[idx] = {
             ...config.targets[idx],
+            mode: "turbo",
             watching: true,
             url: normalizeTargetUrl(rawInput, id),
             title: titleInput || config.targets[idx].title
@@ -979,6 +1029,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
             id,
             url: normalizeTargetUrl(rawInput, id),
             title: titleInput || `会話 ${id.slice(0, 8)}`,
+            mode: "turbo",
             watching: true,
             addedAt: Date.now()
           };
@@ -1013,6 +1064,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const config = await getAutoApprovalConfig();
         config.masterPaused = message.paused === true;
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        if (!config.masterPaused && config.autoOpenBackgroundTab) {
+          for (const target of config.targets.filter((t) => t.watching === true)) {
+            await ensureBackgroundTabForConversation(target, config);
+          }
+        }
         await syncWatchedEnvironment(config);
         return await autoApprovalPanelState();
       }
@@ -1030,6 +1086,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const becameDiscarded = changeInfo.discarded === true;
   const relevantChange = Boolean(changeInfo.url) ||
+    changeInfo.status === "loading" ||
     changeInfo.status === "complete" ||
     becameDiscarded ||
     "pinned" in changeInfo;
@@ -1038,13 +1095,13 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   void (async () => {
     const config = await getAutoApprovalConfig();
 
-    // URL 変更やピン留め変更があった場合は、対象外へ遷移したタブのグループ解除も含めて同期する
     if (changeInfo.url || changeInfo.status === "complete" || "pinned" in changeInfo) {
       await reconcileWatchedTabsAndGroups(config);
     }
 
-    if (!isGeminiTaskUrl(tab.url)) return;
-    const cid = extractConversationId(tab.url);
+    const tabUrl = tab.url || tab.pendingUrl || "";
+    if (!isGeminiTaskUrl(tabUrl)) return;
+    const cid = extractConversationId(tabUrl);
     const isWatched = config.targets.some((t) => t.id === cid && t.watching === true);
     if (!isWatched) return;
 
@@ -1054,13 +1111,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       if (Date.now() - lastAttempt < crashReloadCooldownMs) return;
       await chrome.storage.session.set({ [key]: Date.now() });
       await chrome.tabs.reload(tabId);
-      await recordRecoveryReload(tab.url, "tab-discarded", "休止した監視対象タブを再読み込みして監視を復帰しました。");
+      await recordRecoveryReload(tabUrl, "tab-discarded", "休止した監視対象タブを再読み込みして監視を復帰しました。");
       return;
     }
 
     if (config.masterPaused) return;
 
-    await syncHiddenRafBridge(tabId, true);
+    await injectPageBridgeIntoTab(tabId);
+    if (changeInfo.status === "loading") return;
 
     try {
       await chrome.tabs.sendMessage(tabId, {
@@ -1082,7 +1140,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         if (Date.now() - lastAttempt < crashReloadCooldownMs) return;
         await chrome.storage.session.set({ [key]: Date.now() });
         await chrome.tabs.reload(tabId);
-        await recordRecoveryReload(tab.url, "tab-unresponsive", "対象会話タブへ接続できないため再読み込みを試行しました。");
+        await recordRecoveryReload(tabUrl, "tab-unresponsive", "対象会話タブへ接続できないため再読み込みを試行しました。");
       }
     }
   })().catch(() => {});
