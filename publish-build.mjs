@@ -63,7 +63,15 @@ function writeBuildBundle(targetDir, runtimeFiles, buildInfo) {
   writeFileSync(join(targetDir, "build-info.json"), buildInfo);
 }
 
-const runtimeFiles = ["manifest.json", "background.js", "content.js", "popup.html", "popup.css", "popup.js"];
+const runtimeFiles = [
+  "manifest.json",
+  "background.js",
+  "page-bridge.js",
+  "content.js",
+  "popup.html",
+  "popup.css",
+  "popup.js"
+];
 const files = {};
 for (const name of runtimeFiles) {
   const path = fileURLToPath(new URL(name, base));
@@ -73,19 +81,16 @@ for (const name of runtimeFiles) {
 
 const buildInfo = JSON.stringify({ version: manifest.version, files }, null, 2) + "\n";
 
-// ルート直下の build-info.json をアトミック更新
 const temporary = new URL(`build-info.json.${process.pid}.tmp`, base);
 const marker = new URL("build-info.json", base);
 writeFileSync(temporary, buildInfo, { flag: "wx" });
 renameSync(temporary, marker);
 
-// ブランチ別の最新拡張ビルドを dist/<branch>/ へ出力
 const branch = resolveBranchName();
 const safeBranch = branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "default";
 const distBranchDir = join(baseDir, "dist", safeBranch);
 writeBuildBundle(distBranchDir, runtimeFiles, buildInfo);
 
-// Google Drive マウント先が存在する場合は dist/<branch>/ を自動ミラーリング
 const driveRepoDir = resolveDriveRepoDir();
 if (driveRepoDir) {
   const sameDirectory = realpathSync(driveRepoDir) === realpathSync(baseDir);

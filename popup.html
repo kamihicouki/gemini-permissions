@@ -17,7 +17,7 @@
         <h1>Gemini Permissions</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" title="バージョンと自動更新設定">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v2.2.0</span>
+          <span id="dev-version-label">v2.3.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -34,7 +34,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.2.0</span></span>
+          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.3.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -86,7 +86,7 @@
             <input id="auto-approval-url" type="text" placeholder="https://gemini.google.com/app/...">
             <div class="g-manual-row">
               <input id="auto-approval-title" type="text" placeholder="表示名（省略可）">
-              <button id="auto-approval-add-submit" type="submit" class="g-accent-btn">追加してON</button>
+              <button id="auto-approval-add-submit" type="submit" class="g-accent-btn">追加して Turbo</button>
             </div>
             <label class="choice">
               <input id="auto-approval-auto-open" type="checkbox" checked>
@@ -100,7 +100,7 @@
 
       <div class="g-stack-section">
         <div class="g-stack-header">
-          <span>監視中（タブグループ · サスペンド除外）</span>
+          <span>監視中（Turbo · タブグループ・サスペンド除外）</span>
           <div class="g-stack-right">
             <button id="auto-approval-open-missing" type="button" class="g-mini-btn" hidden>裏タブで開く</button>
             <span id="auto-approval-active-count">0 件</span>
@@ -111,7 +111,7 @@
 
       <div class="g-stack-section">
         <div class="g-stack-header">
-          <span>監視オフ（下部に移動）</span>
+          <span>Request Review（手動確認 · 下部に移動）</span>
           <span id="auto-approval-off-count">0 件</span>
         </div>
         <div id="auto-approval-off-list" class="g-pill-list"></div>
@@ -187,5 +187,50 @@
       <div id="history-list" class="g-history-list"></div>
     </section>
   </main>
+
+  <!-- 4段階 Permission モード選択 M3 ポップオーバー（案1） -->
+  <div id="permission-mode-menu" class="g-mode-menu" role="menu" aria-label="Permission モード選択" hidden>
+    <button type="button" role="menuitemradio" data-perm-mode="review" class="g-mode-item">
+      <div class="g-mode-item-main">
+        <div class="g-mode-item-head">
+          <span class="g-mode-item-name">Request Review</span>
+        </div>
+        <span class="g-mode-item-desc">すべてのコマンドを手動で確認（オフ）</span>
+      </div>
+      <span class="g-mode-check" aria-hidden="true">✓</span>
+    </button>
+
+    <button type="button" role="menuitemradio" data-perm-mode="default" class="g-mode-item is-disabled" disabled aria-disabled="true">
+      <div class="g-mode-item-main">
+        <div class="g-mode-item-head">
+          <span class="g-mode-item-name">Default</span>
+          <span class="g-soon-badge">準備中</span>
+        </div>
+        <span class="g-mode-item-desc">センシティブな操作の前のみ確認</span>
+      </div>
+      <span class="g-mode-check" aria-hidden="true"></span>
+    </button>
+
+    <button type="button" role="menuitemradio" data-perm-mode="auto" class="g-mode-item is-disabled" disabled aria-disabled="true">
+      <div class="g-mode-item-main">
+        <div class="g-mode-item-head">
+          <span class="g-mode-item-name">Auto</span>
+          <span class="g-soon-badge">準備中</span>
+        </div>
+        <span class="g-mode-item-desc">Gemini Nano・ルールで自動判定</span>
+      </div>
+      <span class="g-mode-check" aria-hidden="true"></span>
+    </button>
+
+    <button type="button" role="menuitemradio" data-perm-mode="turbo" class="g-mode-item">
+      <div class="g-mode-item-main">
+        <div class="g-mode-item-head">
+          <span class="g-mode-item-name">⚡ Turbo</span>
+        </div>
+        <span class="g-mode-item-desc">有効な［許可］を制限なく自動押下</span>
+      </div>
+      <span class="g-mode-check" aria-hidden="true">✓</span>
+    </button>
+  </div>
 </body>
 </html>
