@@ -9,7 +9,7 @@
   const wakeupEventName = "gemini-permissions:wakeup";
   const allowLabelPattern = /^(?:allow|許可|許可する|承認|承認する|実行|実行する)$/i;
   const rejectLabelPattern = /^(?:reject|deny|cancel|拒否|拒否する|キャンセル|却下)$/i;
-  const retryCooldownMs = 1500;
+  const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
 
   const cardIds = new WeakMap();
@@ -47,12 +47,12 @@
   const observer = new MutationObserver(onDomMutation);
 
   function currentUrl() {
-    return /^(?:\/u\/\d+)?\/app\/[^/]+\/?$/.test(location.pathname) ? location.href : null;
+    return /^(?:\/u\/\d+)?\/app\/[A-Za-z0-9_-]+(?:\/|$)/.test(location.pathname) ? location.href : null;
   }
 
   function extractConversationId(value) {
     if (typeof value !== "string" || !URL.canParse(value)) return "";
-    const match = new URL(value).pathname.match(/^(?:\/u\/\d+)?\/app\/([^/?#]+)\/?$/);
+    const match = new URL(value).pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
     return match ? match[1] : "";
   }
 
@@ -92,16 +92,22 @@
           window.dispatchEvent(new CustomEvent(wakeupEventName));
           void evaluateAutoApproval();
         }
-      }, 2500);
+      }, 800);
     } else if (!shouldPoll && fallbackScanInterval !== undefined) {
       clearInterval(fallbackScanInterval);
       fallbackScanInterval = undefined;
     }
   }
 
+  function hasAnyWatchedConversation() {
+    return !autoApprovalConfig?.masterPaused &&
+      Array.isArray(autoApprovalConfig?.targets) &&
+      autoApprovalConfig.targets.some((t) => t.mode === "turbo" || t.watching === true);
+  }
+
   function syncObserver(sendWakeup = false) {
     const targetActive = isTargetConversation();
-    const active = dashboardMonitoring || targetActive;
+    const active = dashboardMonitoring || targetActive || hasAnyWatchedConversation();
     syncPageBridgeState(sendWakeup);
     syncFallbackScanner();
     if (active) {
@@ -135,11 +141,38 @@
     }
   }
 
-  function onDomMutation() {
+  let lastWakeSignalAt = 0;
+  function maybeSignalWatchedTabsWakeup(mutations) {
+    if (document.visibilityState !== "visible") return;
+    const myId = extractConversationId(currentUrl());
+    const hasOtherWatched = !autoApprovalConfig?.masterPaused &&
+      Array.isArray(autoApprovalConfig?.targets) &&
+      autoApprovalConfig.targets.some((t) => (t.mode === "turbo" || t.watching === true) && t.id !== myId);
+    if (!hasOtherWatched) return;
+
+    const now = Date.now();
+    if (now - lastWakeSignalAt < 350) return;
+
+    const touchedSidebar = Array.isArray(mutations) && mutations.some((m) => {
+      const el = m.target instanceof Element ? m.target : m.target?.parentElement;
+      return Boolean(el?.closest?.("nav, side-navigation-content, bard-sidenav, [role='navigation'], .conversations-container, .conversation-items-container"));
+    });
+    if (!touchedSidebar) return;
+
+    lastWakeSignalAt = now;
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "wake-watched-tabs",
+      url: location.href
+    }).catch(() => {});
+  }
+
+  function onDomMutation(mutations) {
     if (location.href !== lastObservedHref) {
       onUrlChanged();
       return;
     }
+    maybeSignalWatchedTabsWakeup(mutations);
     scheduleReport();
   }
 
@@ -509,7 +542,7 @@
       triggerRealisticApprovalClick(recheck.allow);
       logApproval(liveUrl, recheck.command);
 
-      const changed = await waitForCardTransition(element, recheck.allow, 1200);
+      const changed = await waitForCardTransition(element, recheck.allow, 900);
       if (changed) {
         approvedButtons.add(recheck.allow);
         unconfirmedAttempts.delete(recheck.allow);

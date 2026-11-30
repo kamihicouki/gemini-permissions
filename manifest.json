@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Permissions",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Gemini Web のコマンド承認カードを Request Review / Default / Auto / Turbo の権限モデルで管理する Chrome 拡張機能。",
   "minimum_chrome_version": "130",
   "action": {

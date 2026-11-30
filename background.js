@@ -20,12 +20,18 @@ const watchedGroupTitle = "Gemini 監視中";
 const watchedGroupColor = "blue";
 const watchedGroupsSessionKey = "gemini-watched-tab-groups";
 const protectedTabsSessionKey = "gemini-protected-tabs";
+const extensionCreatedTabsSessionKey = "gemini-extension-created-tabs";
 
 const inFlightLeaseMs = 10_000;
-const unconfirmedRetryCooldownMs = 1_500;
+const unconfirmedRetryCooldownMs = 800;
 const acceptedDedupWindowMs = 15_000;
+const fastPulseIntervalMs = 1_500;
 
 let checkInProgress = false;
+let fastPulseTimerId = null;
+let fastPulseInFlight = false;
+let lastWakePulseAt = 0;
+const creatingConvIds = new Set();
 
 function isGeminiOriginUrl(value) {
   return typeof value === "string" && URL.canParse(value) && new URL(value).origin === geminiOrigin;
@@ -34,7 +40,7 @@ function isGeminiOriginUrl(value) {
 function isGeminiTaskUrl(value) {
   if (!isGeminiOriginUrl(value)) return false;
   const url = new URL(value);
-  return /^(?:\/u\/\d+)?\/app\/[^/]+\/?$/.test(url.pathname);
+  return /^(?:\/u\/\d+)?\/app\/[A-Za-z0-9_-]+(?:\/|$)/.test(url.pathname);
 }
 
 function isTrustedGeminiTaskSender(sender, messageUrl) {
@@ -329,11 +335,20 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 chrome.tabs.onRemoved.addListener((id) => {
-  void chrome.storage.session.remove([
-    dashboardKey(id, "status"),
-    dashboardKey(id, "approval"),
-    autoReloadCooldownKey(id)
-  ]);
+  void (async () => {
+    await chrome.storage.session.remove([
+      dashboardKey(id, "status"),
+      dashboardKey(id, "approval"),
+      autoReloadCooldownKey(id)
+    ]);
+    const data = await chrome.storage.session.get(extensionCreatedTabsSessionKey);
+    const created = data[extensionCreatedTabsSessionKey];
+    if (created && typeof created === "object" && Object.hasOwn(created, String(id))) {
+      const next = { ...created };
+      delete next[String(id)];
+      await chrome.storage.session.set({ [extensionCreatedTabsSessionKey]: next });
+    }
+  })().catch(() => {});
 });
 
 const autoApprovalConfigKey = "autoApprovalConfig";
@@ -367,7 +382,7 @@ function extractConversationId(value) {
   if (!URL.canParse(trimmed)) return "";
   const url = new URL(trimmed);
   if (url.origin !== geminiOrigin) return "";
-  const match = url.pathname.match(/^(?:\/u\/\d+)?\/app\/([^/?#]+)\/?$/);
+  const match = url.pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
   return match ? match[1] : "";
 }
 
@@ -499,7 +514,7 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
 
   const [allTabs, sessionData, namedGroups] = await Promise.all([
     chrome.tabs.query({}),
-    chrome.storage.session.get([watchedGroupsSessionKey, protectedTabsSessionKey]),
+    chrome.storage.session.get([watchedGroupsSessionKey, protectedTabsSessionKey, extensionCreatedTabsSessionKey]),
     chrome.tabGroups?.query ? chrome.tabGroups.query({ title: watchedGroupTitle }).catch(() => []) : Promise.resolve([])
   ]);
 
@@ -508,20 +523,60 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
   const prevProtected = new Set(
     Array.isArray(sessionData[protectedTabsSessionKey]) ? sessionData[protectedTabsSessionKey] : []
   );
+  const rawCreated = sessionData[extensionCreatedTabsSessionKey];
+  const createdMap = rawCreated && typeof rawCreated === "object" ? { ...rawCreated } : {};
   const managedGroupIds = new Set([
     ...Object.values(groupMap).filter((id) => Number.isInteger(id) && id >= 0),
     ...namedGroups.map((g) => g.id)
   ]);
 
+  // 同一会話IDの監視対象タブが重複している場合、拡張が自動作成した非アクティブ重複タブを自動整理し、
+  // グループ保護は代表タブ1つのみへ適用する（重複タブを監視グループに並ばせない）
+  const watchedTabsByConv = new Map();
+  for (const tab of allTabs) {
+    if (tab.id === undefined) continue;
+    const rawUrl = tab.url || tab.pendingUrl || "";
+    if (!isGeminiTaskUrl(rawUrl)) continue;
+    const cid = extractConversationId(rawUrl);
+    if (!cid || !watchedIds.has(cid)) continue;
+    const list = watchedTabsByConv.get(cid) ?? [];
+    list.push(tab);
+    watchedTabsByConv.set(cid, list);
+  }
+
+  const closedDuplicateTabIds = new Set();
+  const canonicalWatchedTabByConv = new Map();
+  for (const [cid, list] of watchedTabsByConv.entries()) {
+    list.sort((a, b) => {
+      const aActive = a.active ? 1 : 0;
+      const bActive = b.active ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      const aExt = Object.hasOwn(createdMap, String(a.id)) ? 1 : 0;
+      const bExt = Object.hasOwn(createdMap, String(b.id)) ? 1 : 0;
+      if (aExt !== bExt) return aExt - bExt;
+      return (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0);
+    });
+    const primary = list[0];
+    canonicalWatchedTabByConv.set(cid, primary.id);
+    for (const dup of list.slice(1)) {
+      if (!dup.active && Object.hasOwn(createdMap, String(dup.id))) {
+        await chrome.tabs.remove(dup.id).catch(() => {});
+        delete createdMap[String(dup.id)];
+        closedDuplicateTabIds.add(dup.id);
+      }
+    }
+  }
+
   const nextProtected = new Set();
   const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
 
   for (const tab of allTabs) {
+    if (closedDuplicateTabIds.has(tab.id)) continue;
     if (tab.id === undefined || tab.windowId === undefined) continue;
     const rawUrl = tab.url || tab.pendingUrl || "";
     const isGemini = isGeminiTaskUrl(rawUrl);
     const cid = isGemini ? extractConversationId(rawUrl) : "";
-    const shouldManage = Boolean(cid) && watchedIds.has(cid);
+    const shouldManage = Boolean(cid) && watchedIds.has(cid) && canonicalWatchedTabByConv.get(cid) === tab.id;
 
     if (shouldManage) {
       try {
@@ -564,7 +619,8 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
 
   await chrome.storage.session.set({
     [watchedGroupsSessionKey]: groupMap,
-    [protectedTabsSessionKey]: Array.from(nextProtected)
+    [protectedTabsSessionKey]: Array.from(nextProtected),
+    [extensionCreatedTabsSessionKey]: createdMap
   });
 }
 
@@ -573,7 +629,7 @@ function reconcileWatchedTabsAndGroups(configArg) {
 }
 
 function schedulePostOpenHeartbeats(tabId) {
-  for (const delayMs of [1200, 3200, 6500]) {
+  for (const delayMs of [400, 1200, 2500, 4500]) {
     setTimeout(() => {
       void (async () => {
         try {
@@ -597,9 +653,22 @@ async function ensureBackgroundTabForConversation(target, configArg) {
   if (!target?.id || !target?.url) return null;
   return enqueueTabEnsure(async () => {
     const config = configArg ?? await getAutoApprovalConfig();
-    const tabs = await queryGeminiTasks();
-    const existing = tabs.find((tab) => extractConversationId(tab.url || tab.pendingUrl) === target.id);
-    let targetTab = existing ?? null;
+    const [allTabs, sessionData] = await Promise.all([
+      chrome.tabs.query({}),
+      chrome.storage.session.get(extensionCreatedTabsSessionKey)
+    ]);
+    const rawCreated = sessionData[extensionCreatedTabsSessionKey];
+    const createdMap = rawCreated && typeof rawCreated === "object" ? { ...rawCreated } : {};
+
+    const matchingTabs = allTabs.filter((tab) => {
+      const cidFromUrl = extractConversationId(tab.url);
+      const cidFromPending = extractConversationId(tab.pendingUrl);
+      const cidFromCreated = createdMap[String(tab.id)]?.conversationId || "";
+      return cidFromUrl === target.id || cidFromPending === target.id || cidFromCreated === target.id;
+    });
+
+    const existing = matchingTabs.find((t) => t.active) || matchingTabs[0] || null;
+    let targetTab = existing;
 
     if (existing) {
       if (existing.pinned) {
@@ -608,15 +677,25 @@ async function ensureBackgroundTabForConversation(target, configArg) {
       if (existing.discarded) {
         await chrome.tabs.reload(existing.id).catch(() => {});
       }
-    } else {
+    } else if (!creatingConvIds.has(target.id)) {
+      creatingConvIds.add(target.id);
       try {
         targetTab = await chrome.tabs.create({
           url: target.url,
           active: false,
           pinned: false
         });
+        if (targetTab?.id !== undefined) {
+          createdMap[String(targetTab.id)] = {
+            conversationId: target.id,
+            createdAt: Date.now()
+          };
+          await chrome.storage.session.set({ [extensionCreatedTabsSessionKey]: createdMap });
+        }
       } catch {
         targetTab = null;
+      } finally {
+        creatingConvIds.delete(target.id);
       }
     }
 
@@ -628,9 +707,42 @@ async function ensureBackgroundTabForConversation(target, configArg) {
   });
 }
 
+async function pulseWatchedBackgroundTabs(configArg, onlyInactive = true) {
+  if (fastPulseInFlight) return;
+  fastPulseInFlight = true;
+  try {
+    const config = configArg ?? await getAutoApprovalConfig();
+    if (config.masterPaused) return;
+    const tabs = await queryGeminiTasks();
+    const targets = tabs.filter((tab) => {
+      if (tab.id === undefined || tab.discarded) return false;
+      if (onlyInactive && tab.active) return false;
+      return isTargetWatching(config, extractConversationId(tab.url || tab.pendingUrl));
+    });
+    if (targets.length === 0) return;
+    await Promise.allSettled(targets.map((tab) => deliverAutoApprovalToTab(tab, config, "heartbeat")));
+  } finally {
+    fastPulseInFlight = false;
+  }
+}
+
+function syncFastPulseLoop(hasActiveWatch) {
+  if (hasActiveWatch) {
+    if (fastPulseTimerId === null) {
+      fastPulseTimerId = setInterval(() => {
+        void pulseWatchedBackgroundTabs(null, true).catch(() => {});
+      }, fastPulseIntervalMs);
+    }
+  } else if (fastPulseTimerId !== null) {
+    clearInterval(fastPulseTimerId);
+    fastPulseTimerId = null;
+  }
+}
+
 async function reconcileWatchHeartbeatAlarm(configArg) {
   const config = configArg ?? await getAutoApprovalConfig();
   const hasActiveWatch = !config.masterPaused && config.targets.some((t) => t.watching === true);
+  syncFastPulseLoop(hasActiveWatch);
   if (hasActiveWatch) {
     if (!await chrome.alarms.get(watchHeartbeatAlarm)) {
       await chrome.alarms.create(watchHeartbeatAlarm, { periodInMinutes: 0.5 });
@@ -991,6 +1103,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (message.type === "get-config") return await getAutoApprovalConfig();
       if (message.type === "claim") return await handleClaim(message);
       if (message.type === "report-decision") return await handleReportDecision(message, sender.tab);
+      if (message.type === "wake-watched-tabs") {
+        const now = Date.now();
+        if (now - lastWakePulseAt >= 250) {
+          lastWakePulseAt = now;
+          void pulseWatchedBackgroundTabs(null, true).catch(() => {});
+        }
+        return { ok: true };
+      }
       return null;
     };
     void run().then(respond, (error) => respond({ error: error.message }));
@@ -1144,6 +1264,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       }
     }
   })().catch(() => {});
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "gemini-panel-keepalive") return;
+  void getAutoApprovalConfig().then((config) => reconcileWatchHeartbeatAlarm(config)).catch(() => {});
 });
 
 void getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config)).catch(console.error);
