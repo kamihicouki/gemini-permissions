@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gemini Command Approval</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <header class="g-header">
+    <div class="g-header-top">
+      <div class="g-brand">
+        <svg class="g-sparkle" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
+        </svg>
+        <h1>Gemini Command Approval</h1>
+      </div>
+      <button id="auto-approval-master" type="button" class="g-pill-btn">⏸ 一時停止</button>
+    </div>
+
+    <div class="g-seg-tabs" role="tablist" aria-label="表示切替">
+      <button id="tab-watch" type="button" role="tab" aria-selected="true" class="g-seg-tab is-active">
+        <span>監視対象</span>
+        <span id="tab-watch-badge" class="g-tab-badge">0</span>
+      </button>
+      <button id="tab-logs" type="button" role="tab" aria-selected="false" class="g-seg-tab">
+        <span>承認履歴</span>
+        <span id="tab-logs-badge" class="g-tab-badge">0</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="g-main">
+    <!-- 監視対象タブ -->
+    <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="g-tab-panel">
+      <div id="auto-approval-add-card" class="g-add-card">
+        <div id="auto-approval-current-row" class="g-current-row"></div>
+        <details id="auto-approval-manual-details" class="g-manual-details">
+          <summary class="g-manual-summary">
+            <span>＋ URL / 会話 ID で任意追加</span>
+            <svg class="g-chev" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
+            </svg>
+          </summary>
+          <form id="auto-approval-manual-form" class="g-manual-form">
+            <input id="auto-approval-url" type="text" placeholder="https://gemini.google.com/app/...">
+            <div class="g-manual-row">
+              <input id="auto-approval-title" type="text" placeholder="表示名（省略可）">
+              <button id="auto-approval-add-submit" type="submit" class="g-accent-btn">追加してON</button>
+            </div>
+            <label class="choice">
+              <input id="auto-approval-auto-open" type="checkbox" checked>
+              <span>未オープンなら裏タブ（ピン留め）で自動起動</span>
+            </label>
+          </form>
+        </details>
+      </div>
+
+      <p id="auto-approval-feedback" class="g-feedback" role="status"></p>
+
+      <div class="g-stack-section">
+        <div class="g-stack-header">
+          <span>監視中（上部に固定）</span>
+          <div class="g-stack-right">
+            <button id="auto-approval-open-missing" type="button" class="g-mini-btn" hidden>裏タブで開く</button>
+            <span id="auto-approval-active-count">0 件</span>
+          </div>
+        </div>
+        <div id="auto-approval-active-list" class="g-pill-list"></div>
+      </div>
+
+      <div class="g-stack-section">
+        <div class="g-stack-header">
+          <span>監視オフ（下部に移動）</span>
+          <span id="auto-approval-off-count">0 件</span>
+        </div>
+        <div id="auto-approval-off-list" class="g-pill-list"></div>
+      </div>
+
+      <button id="auto-approval-latest-jump" type="button" class="g-latest-card" hidden>
+        <div class="g-latest-top">
+          <span id="auto-approval-latest-title"></span>
+          <span id="auto-approval-latest-time" class="g-muted"></span>
+        </div>
+        <div id="auto-approval-latest-cmd" class="g-latest-cmd"></div>
+      </button>
+
+      <!-- 既存ダッシュボード・Nano・開発版更新（互換維持） -->
+      <section id="dashboard" class="g-card" aria-labelledby="dashboard-heading">
+        <div class="g-card-head">
+          <h2 id="dashboard-heading">承認待ちタスク（手動）</h2>
+          <div class="g-inline-actions">
+            <button id="open-gemini" type="button" class="g-mini-btn">Gemini を開く</button>
+            <button id="refresh" type="button" class="g-mini-btn">更新</button>
+          </div>
+        </div>
+        <p id="dashboard-status" class="dashboard-status" role="status">タスクを確認中…</p>
+        <p class="choice"><input id="monitor-tasks" type="checkbox">
+          <label for="monitor-tasks">パネルを閉じている間も監視</label></p>
+        <p id="approval-feedback" role="status"></p>
+        <ul id="tasks"></ul>
+      </section>
+
+      <p id="status" class="g-status-line" role="status">対象タブを確認中…</p>
+
+      <section id="review" class="g-card" hidden aria-labelledby="review-heading">
+        <h2 id="review-heading">Gemini Nano の判定</h2>
+        <p id="nano-status" role="status">利用可否を確認中…</p>
+        <button id="nano-start" type="button" hidden>端末内モデルを準備</button>
+        <p id="verdict" class="verdict" hidden></p>
+        <dl id="nano-result" hidden>
+          <dt>理由</dt><dd id="nano-reason"></dd>
+          <dt>読み取り</dt><dd id="nano-reads"></dd>
+          <dt>変更</dt><dd id="nano-writes"></dd>
+          <dt>通信先</dt><dd id="nano-destinations"></dd>
+        </dl>
+        <details id="pending-card">
+          <summary>承認待ちのコマンド全文</summary>
+          <pre id="pending-command" tabindex="0"></pre>
+        </details>
+      </section>
+
+      <details id="developer-tools" class="g-card" hidden>
+        <summary>開発版の更新</summary>
+        <p id="build-status" role="status"></p>
+        <p class="choice"><input type="checkbox" id="auto-reload">
+          <label for="auto-reload">検証済みのローカルビルドを自動で読み込む</label></p>
+        <button id="check-build" type="button" class="g-mini-btn">今すぐ更新を確認</button>
+      </details>
+    </section>
+
+    <!-- 承認履歴タブ -->
+    <section id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" class="g-tab-panel" hidden>
+      <div class="g-group-pills" role="group" aria-label="グルーピング">
+        <button type="button" data-group-by="timeline" class="g-group-btn is-active">時系列</button>
+        <button type="button" data-group-by="conversation" class="g-group-btn">会話ごと</button>
+        <button type="button" data-group-by="outcome" class="g-group-btn">結果ごと</button>
+      </div>
+
+      <div class="g-filter-card">
+        <select id="history-filter-conv" aria-label="会話で絞り込み">
+          <option value="all">すべての会話</option>
+        </select>
+        <div class="g-outcome-row">
+          <div class="g-outcome-chips" role="group" aria-label="結果で絞り込み">
+            <button type="button" data-filter-outcome="all" class="g-chip-btn is-active">すべて</button>
+            <button type="button" data-filter-outcome="click-accepted" class="g-chip-btn">受付確認</button>
+            <button type="button" data-filter-outcome="click-unconfirmed" class="g-chip-btn">未確認</button>
+          </div>
+          <button id="history-clear" type="button" class="g-clear-btn">履歴消去</button>
+        </div>
+        <input id="history-filter-query" type="text" placeholder="コマンド・会話名で絞り込み…">
+      </div>
+
+      <div id="history-list" class="g-history-list"></div>
+    </section>
+  </main>
+</body>
+</html>

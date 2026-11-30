@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini Command Approval",
+  "version": "2.1.0",
+  "description": "Gemini の承認待ちコマンドを端末内の Gemini Nano で確認します。",
+  "minimum_chrome_version": "130",
+  "action": {
+    "default_title": "Gemini コマンド確認"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/app/*",
+        "https://gemini.google.com/u/*/app/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": [
+    "sidePanel",
+    "alarms",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "popup.html"
+  }
+}

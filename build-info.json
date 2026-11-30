@@ -1,0 +1,11 @@
+{
+  "version": "2.1.0",
+  "files": {
+    "manifest.json": "30b4bac178f6996fc733fe504d92694675e5d7c683367e21c36ba55143bd3cde",
+    "background.js": "2bd04e725ad3877d49a83d013fe1e4e9df78176d2bbb5a801d139448f9a09076",
+    "content.js": "a2c69fdbfc471d3fff815cfe7ff0f3ef2cec9acd2002064edb0e2d52bb803275",
+    "popup.html": "030fc327640762027886528270a187f459a59187994684fe0e818d63a7c4d42d",
+    "popup.css": "d49f8cd16792656c69db01e0a48d30dcf7c4b2c5deedde6bf004453550eeba39",
+    "popup.js": "beb07a6ae5cbbed50bd3804ac7dc02476b42c663883f1112b9dc64a4b798cd08"
+  }
+}
