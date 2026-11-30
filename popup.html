@@ -15,8 +15,47 @@
           <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
         </svg>
         <h1>Gemini Permissions</h1>
+        <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" title="バージョンと自動更新設定">
+          <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
+          <span id="dev-version-label">v2.2.0</span>
+          <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
+            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
+          </svg>
+        </button>
       </div>
-      <button id="auto-approval-master" type="button" class="g-pill-btn">⏸ 一時停止</button>
+
+      <button id="auto-approval-master" type="button" class="g-pill-btn">
+        <svg id="auto-approval-master-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <rect x="3" y="2.5" width="3.5" height="11" rx="1"/>
+          <rect x="9.5" y="2.5" width="3.5" height="11" rx="1"/>
+        </svg>
+        <span id="auto-approval-master-label">一時停止</span>
+      </button>
+
+      <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
+        <div class="g-dev-pop-head">
+          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.2.0</span></span>
+          <span class="g-dev-tag">開発ビルド</span>
+        </div>
+
+        <p id="build-status" class="g-dev-status-text" role="status"></p>
+
+        <div class="g-dev-switch-row">
+          <div class="g-dev-switch-label">
+            <span class="g-dev-switch-title">ローカルビルドの自動更新</span>
+            <span class="g-dev-switch-sub">検証済みビルドを1分ごとに確認</span>
+          </div>
+          <button id="auto-reload" type="button" role="switch" aria-checked="false" class="m3-switch" title="ローカルビルドの自動更新 ON/OFF"></button>
+        </div>
+
+        <button id="check-build" type="button" class="g-dev-check-btn">
+          <svg id="check-build-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
+          </svg>
+          <span>今すぐ更新を確認</span>
+        </button>
+      </div>
     </div>
 
     <div class="g-seg-tabs" role="tablist" aria-label="表示切替">
@@ -51,7 +90,7 @@
             </div>
             <label class="choice">
               <input id="auto-approval-auto-open" type="checkbox" checked>
-              <span>未オープンなら裏タブ（ピン留め）で自動起動</span>
+              <span>未オープンなら裏タブ（監視グループ）で自動起動</span>
             </label>
           </form>
         </details>
@@ -61,7 +100,7 @@
 
       <div class="g-stack-section">
         <div class="g-stack-header">
-          <span>監視中（上部に固定）</span>
+          <span>監視中（タブグループ · サスペンド除外）</span>
           <div class="g-stack-right">
             <button id="auto-approval-open-missing" type="button" class="g-mini-btn" hidden>裏タブで開く</button>
             <span id="auto-approval-active-count">0 件</span>
@@ -86,7 +125,7 @@
         <div id="auto-approval-latest-cmd" class="g-latest-cmd"></div>
       </button>
 
-      <!-- 既存ダッシュボード・Nano・開発版更新（互換維持） -->
+      <!-- 手動承認待ちダッシュボード・Gemini Nano 判定 -->
       <section id="dashboard" class="g-card" aria-labelledby="dashboard-heading">
         <div class="g-card-head">
           <h2 id="dashboard-heading">承認待ちタスク（手動）</h2>
@@ -120,14 +159,6 @@
           <pre id="pending-command" tabindex="0"></pre>
         </details>
       </section>
-
-      <details id="developer-tools" class="g-card" hidden>
-        <summary>開発版の更新</summary>
-        <p id="build-status" role="status"></p>
-        <p class="choice"><input type="checkbox" id="auto-reload">
-          <label for="auto-reload">検証済みのローカルビルドを自動で読み込む</label></p>
-        <button id="check-build" type="button" class="g-mini-btn">今すぐ更新を確認</button>
-      </details>
     </section>
 
     <!-- 承認履歴タブ -->

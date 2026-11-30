@@ -8,10 +8,17 @@ const pendingCard = document.querySelector("#pending-card");
 const pendingCommand = document.querySelector("#pending-command");
 const openGemini = document.querySelector("#open-gemini");
 const refresh = document.querySelector("#refresh");
-const devTools = document.querySelector("#developer-tools");
+const devVersionPill = document.querySelector("#dev-version-pill");
+const devVersionDot = document.querySelector("#dev-version-dot");
+const devVersionLabel = document.querySelector("#dev-version-label");
+const devVersionChev = document.querySelector("#dev-version-chev");
+const devPopover = document.querySelector("#dev-popover");
+const devPopVersion = document.querySelector("#dev-pop-version");
 const autoReload = document.querySelector("#auto-reload");
 const checkBuild = document.querySelector("#check-build");
+const checkBuildIcon = document.querySelector("#check-build-icon");
 const buildStatus = document.querySelector("#build-status");
+const manifestVersion = chrome.runtime.getManifest().version;
 const geminiUrl = "https://gemini.google.com/";
 const windowId = chrome.windows.getCurrent().then((window) => window.id);
 const labels = {
@@ -40,9 +47,21 @@ let job = null;
 let availability = null;
 let probing = false;
 
+const devUiState = {
+  available: false,
+  enabled: false,
+  checking: false,
+  popoverOpen: false,
+  lastState: null,
+  customMessage: ""
+};
+
 function showText(element, text) {
   if (element && element.textContent !== text) element.textContent = text;
 }
+
+showText(devVersionLabel, "v" + manifestVersion);
+showText(devPopVersion, "v" + manifestVersion);
 
 function setCandidate(next) {
   if (candidate?.tabId === next?.tabId && candidate?.url === next?.url &&
@@ -203,46 +222,120 @@ document.addEventListener("visibilitychange", () => {
     void sync();
     queueDashboardRefresh();
     void refreshAutoApproval();
+    void developerAction("status").then((s) => renderBuild(s)).catch(() => {});
   }
 });
 window.setInterval(() => {
   if (!document.hidden) void sync();
 }, 5000);
 
+// ==================== タイトルバー バージョン表示 & 開発版自動更新 UI ====================
 async function developerAction(type, details = {}) {
   const state = await chrome.runtime.sendMessage({ source: "command-approval-dev-panel", type, ...details });
   if (state?.error) throw new Error(state.error);
   return state;
 }
 
-function renderBuild(state) {
-  devTools.hidden = !state?.available;
-  if (!state?.available) return;
-  autoReload.checked = state.enabled;
-  const activation = state.lastActivated?.version === state.version
-    ? "。Gemini タブ " + state.lastActivated.verifiedTabs + " 件で稼働を確認"
-    : "";
-  showText(buildStatus, "稼働バージョン " + state.version + activation);
+function isWarnBuildMessage(text) {
+  return typeof text === "string" && /権限が増える|保留|エラー|できません/.test(text);
 }
 
-autoReload.addEventListener("change", async () => {
+function setDevPopoverOpen(open) {
+  devUiState.popoverOpen = Boolean(open && devUiState.available);
+  devPopover.hidden = !devUiState.popoverOpen;
+  devVersionPill.setAttribute("aria-expanded", String(devUiState.popoverOpen));
+}
+
+function renderBuild(state, customMessage) {
+  if (state && typeof state === "object" && "available" in state) {
+    devUiState.lastState = state;
+    devUiState.available = Boolean(state.available);
+    devUiState.enabled = Boolean(state.enabled);
+  }
+  if (customMessage !== undefined) {
+    devUiState.customMessage = customMessage;
+  }
+
+  const effective = devUiState.lastState;
+  const ver = effective?.version || manifestVersion;
+  showText(devVersionLabel, "v" + ver);
+  showText(devPopVersion, "v" + ver);
+
+  if (!devUiState.available) {
+    devVersionPill.classList.add("is-static");
+    devVersionPill.classList.remove("is-warn");
+    devVersionDot.hidden = true;
+    devVersionChev.hidden = true;
+    setDevPopoverOpen(false);
+    return;
+  }
+
+  devVersionPill.classList.remove("is-static");
+  devVersionDot.hidden = false;
+  devVersionChev.hidden = false;
+  autoReload.setAttribute("aria-checked", String(devUiState.enabled));
+
+  const defaultSummary = effective?.lastActivated?.version === ver
+    ? `稼働バージョン v${ver} · Gemini タブ ${effective.lastActivated.verifiedTabs} 件で稼働確認`
+    : `稼働バージョン v${ver}（自動更新 ${devUiState.enabled ? "ON" : "OFF"}）`;
+  const msg = devUiState.customMessage || defaultSummary;
+  const warn = isWarnBuildMessage(msg);
+
+  showText(buildStatus, msg);
+  buildStatus.classList.toggle("is-warn", warn);
+  devVersionPill.classList.toggle("is-warn", warn);
+  devVersionDot.className = "g-ver-dot" +
+    (devUiState.checking ? " is-checking" : warn ? " is-warn" : devUiState.enabled ? " is-on" : "");
+  checkBuildIcon?.classList.toggle("is-spinning", devUiState.checking);
+}
+
+devVersionPill.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (!devUiState.available) return;
+  setDevPopoverOpen(!devUiState.popoverOpen);
+});
+
+devPopover.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+
+document.addEventListener("click", () => {
+  if (devUiState.popoverOpen) setDevPopoverOpen(false);
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && devUiState.popoverOpen) {
+    setDevPopoverOpen(false);
+    devVersionPill.focus();
+  }
+});
+
+autoReload.addEventListener("click", async () => {
+  if (!devUiState.available || autoReload.disabled) return;
+  const nextEnabled = autoReload.getAttribute("aria-checked") !== "true";
   autoReload.disabled = true;
   try {
-    renderBuild(await developerAction("toggle", { enabled: autoReload.checked }));
+    const updated = await developerAction("toggle", { enabled: nextEnabled });
+    renderBuild(updated, "");
   } catch (error) {
-    autoReload.checked = !autoReload.checked;
-    showText(buildStatus, error.message);
+    renderBuild(null, error.message);
   } finally {
     autoReload.disabled = false;
   }
 });
 
 checkBuild.addEventListener("click", async () => {
+  if (!devUiState.available || checkBuild.disabled) return;
   checkBuild.disabled = true;
+  devUiState.checking = true;
+  renderBuild(null, "ローカルビルドの更新を確認中…");
   try {
-    showText(buildStatus, (await developerAction("check-now")).message);
+    const result = await developerAction("check-now");
+    devUiState.checking = false;
+    renderBuild(null, result.message);
   } catch (error) {
-    showText(buildStatus, error.message);
+    devUiState.checking = false;
+    renderBuild(null, error.message);
   } finally {
     checkBuild.disabled = false;
   }
@@ -250,7 +343,7 @@ checkBuild.addEventListener("click", async () => {
 
 void sync();
 void probeNano();
-void developerAction("status").then(renderBuild).catch(() => {});
+void developerAction("status").then((s) => renderBuild(s, "")).catch(() => {});
 
 const monitorTasks = document.querySelector("#monitor-tasks");
 const tasks = document.querySelector("#tasks");
@@ -447,6 +540,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && ("autoApprovalConfig" in changes || "autoApprovalHistory" in changes)) {
     void refreshAutoApproval();
   }
+  if (area === "local" && ("devReloadEnabled" in changes || "lastActivated" in changes || "lastReload" in changes)) {
+    void developerAction("status").then((s) => renderBuild(s)).catch(() => {});
+  }
   if (area !== "session") return;
   if (Object.keys(changes).some((key) => key.startsWith("gemini-dashboard:"))) {
     queueDashboardRefresh();
@@ -459,7 +555,7 @@ chrome.tabs.onRemoved.addListener(() => {
   void refreshAutoApproval();
 });
 chrome.tabs.onUpdated.addListener((_id, change, tab) => {
-  if (change.url || (tab.url?.startsWith(geminiUrl) && (change.title || "discarded" in change))) {
+  if (change.url || (tab.url?.startsWith(geminiUrl) && (change.title || "discarded" in change || "groupId" in change))) {
     queueDashboardRefresh();
     void refreshAutoApproval();
   }
@@ -468,8 +564,10 @@ chrome.tabs.onUpdated.addListener((_id, change, tab) => {
 refresh.addEventListener("click", queueDashboardRefresh);
 void refreshDashboard();
 
-// ==================== 複数会話監視 UI（案A × 案C） ====================
+// ==================== 複数会話監視 UI ====================
 const masterBtn = document.querySelector("#auto-approval-master");
+const masterIcon = document.querySelector("#auto-approval-master-icon");
+const masterLabel = document.querySelector("#auto-approval-master-label");
 const tabWatchBtn = document.querySelector("#tab-watch");
 const tabLogsBtn = document.querySelector("#tab-logs");
 const tabWatchBadge = document.querySelector("#tab-watch-badge");
@@ -509,6 +607,18 @@ const uiState = {
   filterQuery: "",
   lastPayload: null
 };
+
+function renderMasterPauseButton(paused) {
+  masterBtn.classList.toggle("is-paused", paused);
+  if (masterLabel) {
+    showText(masterLabel, paused ? "再開する" : "一時停止");
+  }
+  if (masterIcon) {
+    masterIcon.innerHTML = paused
+      ? '<polygon points="4,2.5 13.5,8 4,13.5"/>'
+      : '<rect x="3" y="2.5" width="3.5" height="11" rx="1"/><rect x="9.5" y="2.5" width="3.5" height="11" rx="1"/>';
+  }
+}
 
 async function autoApprovalAction(type, details = {}) {
   const response = await chrome.runtime.sendMessage({
@@ -568,6 +678,8 @@ function buildMergedConversations(payload) {
       watching: target.watching === true,
       openInTab: Boolean(open),
       tabId: open?.tabId ?? null,
+      grouped: Boolean(open?.grouped),
+      autoDiscardable: open?.autoDiscardable ?? true,
       approvedCount: countMap.get(target.id) ?? 0
     });
   }
@@ -580,6 +692,8 @@ function buildMergedConversations(payload) {
       watching: false,
       openInTab: true,
       tabId: open.tabId,
+      grouped: Boolean(open.grouped),
+      autoDiscardable: open.autoDiscardable ?? true,
       approvedCount: countMap.get(open.id) ?? 0
     });
   }
@@ -631,7 +745,8 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
   const stateText = conv.watching
     ? (masterPaused ? "一時停止中" : `自動承認 ${conv.approvedCount} 回`)
     : "監視オフ";
-  sub.textContent = `${stateText} · ${conv.id.slice(0, 8)}…`;
+  const protectHint = conv.watching && conv.openInTab ? " · グループ保護中" : "";
+  sub.textContent = `${stateText}${protectHint} · ${conv.id.slice(0, 8)}…`;
 
   btn.append(titleRow, sub);
 
@@ -818,8 +933,7 @@ function renderAutoApproval(payload) {
   const watchingList = merged.filter((c) => c.watching);
   const offList = merged.filter((c) => !c.watching);
 
-  masterBtn.classList.toggle("is-paused", masterPaused);
-  showText(masterBtn, masterPaused ? "▶ 再開する" : "⏸ 一時停止");
+  renderMasterPauseButton(masterPaused);
   showText(tabWatchBadge, masterPaused ? "停止" : String(watchingList.length));
   showText(tabLogsBadge, String(history.length));
   if (autoOpenCheckbox) {

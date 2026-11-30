@@ -16,6 +16,7 @@
   --g-warn-text: light-dark(#b06000, #fdd663);
   --g-code-bg: light-dark(#f0f4f9, #131314);
   --g-hover: light-dark(rgba(31, 31, 31, 0.06), rgba(227, 227, 227, 0.08));
+  --g-popover-shadow: light-dark(0 10px 28px rgba(15, 23, 42, 0.16), 0 12px 32px rgba(0, 0, 0, 0.55));
   font: 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -33,36 +34,39 @@ body {
   z-index: 10;
   background: var(--g-bg);
   border-bottom: 1px solid var(--g-border);
-  padding: .75rem .875rem .625rem;
+  padding: .7rem .75rem .6rem;
   display: grid;
-  gap: .625rem;
+  gap: .55rem;
 }
 
 .g-header-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: .5rem;
+  gap: .38rem;
+  position: relative;
 }
 
 .g-brand {
   display: flex;
   align-items: center;
-  gap: .45rem;
+  gap: .35rem;
   min-width: 0;
+  flex: 1;
 }
 
 .g-sparkle {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   fill: var(--g-accent);
   flex-shrink: 0;
 }
 
 h1 {
   margin: 0;
-  font-size: .92rem;
+  font-size: .86rem;
   font-weight: 600;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -84,16 +88,223 @@ button, input, select {
   outline-offset: 2px;
 }
 
+/* Gemini App 風 タイトルバー バージョンピル & M3 ポップオーバー */
+.g-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .24rem;
+  border: 1px solid transparent;
+  background: var(--g-surface);
+  color: var(--g-muted);
+  border-radius: 9999px;
+  padding: .15rem .42rem .15rem .38rem;
+  font-size: .67rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+
+.g-ver-pill:hover,
+.g-ver-pill[aria-expanded="true"] {
+  background: var(--g-card);
+  border-color: var(--g-border);
+  color: var(--g-text);
+}
+
+.g-ver-pill.is-static {
+  cursor: default;
+  padding-inline: .42rem;
+}
+
+.g-ver-pill.is-static:hover {
+  background: var(--g-surface);
+  border-color: transparent;
+  color: var(--g-muted);
+}
+
+.g-ver-pill.is-warn {
+  background: var(--g-warn-bg);
+  color: var(--g-warn-text);
+  border-color: transparent;
+}
+
+.g-ver-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--g-muted);
+  opacity: .55;
+  flex-shrink: 0;
+}
+
+.g-ver-dot[hidden],
+.g-ver-chev[hidden] {
+  display: none;
+}
+
+.g-ver-dot.is-on {
+  background: var(--g-ok-text);
+  opacity: 1;
+}
+
+.g-ver-dot.is-warn {
+  background: var(--g-warn-text);
+  opacity: 1;
+}
+
+.g-ver-dot.is-checking {
+  background: var(--g-accent);
+  opacity: 1;
+  animation: g-pulse 1s infinite ease-in-out;
+}
+
+@keyframes g-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(.65); opacity: .45; }
+}
+
+@keyframes g-spin {
+  to { transform: rotate(360deg); }
+}
+
+.g-ver-chev {
+  width: 11px;
+  height: 11px;
+  opacity: .75;
+  flex-shrink: 0;
+  transition: transform .15s ease;
+}
+
+.g-ver-pill[aria-expanded="true"] .g-ver-chev {
+  transform: rotate(180deg);
+}
+
+.g-dev-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 16px;
+  padding: .7rem .75rem;
+  box-shadow: var(--g-popover-shadow);
+  display: grid;
+  gap: .55rem;
+}
+
+.g-dev-popover[hidden] {
+  display: none;
+}
+
+.g-dev-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.g-dev-pop-ver {
+  font-size: .78rem;
+  font-weight: 700;
+}
+
+.g-dev-tag {
+  font-size: .64rem;
+  font-weight: 600;
+  padding: .08rem .42rem;
+  border-radius: 9999px;
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  flex-shrink: 0;
+}
+
+.g-dev-status-text {
+  margin: 0;
+  font-size: .72rem;
+  color: var(--g-muted);
+  background: var(--g-surface);
+  border-radius: 10px;
+  padding: .42rem .55rem;
+}
+
+.g-dev-status-text:empty {
+  display: none;
+}
+
+.g-dev-status-text.is-warn {
+  background: var(--g-warn-bg);
+  color: var(--g-warn-text);
+}
+
+.g-dev-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding-top: .08rem;
+}
+
+.g-dev-switch-label {
+  display: grid;
+  gap: .05rem;
+}
+
+.g-dev-switch-title {
+  font-size: .76rem;
+  font-weight: 600;
+}
+
+.g-dev-switch-sub {
+  font-size: .67rem;
+  color: var(--g-muted);
+}
+
+.g-dev-check-btn {
+  width: 100%;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-text);
+  border-radius: 9999px;
+  padding: .38rem .7rem;
+  font-size: .74rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  transition: background .15s ease;
+}
+
+.g-dev-check-btn:hover {
+  background: var(--g-hover);
+}
+
+.g-dev-check-btn:disabled {
+  opacity: .65;
+  cursor: default;
+}
+
+.is-spinning {
+  animation: g-spin .8s linear infinite;
+}
+
 .g-pill-btn {
   border: 1px solid var(--g-border);
   background: var(--g-surface);
   color: var(--g-text);
   border-radius: 9999px;
-  padding: .3rem .65rem;
-  font-size: .75rem;
+  padding: .24rem .55rem;
+  font-size: .71rem;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: .26rem;
 }
 
 .g-pill-btn.is-paused {
@@ -146,7 +357,7 @@ button, input, select {
 }
 
 .g-main {
-  padding: .75rem .875rem 1.25rem;
+  padding: .75rem .75rem 1.25rem;
 }
 
 .g-tab-panel {
@@ -424,7 +635,13 @@ button, input, select {
   border: 1px solid var(--g-muted);
   cursor: pointer;
   flex-shrink: 0;
+  padding: 0;
   transition: all .18s ease;
+}
+
+.m3-switch:disabled {
+  opacity: .6;
+  cursor: default;
 }
 
 .m3-switch[aria-checked="true"] {

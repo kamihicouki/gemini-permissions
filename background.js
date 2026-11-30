@@ -1,18 +1,34 @@
 const reloadAlarm = "gemini-check-local-build";
+const watchHeartbeatAlarm = "gemini-watch-heartbeat";
 const scriptChannel = "command-approval-reloader";
 const panelChannel = "command-approval-dev-panel";
 const geminiOrigin = "https://gemini.google.com";
-const geminiTasks = [geminiOrigin + "/app/*", geminiOrigin + "/u/*/app/*"];
 const installedVersion = chrome.runtime.getManifest().version;
 const runtimeFiles = [
   "manifest.json", "background.js", "content.js", "popup.html", "popup.css", "popup.js"
 ];
+const watchedGroupTitle = "Gemini 監視中";
+const watchedGroupColor = "blue";
+const watchedGroupsSessionKey = "gemini-watched-tab-groups";
+const protectedTabsSessionKey = "gemini-protected-tabs";
 let checkInProgress = false;
 
+function isGeminiOriginUrl(value) {
+  return typeof value === "string" && URL.canParse(value) && new URL(value).origin === geminiOrigin;
+}
+
 function isGeminiTaskUrl(value) {
-  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  if (!isGeminiOriginUrl(value)) return false;
   const url = new URL(value);
-  return url.origin === geminiOrigin && /^(?:\/u\/\d+)?\/app\/[^/]+\/?$/.test(url.pathname);
+  return /^(?:\/u\/\d+)?\/app\/[^/]+\/?$/.test(url.pathname);
+}
+
+function isTrustedGeminiTaskSender(sender, messageUrl) {
+  if (sender?.frameId !== 0 || sender.tab?.id === undefined) return false;
+  if (!isGeminiOriginUrl(sender.url)) return false;
+  return isGeminiTaskUrl(sender.url) ||
+    isGeminiTaskUrl(sender.tab.url) ||
+    isGeminiTaskUrl(messageUrl);
 }
 
 async function queryGeminiTasks() {
@@ -153,7 +169,8 @@ chrome.runtime.onInstalled.addListener(async () => {
   const result = await Promise.allSettled([
     chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }),
     chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }),
-    activateOpenTabs()
+    activateOpenTabs(),
+    getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config))
   ]);
   for (const item of result) {
     if (item.status === "rejected") console.error(item.reason);
@@ -161,8 +178,13 @@ chrome.runtime.onInstalled.addListener(async () => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name !== reloadAlarm) return;
-  void developerState().then(({ enabled }) => enabled && checkLocalBuild()).catch(console.error);
+  if (alarm.name === reloadAlarm) {
+    void developerState().then(({ enabled }) => enabled && checkLocalBuild()).catch(console.error);
+    return;
+  }
+  if (alarm.name === watchHeartbeatAlarm) {
+    void runWatchHeartbeat().catch(console.error);
+  }
 });
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
@@ -221,8 +243,8 @@ async function dashboardState() {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
   const run = async () => {
-    if (message.source === "gemini-dashboard-content" && sender.frameId === 0 &&
-        isGeminiTaskUrl(sender.url) && sender.tab?.id !== undefined) {
+    if (message.source === "gemini-dashboard-content" &&
+        isTrustedGeminiTaskSender(sender, message.url)) {
       const enabled = await dashboardEnabled();
       if (message.type === "settings") return enabled;
       if (!enabled || !isGeminiTaskUrl(message.url)) return;
@@ -316,6 +338,7 @@ function normalizeAutoApprovalConfig(raw) {
     if (!legacyId) return base;
     return {
       masterPaused: false,
+      autoOpenBackgroundTab: true,
       targets: [{
         id: legacyId,
         url: normalizeTargetUrl(raw.targetUrlInput, legacyId),
@@ -354,23 +377,314 @@ function enqueueTabEnsure(fn) {
   return next;
 }
 
-async function ensureBackgroundTabForConversation(target) {
+// MAIN ワールド側で非表示タブの requestAnimationFrame 停止（0 fps）を安全に補完するブリッジ
+function setMainWorldHiddenRafBridge(enabled) {
+  const key = "__geminiPermissionsRafBridge";
+  let state = globalThis[key];
+  if (!state) {
+    const nativeRaf = window.requestAnimationFrame.bind(window);
+    const nativeCancel = window.cancelAnimationFrame.bind(window);
+    const pending = new Map();
+    let timerId = null;
+    let seq = 1_000_000_000;
+
+    const flush = () => {
+      timerId = null;
+      if (!state.enabled || !document.hidden || pending.size === 0) return;
+      const batch = Array.from(pending.entries());
+      pending.clear();
+      const now = performance.now();
+      for (const [, entry] of batch) {
+        nativeCancel(entry.nativeId);
+        try {
+          entry.callback(now);
+        } catch (err) {
+          setTimeout(() => { throw err; }, 0);
+        }
+      }
+    };
+
+    const ensureTimer = () => {
+      if (timerId !== null || !state.enabled || !document.hidden || pending.size === 0) return;
+      timerId = window.setTimeout(flush, 250);
+    };
+
+    state = {
+      enabled: false,
+      onVisibilityChange() {
+        if (document.hidden) ensureTimer();
+        else if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+      }
+    };
+
+    window.requestAnimationFrame = function patchedRaf(callback) {
+      if (typeof callback !== "function" || !state.enabled) return nativeRaf(callback);
+      const id = ++seq;
+      const nativeId = nativeRaf((ts) => {
+        if (!pending.delete(id)) return;
+        callback(ts);
+      });
+      pending.set(id, { callback, nativeId });
+      if (document.hidden) ensureTimer();
+      return id;
+    };
+
+    window.cancelAnimationFrame = function patchedCancel(id) {
+      const entry = pending.get(id);
+      if (entry) {
+        pending.delete(id);
+        nativeCancel(entry.nativeId);
+        return;
+      }
+      nativeCancel(id);
+    };
+
+    document.addEventListener("visibilitychange", state.onVisibilityChange);
+    globalThis[key] = state;
+  }
+  state.enabled = Boolean(enabled);
+  if (state.enabled && document.hidden) {
+    state.onVisibilityChange();
+  }
+}
+
+async function syncHiddenRafBridge(tabId, enabled) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: setMainWorldHiddenRafBridge,
+      args: [Boolean(enabled)]
+    });
+  } catch {
+    // 読み込み途中や破棄済みタブでは次回更新時に再適用する
+  }
+}
+
+async function resolveWatchedGroupForTab(windowId, tabId, currentTabGroupId, groupMap) {
+  const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
+  let groupId = Number.isInteger(groupMap[windowId]) ? groupMap[windowId] : null;
+
+  if (groupId !== null && groupId >= 0) {
+    try {
+      const existing = await chrome.tabGroups.get(groupId);
+      if (!existing || existing.windowId !== windowId) groupId = null;
+    } catch {
+      groupId = null;
+    }
+  }
+
+  if (groupId === null && chrome.tabGroups?.query) {
+    try {
+      const matches = await chrome.tabGroups.query({ windowId, title: watchedGroupTitle });
+      if (matches.length > 0) {
+        groupId = matches[0].id;
+      }
+    } catch {
+      groupId = null;
+    }
+  }
+
+  if (groupId !== null && groupId >= 0) {
+    if (currentTabGroupId !== groupId) {
+      groupId = await chrome.tabs.group({ groupId, tabIds: [tabId] });
+    }
+    await chrome.tabGroups.update(groupId, {
+      title: watchedGroupTitle,
+      color: watchedGroupColor
+    }).catch(() => {});
+    groupMap[windowId] = groupId;
+    return groupId;
+  }
+
+  if (currentTabGroupId !== undefined && currentTabGroupId !== noGroup) {
+    // 既に別グループにある場合も監視専用グループを新規作成して移動する
+  }
+  const createdGroupId = await chrome.tabs.group({
+    createProperties: { windowId },
+    tabIds: [tabId]
+  });
+  await chrome.tabGroups.update(createdGroupId, {
+    title: watchedGroupTitle,
+    color: watchedGroupColor
+  }).catch(() => {});
+  groupMap[windowId] = createdGroupId;
+  return createdGroupId;
+}
+
+async function reconcileWatchedTabsAndGroupsInternal(configArg) {
+  const config = configArg ?? await getAutoApprovalConfig();
+  const watchedIds = new Set(
+    config.targets.filter((t) => t.watching === true).map((t) => t.id)
+  );
+
+  const [allTabs, sessionData, namedGroups] = await Promise.all([
+    chrome.tabs.query({}),
+    chrome.storage.session.get([watchedGroupsSessionKey, protectedTabsSessionKey]),
+    chrome.tabGroups?.query ? chrome.tabGroups.query({ title: watchedGroupTitle }).catch(() => []) : Promise.resolve([])
+  ]);
+
+  const rawGroupMap = sessionData[watchedGroupsSessionKey];
+  const groupMap = rawGroupMap && typeof rawGroupMap === "object" ? { ...rawGroupMap } : {};
+  const prevProtected = new Set(
+    Array.isArray(sessionData[protectedTabsSessionKey]) ? sessionData[protectedTabsSessionKey] : []
+  );
+  const managedGroupIds = new Set([
+    ...Object.values(groupMap).filter((id) => Number.isInteger(id) && id >= 0),
+    ...namedGroups.map((g) => g.id)
+  ]);
+
+  const nextProtected = new Set();
+  const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
+
+  for (const tab of allTabs) {
+    if (tab.id === undefined || tab.windowId === undefined) continue;
+    const rawUrl = tab.url || tab.pendingUrl || "";
+    const isGemini = isGeminiTaskUrl(rawUrl);
+    const cid = isGemini ? extractConversationId(rawUrl) : "";
+    const shouldManage = Boolean(cid) && watchedIds.has(cid);
+
+    if (shouldManage) {
+      try {
+        // ピン留めタブは Chrome の仕様上タブグループへ入れられないため通常タブへ戻す
+        if (tab.pinned) {
+          await chrome.tabs.update(tab.id, { pinned: false });
+        }
+        const assignedGroupId = await resolveWatchedGroupForTab(
+          tab.windowId,
+          tab.id,
+          tab.groupId,
+          groupMap
+        );
+        if (Number.isInteger(assignedGroupId) && assignedGroupId >= 0) {
+          managedGroupIds.add(assignedGroupId);
+        }
+        if (tab.autoDiscardable !== false) {
+          await chrome.tabs.update(tab.id, { autoDiscardable: false });
+        }
+        nextProtected.add(tab.id);
+        if (!tab.discarded) {
+          await syncHiddenRafBridge(tab.id, !config.masterPaused);
+        }
+      } catch {
+        // 閉じられたタブ等は無視
+      }
+    } else {
+      const inManagedGroup = typeof tab.groupId === "number" &&
+        tab.groupId !== noGroup &&
+        managedGroupIds.has(tab.groupId);
+      const wasProtected = prevProtected.has(tab.id);
+
+      if (inManagedGroup) {
+        await chrome.tabs.ungroup(tab.id).catch(() => {});
+      }
+      if ((inManagedGroup || wasProtected) && tab.autoDiscardable === false) {
+        await chrome.tabs.update(tab.id, { autoDiscardable: true }).catch(() => {});
+      }
+      if (isGemini && !tab.discarded && wasProtected) {
+        await syncHiddenRafBridge(tab.id, false);
+      }
+    }
+  }
+
+  await chrome.storage.session.set({
+    [watchedGroupsSessionKey]: groupMap,
+    [protectedTabsSessionKey]: Array.from(nextProtected)
+  });
+}
+
+function reconcileWatchedTabsAndGroups(configArg) {
+  return enqueueTabEnsure(() => reconcileWatchedTabsAndGroupsInternal(configArg));
+}
+
+async function ensureBackgroundTabForConversation(target, configArg) {
   if (!target?.id || !target?.url) return null;
   return enqueueTabEnsure(async () => {
+    const config = configArg ?? await getAutoApprovalConfig();
     const tabs = await queryGeminiTasks();
     const existing = tabs.find((tab) => extractConversationId(tab.url || tab.pendingUrl) === target.id);
+    let targetTab = existing ?? null;
+
     if (existing) {
+      if (existing.pinned) {
+        await chrome.tabs.update(existing.id, { pinned: false }).catch(() => {});
+      }
       if (existing.discarded) {
         await chrome.tabs.reload(existing.id).catch(() => {});
       }
-      return existing;
+    } else {
+      try {
+        // ピン留めせず非アクティブ通常タブとして起動し、直後に監視タブグループへ格納する
+        targetTab = await chrome.tabs.create({
+          url: target.url,
+          active: false,
+          pinned: false
+        });
+      } catch {
+        targetTab = null;
+      }
     }
-    try {
-      return await chrome.tabs.create({ url: target.url, active: false, pinned: true });
-    } catch {
-      return null;
-    }
+
+    await reconcileWatchedTabsAndGroupsInternal(config);
+    return targetTab;
   });
+}
+
+async function reconcileWatchHeartbeatAlarm(configArg) {
+  const config = configArg ?? await getAutoApprovalConfig();
+  const hasActiveWatch = !config.masterPaused && config.targets.some((t) => t.watching === true);
+  if (hasActiveWatch) {
+    if (!await chrome.alarms.get(watchHeartbeatAlarm)) {
+      await chrome.alarms.create(watchHeartbeatAlarm, { periodInMinutes: 1 });
+    }
+  } else {
+    await chrome.alarms.clear(watchHeartbeatAlarm);
+  }
+}
+
+async function deliverAutoApprovalToTab(tab, config, type = "config") {
+  if (tab?.id === undefined || tab.discarded) return;
+  try {
+    await chrome.tabs.sendMessage(tab.id, {
+      source: "gemini-auto-approval",
+      type,
+      config
+    });
+  } catch {
+    // /app から SPA 遷移したタブなど content.js 未注入のケースを自動復旧する
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+      await chrome.tabs.sendMessage(tab.id, {
+        source: "gemini-auto-approval",
+        type,
+        config
+      });
+    } catch {
+      // 読み込み途中や遷移直後のタブは tabs.onUpdated で再試行される
+    }
+  }
+}
+
+async function runWatchHeartbeat() {
+  const config = await getAutoApprovalConfig();
+  await reconcileWatchHeartbeatAlarm(config);
+  await reconcileWatchedTabsAndGroups(config);
+  if (config.masterPaused) return;
+
+  const tabs = await queryGeminiTasks();
+  await Promise.allSettled(tabs.map(async (tab) => {
+    const cid = extractConversationId(tab.url || tab.pendingUrl);
+    if (!isTargetWatching(config, cid)) return;
+    if (tab.discarded) {
+      await chrome.tabs.reload(tab.id).catch(() => {});
+      return;
+    }
+    await syncHiddenRafBridge(tab.id, true);
+    await deliverAutoApprovalToTab(tab, config, "heartbeat");
+  }));
 }
 
 async function recordRecoveryReload(tabUrl, reason, detail) {
@@ -419,13 +733,17 @@ function trimProcessedRecords(records) {
   return Object.fromEntries(entries.slice(entries.length - maxProcessedRecords));
 }
 
+async function syncWatchedEnvironment(config) {
+  await Promise.allSettled([
+    reconcileWatchHeartbeatAlarm(config),
+    reconcileWatchedTabsAndGroups(config),
+    broadcastAutoApprovalConfig(config)
+  ]);
+}
+
 async function broadcastAutoApprovalConfig(config) {
   const tabs = await queryGeminiTasks();
-  await Promise.allSettled(tabs.map(({ id }) => chrome.tabs.sendMessage(id, {
-    source: "gemini-auto-approval",
-    type: "config",
-    config
-  })));
+  await Promise.allSettled(tabs.map((tab) => deliverAutoApprovalToTab(tab, config, "config")));
 }
 
 function enqueueClaim(fn) {
@@ -469,6 +787,7 @@ async function handleClaim(message) {
 }
 
 async function handleReportDecision(message, senderTab) {
+  return enqueueClaim(async () => {
   const at = Number.isFinite(message.at) ? message.at : Date.now();
   const url = typeof message.url === "string" ? message.url : "";
   const conversationId = extractConversationId(url);
@@ -529,6 +848,7 @@ async function handleReportDecision(message, senderTab) {
     });
   }
   return decision;
+  });
 }
 
 async function autoApprovalPanelState() {
@@ -541,12 +861,20 @@ async function autoApprovalPanelState() {
 
   const openByConv = new Map();
   for (const tab of tabs) {
-    const id = extractConversationId(tab.url);
+    const id = extractConversationId(tab.url || tab.pendingUrl);
     if (!id) continue;
     const title = cleanGeminiTitle(tab.title) || `会話 ${id.slice(0, 8)}`;
     const prev = openByConv.get(id);
     if (!prev || tab.active) {
-      openByConv.set(id, { id, tabId: tab.id, url: normalizeTargetUrl(tab.url, id), title, active: Boolean(tab.active) });
+      openByConv.set(id, {
+        id,
+        tabId: tab.id,
+        url: normalizeTargetUrl(tab.url || tab.pendingUrl, id),
+        title,
+        active: Boolean(tab.active),
+        grouped: typeof tab.groupId === "number" && tab.groupId >= 0,
+        autoDiscardable: tab.autoDiscardable !== false
+      });
     }
   }
 
@@ -586,7 +914,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
 
   if (message?.source === "gemini-auto-approval-content") {
-    if (sender.frameId !== 0 || !isGeminiTaskUrl(sender.url) || sender.tab?.id === undefined) return;
+    if (!isTrustedGeminiTaskSender(sender, message.url)) return;
     const run = async () => {
       if (message.type === "get-config") return await getAutoApprovalConfig();
       if (message.type === "claim") return await handleClaim(message);
@@ -625,9 +953,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         if (watching && !config.masterPaused && config.autoOpenBackgroundTab) {
           const target = config.targets.find((t) => t.id === id);
-          await ensureBackgroundTabForConversation(target);
+          await ensureBackgroundTabForConversation(target, config);
         }
-        await broadcastAutoApprovalConfig(config);
+        await syncWatchedEnvironment(config);
         return await autoApprovalPanelState();
       }
       if (message.type === "add-manual") {
@@ -658,9 +986,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         }
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         if (!config.masterPaused && config.autoOpenBackgroundTab) {
-          await ensureBackgroundTabForConversation(addedTarget);
+          await ensureBackgroundTabForConversation(addedTarget, config);
         }
-        await broadcastAutoApprovalConfig(config);
+        await syncWatchedEnvironment(config);
         return await autoApprovalPanelState();
       }
       if (message.type === "open-background-tab") {
@@ -670,9 +998,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           ? config.targets.filter((t) => t.id === targetId)
           : config.targets.filter((t) => t.watching === true);
         for (const target of targets) {
-          await ensureBackgroundTabForConversation(target);
+          await ensureBackgroundTabForConversation(target, config);
         }
-        await broadcastAutoApprovalConfig(config);
+        await syncWatchedEnvironment(config);
         return await autoApprovalPanelState();
       }
       if (message.type === "set-auto-open") {
@@ -685,7 +1013,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const config = await getAutoApprovalConfig();
         config.masterPaused = message.paused === true;
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
-        await broadcastAutoApprovalConfig(config);
+        await syncWatchedEnvironment(config);
         return await autoApprovalPanelState();
       }
       if (message.type === "clear-history") {
@@ -701,13 +1029,26 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const becameDiscarded = changeInfo.discarded === true;
-  if (!changeInfo.url && changeInfo.status !== "complete" && !becameDiscarded) return;
-  if (!isGeminiTaskUrl(tab.url)) return;
+  const relevantChange = Boolean(changeInfo.url) ||
+    changeInfo.status === "complete" ||
+    becameDiscarded ||
+    "pinned" in changeInfo;
+  if (!relevantChange) return;
+
   void (async () => {
     const config = await getAutoApprovalConfig();
-    if (!isTargetWatching(config, extractConversationId(tab.url))) return;
 
-    if (becameDiscarded) {
+    // URL 変更やピン留め変更があった場合は、対象外へ遷移したタブのグループ解除も含めて同期する
+    if (changeInfo.url || changeInfo.status === "complete" || "pinned" in changeInfo) {
+      await reconcileWatchedTabsAndGroups(config);
+    }
+
+    if (!isGeminiTaskUrl(tab.url)) return;
+    const cid = extractConversationId(tab.url);
+    const isWatched = config.targets.some((t) => t.id === cid && t.watching === true);
+    if (!isWatched) return;
+
+    if (becameDiscarded && !config.masterPaused) {
       const key = autoReloadCooldownKey(tabId);
       const lastAttempt = (await chrome.storage.session.get(key))[key] ?? 0;
       if (Date.now() - lastAttempt < crashReloadCooldownMs) return;
@@ -716,6 +1057,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       await recordRecoveryReload(tab.url, "tab-discarded", "休止した監視対象タブを再読み込みして監視を復帰しました。");
       return;
     }
+
+    if (config.masterPaused) return;
+
+    await syncHiddenRafBridge(tabId, true);
 
     try {
       await chrome.tabs.sendMessage(tabId, {
@@ -742,3 +1087,5 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     }
   })().catch(() => {});
 });
+
+void getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config)).catch(console.error);
