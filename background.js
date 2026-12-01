@@ -374,7 +374,7 @@ let tabEnsureQueue = Promise.resolve();
 
 function defaultDeleteAssistConfig() {
   return {
-    autoConfirmEnabled: true,
+    autoConfirmEnabled: false,
     countdownSeconds: 3,
     shortcutsEnabled: true
   };
@@ -385,7 +385,7 @@ function normalizeDeleteAssistConfig(raw) {
   if (!raw || typeof raw !== "object") return base;
   const secs = Number(raw.countdownSeconds);
   return {
-    autoConfirmEnabled: raw.autoConfirmEnabled !== false,
+    autoConfirmEnabled: raw.autoConfirmEnabled === true,
     countdownSeconds: Number.isFinite(secs) ? Math.min(10, Math.max(1, Math.round(secs))) : base.countdownSeconds,
     shortcutsEnabled: raw.shortcutsEnabled !== false
   };

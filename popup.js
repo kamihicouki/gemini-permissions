@@ -2306,12 +2306,13 @@ const deleteSecBtns = Array.from(document.querySelectorAll("[data-delete-sec]"))
 const deleteShortcutsSwitch = document.querySelector("#delete-shortcuts");
 
 function renderDeleteAssist(config) {
-  const da = config?.deleteAssist ?? { autoConfirmEnabled: true, countdownSeconds: 3, shortcutsEnabled: true };
+  const da = config?.deleteAssist ?? { autoConfirmEnabled: false, countdownSeconds: 3, shortcutsEnabled: true };
+  const autoOn = da.autoConfirmEnabled === true;
   if (deleteAutoConfirmSwitch) {
-    deleteAutoConfirmSwitch.setAttribute("aria-checked", String(da.autoConfirmEnabled !== false));
+    deleteAutoConfirmSwitch.setAttribute("aria-checked", String(autoOn));
   }
   if (deleteCountdownRow) {
-    deleteCountdownRow.classList.toggle("is-muted", da.autoConfirmEnabled === false);
+    deleteCountdownRow.classList.toggle("is-muted", !autoOn);
   }
   for (const btn of deleteSecBtns) {
     const sec = Number(btn.dataset.deleteSec);
@@ -2323,7 +2324,7 @@ function renderDeleteAssist(config) {
 }
 
 deleteAutoConfirmSwitch?.addEventListener("click", async () => {
-  const cur = uiState.lastPayload?.config?.deleteAssist?.autoConfirmEnabled !== false;
+  const cur = uiState.lastPayload?.config?.deleteAssist?.autoConfirmEnabled === true;
   try {
     renderAutoApproval(await autoApprovalAction("update-delete-assist", {
       deleteAssist: { autoConfirmEnabled: !cur }

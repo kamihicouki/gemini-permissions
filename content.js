@@ -108,7 +108,7 @@
 
   function syncObserver(sendWakeup = false) {
     const targetActive = isTargetConversation();
-    const active = dashboardMonitoring || targetActive || hasAnyWatchedConversation() || autoApprovalConfig?.deleteAssist?.autoConfirmEnabled !== false;
+    const active = dashboardMonitoring || targetActive || hasAnyWatchedConversation() || autoApprovalConfig?.deleteAssist?.autoConfirmEnabled === true;
     syncPageBridgeState(sendWakeup);
     syncFallbackScanner();
     if (active) {
@@ -343,7 +343,7 @@
       ? {
           masterPaused: next.masterPaused === true,
           deleteAssist: {
-            autoConfirmEnabled: rawDa?.autoConfirmEnabled !== false,
+            autoConfirmEnabled: rawDa?.autoConfirmEnabled === true,
             countdownSeconds: Number.isFinite(secs) ? Math.min(10, Math.max(1, Math.round(secs))) : 3,
             shortcutsEnabled: rawDa?.shortcutsEnabled !== false
           },
@@ -351,7 +351,7 @@
         }
       : {
           masterPaused: false,
-          deleteAssist: { autoConfirmEnabled: true, countdownSeconds: 3, shortcutsEnabled: true },
+          deleteAssist: { autoConfirmEnabled: false, countdownSeconds: 3, shortcutsEnabled: true },
           targets: []
         };
     syncObserver(wakeup);
@@ -666,7 +666,7 @@
   function getDeleteAssistConfig() {
     const da = autoApprovalConfig?.deleteAssist;
     return {
-      autoConfirmEnabled: da?.autoConfirmEnabled !== false,
+      autoConfirmEnabled: da?.autoConfirmEnabled === true,
       countdownSeconds: Number.isFinite(da?.countdownSeconds) ? da.countdownSeconds : 3,
       shortcutsEnabled: da?.shortcutsEnabled !== false
     };
@@ -688,6 +688,17 @@
     }
   }
 
+  function visibleActionText(el) {
+    if (!el) return "";
+    const aria = (el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+    if (aria) return aria;
+    const clone = el.cloneNode(true);
+    for (const icon of clone.querySelectorAll("mat-icon, .mat-icon, .material-icons, .material-symbols-outlined, .google-symbols, svg, [aria-hidden='true']")) {
+      icon.remove();
+    }
+    return (clone.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
   function findDeleteConfirmModal() {
     const dialogs = Array.from(document.querySelectorAll(
       "[role='dialog'], [role='alertdialog'], mat-dialog-container, .mdc-dialog--open"
@@ -698,8 +709,8 @@
       if (!deleteModalTitlePattern.test(text)) continue;
 
       const buttons = Array.from(dialog.querySelectorAll("button")).filter((btn) => isAvailable(btn));
-      const deleteBtn = buttons.find((btn) => deleteBtnLabelPattern.test(buttonLabel(btn)));
-      const cancelBtn = buttons.find((btn) => cancelBtnLabelPattern.test(buttonLabel(btn)));
+      const deleteBtn = buttons.find((btn) => deleteBtnLabelPattern.test(visibleActionText(btn)));
+      const cancelBtn = buttons.find((btn) => cancelBtnLabelPattern.test(visibleActionText(btn)));
       if (deleteBtn && cancelBtn && deleteBtn !== cancelBtn) {
         return { dialog, deleteBtn, cancelBtn };
       }
@@ -794,12 +805,20 @@
 
   function findVisibleMenuDeleteItem() {
     const menus = Array.from(document.querySelectorAll(
-      "[role='menu'], .mat-mdc-menu-panel, .cdk-overlay-pane"
+      "[role='menu'], .mat-mdc-menu-panel, .mat-menu-panel, .cdk-overlay-pane"
     ));
     for (const menu of menus) {
       if (!menu.checkVisibility({ visibilityProperty: true, opacityProperty: false })) continue;
-      const items = Array.from(menu.querySelectorAll("[role='menuitem'], button"));
-      const match = items.find((item) => deleteBtnLabelPattern.test(buttonLabel(item)) && isAvailable(item));
+      if (menu.querySelector("[role='dialog'], [role='alertdialog'], mat-dialog-container")) continue;
+      const items = Array.from(menu.querySelectorAll("[role='menuitem'], button, a"));
+      const match = items.find((item) => {
+        if (!isAvailable(item)) return false;
+        const cleanLabel = visibleActionText(item);
+        if (deleteBtnLabelPattern.test(cleanLabel)) return true;
+        const testId = (item.getAttribute("data-test-id") || "").toLowerCase();
+        if (testId.includes("delete") && /(削除|delete)/i.test(cleanLabel)) return true;
+        return false;
+      });
       if (match) return match;
     }
     return null;
@@ -819,26 +838,30 @@
     }
 
     const da = getDeleteAssistConfig();
-    if (!da.shortcutsEnabled) return;
+    if (!da.shortcutsEnabled || isEditableTarget(event.target)) return;
 
-    // 2. カウントダウン中に Enter で即削除
-    if (event.key === "Enter" && activeDeleteCountdown && !isEditableTarget(event.target)) {
-      const { dialog, deleteBtn } = activeDeleteCountdown;
-      if (dialog.isConnected && isAvailable(deleteBtn)) {
+    // 2. 削除確認モーダル表示中（自動削除 ON/OFF 問わず）に Enter で即削除
+    if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const targetModal = activeDeleteCountdown
+        ? { dialog: activeDeleteCountdown.dialog, deleteBtn: activeDeleteCountdown.deleteBtn }
+        : findDeleteConfirmModal();
+      if (targetModal && targetModal.dialog.isConnected && isAvailable(targetModal.deleteBtn)) {
         event.preventDefault();
-        cancelledDeleteModals.add(dialog);
+        event.stopImmediatePropagation();
+        cancelledDeleteModals.add(targetModal.dialog);
         clearActiveDeleteCountdown("");
-        triggerRealisticApprovalClick(deleteBtn);
+        triggerRealisticApprovalClick(targetModal.deleteBtn);
+        return;
       }
-      return;
     }
 
-    // 3. 3点リーダーメニュー表示中に D（または Delete）キーで「削除」を即選択
-    if (!event.metaKey && !event.ctrlKey && !event.altKey && !isEditableTarget(event.target) &&
-        (event.key === "d" || event.key === "D" || event.key === "Delete")) {
+    // 3. 3点リーダーメニュー表示中に D（または Delete / Backspace）キーで「削除」を即選択
+    if (!event.metaKey && !event.ctrlKey && !event.altKey &&
+        (event.key === "d" || event.key === "D" || event.code === "KeyD" || event.key === "Delete" || event.key === "Backspace")) {
       const menuDelete = findVisibleMenuDeleteItem();
       if (menuDelete) {
         event.preventDefault();
+        event.stopImmediatePropagation();
         triggerRealisticApprovalClick(menuDelete);
       }
     }
