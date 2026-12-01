@@ -2704,3 +2704,246 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   font-size: .66rem;
   color: var(--g-muted);
 }
+
+/* ==================== v2.12.0: Less, but better UI リファイン ==================== */
+.g-view-pill {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+  border: 1px solid var(--g-border);
+  background: var(--g-card);
+  color: var(--g-text);
+  border-radius: 9999px;
+  padding: .34rem .72rem;
+  font-size: .76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease;
+}
+
+.g-view-pill:hover,
+.g-view-pill[aria-expanded="true"] {
+  border-color: var(--g-accent);
+  background: var(--g-surface);
+}
+
+.g-view-pill[aria-expanded="true"] .g-usage-chev {
+  transform: rotate(180deg);
+}
+
+.g-view-popover {
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 16px;
+  padding: .62rem .68rem;
+  box-shadow: var(--g-popover-shadow);
+  display: grid;
+  gap: .52rem;
+}
+
+.g-view-popover[hidden] {
+  display: none;
+}
+
+/* タイトル末尾の洗練ステータスバッジ（表示中 / タブ外） */
+.g-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .22rem;
+  font-size: .64rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: .18rem .44rem;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  letter-spacing: 0.01em;
+}
+
+.g-status-pill.is-active-tab {
+  background: light-dark(rgba(11, 87, 208, 0.14), rgba(168, 199, 250, 0.18));
+  color: var(--g-accent);
+}
+
+.g-status-pill.is-active-tab::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.g-status-pill.is-closed-tab {
+  background: light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.08));
+  color: var(--g-muted);
+  border: 1px solid var(--g-border);
+}
+
+/* 折り返さない横スクロール・メタ行（厳密2行カード保証） */
+.g-meta-scroll-wrap {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.g-conv-meta-row.g-meta-scroll {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: .28rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-right: 12px;
+  mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+}
+
+.g-conv-meta-row.g-meta-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.g-conv-meta-row.g-meta-scroll > * {
+  flex-shrink: 0;
+}
+
+/* 固定幅（84px）Permission Mode ピル ＋ ホバー即展開4択カプセルトレイ */
+.g-conv-pill {
+  overflow: visible;
+}
+
+.g-hover-mode {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.g-hover-mode .g-mode-pill {
+  width: 84px;
+  min-width: 84px;
+  padding-inline: 0;
+  justify-content: center;
+  text-align: center;
+}
+
+.g-hover-tray {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 42;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9999px;
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  box-shadow: var(--g-popover-shadow);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px) scale(0.97);
+  transform-origin: bottom right;
+  transition: opacity .15s ease, transform .15s ease, visibility .15s ease;
+}
+
+.g-hover-tray::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 10px;
+}
+
+.g-hover-mode:hover .g-hover-tray,
+.g-hover-mode:focus-within .g-hover-tray,
+.g-hover-mode.is-open .g-hover-tray {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0) scale(1);
+}
+
+.g-hover-opt {
+  border: 0;
+  background: transparent;
+  color: var(--g-muted);
+  border-radius: 9999px;
+  padding: .24rem .55rem;
+  font-size: .7rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: .16rem;
+  transition: background .12s ease, color .12s ease;
+}
+
+.g-hover-opt:hover:not(:disabled) {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+.g-hover-opt.is-active {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  font-weight: 700;
+}
+
+.g-hover-opt.is-active.is-turbo {
+  background: var(--g-accent);
+  color: var(--g-accent-fg);
+}
+
+.g-hover-opt:disabled {
+  opacity: .38;
+  cursor: not-allowed;
+}
+
+/* 履歴タブ 1行検索＋詳細フィルタトグル */
+.g-history-bar {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+}
+
+.g-history-bar input {
+  flex: 1;
+  min-width: 0;
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 12px;
+  padding: .38rem .65rem;
+  font-size: .78rem;
+}
+
+.g-filter-card[hidden],
+.g-delete-sec-row[hidden],
+.g-resume-modes[hidden],
+.g-resume-prompt-wrap[hidden] {
+  display: none;
+}
+
+/* 設定タブ 高度な機能折りたたみ */
+.g-legacy-details {
+  border: 1px dashed var(--g-border);
+  border-radius: 14px;
+  padding: .55rem .7rem;
+  background: var(--g-surface);
+}
+
+.g-legacy-details summary {
+  cursor: pointer;
+  font-size: .76rem;
+  font-weight: 600;
+  color: var(--g-muted);
+  user-select: none;
+}
+
+.g-legacy-body {
+  margin-top: .6rem;
+  display: grid;
+  gap: .65rem;
+}

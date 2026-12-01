@@ -732,9 +732,65 @@ function openModeMenu(anchorEl, conv) {
   modeMenuEl.style.top = `${Math.round(top)}px`;
 }
 
+const hoverModeOptions = [
+  { key: "review", label: "Review", desc: "すべて手動確認", enabled: true },
+  { key: "default", label: "Default", desc: "準備中", enabled: false },
+  { key: "auto", label: "Auto", desc: "準備中", enabled: false },
+  { key: "turbo", label: "⚡ Turbo", desc: "有効な［許可］を自動押下", enabled: true }
+];
+
 function createModePillButton(conv, masterPaused) {
   const mode = conv.mode || (conv.watching ? "turbo" : "review");
   const isTurbo = mode === "turbo";
+
+  const wrap = document.createElement("div");
+  wrap.className = "g-hover-mode";
+
+  const tray = document.createElement("div");
+  tray.className = "g-hover-tray";
+  tray.setAttribute("role", "menu");
+  tray.setAttribute("aria-label", "Permission モード選択");
+
+  for (const opt of hoverModeOptions) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.setAttribute("role", "menuitemradio");
+    item.dataset.permMode = opt.key;
+    item.className = "g-hover-opt" +
+      (mode === opt.key ? " is-active" : "") +
+      (opt.key === "turbo" ? " is-turbo" : "");
+    item.textContent = opt.label;
+    item.title = `${opt.label}（${opt.desc}）`;
+    if (!opt.enabled) {
+      item.disabled = true;
+      item.setAttribute("aria-disabled", "true");
+    } else {
+      item.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        wrap.classList.remove("is-open");
+        if (mode === opt.key) return;
+        try {
+          const nextPayload = await autoApprovalAction("set-conversation-mode", {
+            id: conv.id,
+            url: conv.url,
+            title: conv.title,
+            mode: opt.key
+          });
+          renderAutoApproval(nextPayload);
+          showText(
+            autoFeedback,
+            opt.key === "turbo"
+              ? `「${conv.title}」を ⚡ Turbo に設定しました。`
+              : `「${conv.title}」を Request Review（手動確認）にしました。`
+          );
+        } catch (error) {
+          showText(autoFeedback, error.message);
+        }
+      });
+    }
+    tray.append(item);
+  }
+
   const pill = document.createElement("button");
   pill.type = "button";
   pill.className = "g-mode-pill " +
@@ -742,29 +798,39 @@ function createModePillButton(conv, masterPaused) {
     (isTurbo && masterPaused ? " is-paused" : "");
   pill.setAttribute("aria-haspopup", "menu");
   pill.setAttribute("aria-expanded", "false");
-  pill.title = "Permission モードを選択";
+  pill.title = "ホバーで Permission モードを選択";
 
   const label = document.createElement("span");
   label.textContent = isTurbo ? "⚡ Turbo" : "Review";
+  pill.append(label);
 
-  const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  chev.setAttribute("viewBox", "0 0 20 20");
-  chev.setAttribute("fill", "currentColor");
-  chev.setAttribute("aria-hidden", "true");
-  chev.setAttribute("class", "g-mode-pill-chev");
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("fill-rule", "evenodd");
-  path.setAttribute("clip-rule", "evenodd");
-  path.setAttribute("d", "M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z");
-  chev.append(path);
-
-  pill.append(label, chev);
   pill.addEventListener("click", (event) => {
     event.stopPropagation();
-    openModeMenu(pill, conv);
+    const wasOpen = wrap.classList.contains("is-open");
+    for (const el of document.querySelectorAll(".g-hover-mode.is-open")) {
+      el.classList.remove("is-open");
+      el.querySelector(".g-mode-pill")?.setAttribute("aria-expanded", "false");
+    }
+    if (!wasOpen) {
+      wrap.classList.add("is-open");
+      pill.setAttribute("aria-expanded", "true");
+    }
   });
-  return pill;
+
+  wrap.append(tray, pill);
+  return wrap;
 }
+
+document.addEventListener("click", () => {
+  for (const el of document.querySelectorAll(".g-hover-mode.is-open")) {
+    el.classList.remove("is-open");
+    el.querySelector(".g-mode-pill")?.setAttribute("aria-expanded", "false");
+  }
+  if (watchViewPopover && !watchViewPopover.hidden) {
+    watchViewPopover.hidden = true;
+    watchViewPillBtn?.setAttribute("aria-expanded", "false");
+  }
+});
 
 modeMenuEl?.addEventListener("click", (event) => {
   event.stopPropagation();
@@ -847,6 +913,14 @@ function setUiTab(tab) {
 
 // ==================== v2.10.0: 案C 自動タクソノミー・ソート・グルーピングエンジン ====================
 const watchGroupBySelect = document.querySelector("#watch-group-by");
+const watchViewPillBtn = document.querySelector("#watch-view-pill");
+const watchViewPillLabel = document.querySelector("#watch-view-pill-label");
+const watchViewPopover = document.querySelector("#watch-view-popover");
+const watchViewGroupChips = document.querySelector("#watch-view-group-chips");
+const watchViewSortChips = document.querySelector("#watch-view-sort-chips");
+const historyFilterToggleBtn = document.querySelector("#history-filter-toggle");
+const historyAdvancedFilters = document.querySelector("#history-advanced-filters");
+const resumeModesWrap = document.querySelector("#resume-modes-wrap");
 const watchSortBySelect = document.querySelector("#watch-sort-by");
 const watchTagFilterToggle = document.querySelector("#watch-tag-filter-toggle");
 const watchTagFilterLabel = document.querySelector("#watch-tag-filter-label");
@@ -1498,19 +1572,24 @@ function renderMiniDrawer(conv) {
   return drawer;
 }
 
-function createResourceChipButton(conv) {
+function createResourceChipButton(conv, currentGroupBy = "category") {
   const res = conv.resources;
   if (!res || res.totalCount === 0) return null;
+  const showRepo = Boolean(res.primaryRepo) && currentGroupBy !== "repo";
+  const showDrive = Boolean(res.primaryDrive) && currentGroupBy !== "resource";
+  const showHost = Boolean(res.primaryHost);
+  if (!showRepo && !showDrive && !showHost) return null;
+
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "g-task-res-chip";
   let text = "";
-  if (res.primaryRepo) {
+  if (showRepo) {
     text = `📦 ${res.primaryRepo.shortName}`;
-  } else if (res.primaryDrive) {
+  } else if (showDrive) {
     btn.classList.add("is-drive");
     text = `${resourceKindIcon("drive", res.primaryDrive.kind)} ${res.primaryDrive.label}`;
-  } else if (res.primaryHost) {
+  } else if (showHost) {
     btn.classList.add("is-host");
     text = `${resourceKindIcon("host", res.primaryHost.kind)} ${res.primaryHost.label}`;
   }
@@ -1526,7 +1605,7 @@ function createResourceChipButton(conv) {
   return btn;
 }
 
-function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
+function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, currentGroupBy = "category") {
   const wrapper = document.createElement("div");
   wrapper.className = "g-conv-item";
 
@@ -1568,13 +1647,12 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
 
   if (conv.id === activeConvId) {
     const badge = document.createElement("span");
-    badge.className = "g-mini-badge";
+    badge.className = "g-status-pill is-active-tab";
     badge.textContent = "表示中";
     titleRow.append(badge);
-  }
-  if (!conv.openInTab) {
+  } else if (!conv.openInTab) {
     const badge = document.createElement("span");
-    badge.className = "g-mini-badge is-muted";
+    badge.className = "g-status-pill is-closed-tab";
     badge.textContent = "タブ外";
     titleRow.append(badge);
   }
@@ -1599,8 +1677,10 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
     metaRow.append(waitChip, preview);
     main.append(metaRow);
   } else if (latestItem) {
+    const metaWrap = document.createElement("div");
+    metaWrap.className = "g-meta-scroll-wrap";
     const metaRow = document.createElement("div");
-    metaRow.className = "g-conv-meta-row";
+    metaRow.className = "g-conv-meta-row g-meta-scroll";
 
     const countChip = document.createElement("button");
     countChip.type = "button";
@@ -1645,16 +1725,19 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
       openTaskMetaPopover(tagBtn, conv);
     });
 
-    const resChip = createResourceChipButton(conv);
+    const resChip = createResourceChipButton(conv, currentGroupBy);
     if (resChip) {
       metaRow.append(countChip, timeEl, tagBtn, resChip);
     } else {
       metaRow.append(countChip, timeEl, tagBtn);
     }
-    main.append(metaRow);
+    metaWrap.append(metaRow);
+    main.append(metaWrap);
   } else {
+    const metaWrap = document.createElement("div");
+    metaWrap.className = "g-meta-scroll-wrap";
     const metaRow = document.createElement("div");
-    metaRow.className = "g-conv-meta-row";
+    metaRow.className = "g-conv-meta-row g-meta-scroll";
     const sub = document.createElement("span");
     sub.className = "g-conv-sub";
     sub.textContent = conv.watching
@@ -1669,13 +1752,14 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
       event.stopPropagation();
       openTaskMetaPopover(tagBtn, conv);
     });
-    const resChip = createResourceChipButton(conv);
+    const resChip = createResourceChipButton(conv, currentGroupBy);
     if (resChip) {
       metaRow.append(sub, tagBtn, resChip);
     } else {
       metaRow.append(sub, tagBtn);
     }
-    main.append(metaRow);
+    metaWrap.append(metaRow);
+    main.append(metaWrap);
   }
 
   const modePill = createModePillButton(conv, masterPaused);
@@ -1983,12 +2067,15 @@ function renderUsageAndQuota(payload) {
     usageBreakdownBox.hidden = true;
   }
 
-  quotaAutoResumeSwitch.setAttribute("aria-checked", String(quotaConfig.autoResumeEnabled === true));
+  const autoResumeOn = quotaConfig.autoResumeEnabled === true;
+  quotaAutoResumeSwitch.setAttribute("aria-checked", String(autoResumeOn));
+  if (resumeModesWrap) resumeModesWrap.hidden = !autoResumeOn;
   for (const btn of resumeModeBtns) {
     const selected = btn.dataset.resumeMode === quotaConfig.resumeMode;
     btn.classList.toggle("is-selected", selected);
     btn.setAttribute("aria-checked", String(selected));
   }
+  resumePromptWrap.hidden = !autoResumeOn || quotaConfig.resumeMode !== "continue-prompt";
   resumePromptWrap.classList.toggle("is-muted", quotaConfig.resumeMode !== "continue-prompt");
   if (document.activeElement !== quotaResumePromptInput) {
     quotaResumePromptInput.value = quotaConfig.resumePrompt || "続けてください";
@@ -2015,7 +2102,12 @@ function renderAutoApproval(payload) {
   showText(tabWatchBadge, masterPaused ? "停止" : String(watchingList.length));
   showText(tabLogsBadge, String(history.length));
   if (autoOpenCheckbox) {
-    autoOpenCheckbox.checked = config.autoOpenBackgroundTab !== false;
+    const autoOpenOn = config.autoOpenBackgroundTab !== false;
+    if (autoOpenCheckbox.getAttribute("role") === "switch") {
+      autoOpenCheckbox.setAttribute("aria-checked", String(autoOpenOn));
+    } else {
+      autoOpenCheckbox.checked = autoOpenOn;
+    }
   }
   if (openMissingBtn) {
     const hasMissing = watchingList.some((c) => !c.openInTab);
@@ -2066,6 +2158,7 @@ function renderAutoApproval(payload) {
   if (watchSortBySelect && watchSortBySelect.value !== prefs.sortBy) {
     watchSortBySelect.value = prefs.sortBy;
   }
+  renderWatchViewControls(prefs);
 
   // 全タグを収集してタグフィルターバーを構築
   const tagCounts = new Map();
@@ -2177,7 +2270,7 @@ function renderAutoApproval(payload) {
 
         const listEl = document.createElement("div");
         listEl.className = "g-pill-list";
-        listEl.append(...sec.items.map((c) => renderConvPill(c, c.watching, activeTab?.id, masterPaused)));
+        listEl.append(...sec.items.map((c) => renderConvPill(c, c.watching, activeTab?.id, masterPaused, prefs.groupBy)));
 
         details.append(summary, listEl);
         return details;
@@ -2282,13 +2375,17 @@ manualForm.addEventListener("submit", async (event) => {
 });
 
 if (autoOpenCheckbox) {
-  autoOpenCheckbox.addEventListener("change", async () => {
+  const isSwitch = autoOpenCheckbox.getAttribute("role") === "switch";
+  autoOpenCheckbox.addEventListener(isSwitch ? "click" : "change", async () => {
+    const nextEnabled = isSwitch
+      ? autoOpenCheckbox.getAttribute("aria-checked") !== "true"
+      : autoOpenCheckbox.checked;
     autoOpenCheckbox.disabled = true;
     try {
-      const nextPayload = await autoApprovalAction("set-auto-open", { enabled: autoOpenCheckbox.checked });
+      const nextPayload = await autoApprovalAction("set-auto-open", { enabled: nextEnabled });
       renderAutoApproval(nextPayload);
     } catch (error) {
-      autoOpenCheckbox.checked = !autoOpenCheckbox.checked;
+      if (!isSwitch) autoOpenCheckbox.checked = !nextEnabled;
       showText(autoFeedback, error.message);
     } finally {
       autoOpenCheckbox.disabled = false;
@@ -3038,6 +3135,7 @@ function renderDeleteAssist(config) {
     deleteAutoConfirmSwitch.setAttribute("aria-checked", String(autoOn));
   }
   if (deleteCountdownRow) {
+    deleteCountdownRow.hidden = !autoOn;
     deleteCountdownRow.classList.toggle("is-muted", !autoOn);
   }
   for (const btn of deleteSecBtns) {
@@ -3168,4 +3266,93 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && taskMetaState.open) {
     closeTaskMetaPopover();
   }
+});
+
+
+// ==================== v2.12.0: 1ピル表示整理ポップオーバー & 履歴詳細フィルタトグル ====================
+const viewGroupOptions = [
+  { key: "category", label: "自動カテゴリ" },
+  { key: "repo", label: "リポジトリ別" },
+  { key: "resource", label: "Drive / 接続先" },
+  { key: "mode", label: "モード別" },
+  { key: "tag", label: "タグ別" },
+  { key: "status", label: "状態別" },
+  { key: "none", label: "すべて" }
+];
+const viewSortOptions = [
+  { key: "recent", label: "最新順" },
+  { key: "count", label: "回数順" },
+  { key: "title", label: "名前順" }
+];
+
+function renderWatchViewControls(prefs) {
+  const gObj = viewGroupOptions.find((o) => o.key === prefs.groupBy) ?? viewGroupOptions[0];
+  const sObj = viewSortOptions.find((o) => o.key === prefs.sortBy) ?? viewSortOptions[0];
+  if (watchViewPillLabel) {
+    watchViewPillLabel.textContent = `${gObj.label} · ${sObj.label}`;
+  }
+  if (watchViewGroupChips) {
+    watchViewGroupChips.replaceChildren(...viewGroupOptions.map((opt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.viewGroup = opt.key;
+      btn.className = "g-chip-btn" + (prefs.groupBy === opt.key ? " is-active" : "");
+      btn.textContent = opt.label;
+      btn.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        if (watchViewPopover) watchViewPopover.hidden = true;
+        watchViewPillBtn?.setAttribute("aria-expanded", "false");
+        try {
+          renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
+            prefs: { groupBy: opt.key }
+          }));
+        } catch (error) {
+          showText(autoFeedback, error.message);
+        }
+      });
+      return btn;
+    }));
+  }
+  if (watchViewSortChips) {
+    watchViewSortChips.replaceChildren(...viewSortOptions.map((opt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.viewSort = opt.key;
+      btn.className = "g-chip-btn" + (prefs.sortBy === opt.key ? " is-active" : "");
+      btn.textContent = opt.label;
+      btn.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        if (watchViewPopover) watchViewPopover.hidden = true;
+        watchViewPillBtn?.setAttribute("aria-expanded", "false");
+        try {
+          renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
+            prefs: { sortBy: opt.key }
+          }));
+        } catch (error) {
+          showText(autoFeedback, error.message);
+        }
+      });
+      return btn;
+    }));
+  }
+}
+
+watchViewPillBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (!watchViewPopover) return;
+  const nextOpen = watchViewPopover.hidden;
+  watchViewPopover.hidden = !nextOpen;
+  watchViewPillBtn.setAttribute("aria-expanded", String(nextOpen));
+});
+
+watchViewPopover?.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+
+historyFilterToggleBtn?.addEventListener("click", () => {
+  if (!historyAdvancedFilters) return;
+  const nextOpen = historyAdvancedFilters.hidden;
+  historyAdvancedFilters.hidden = !nextOpen;
+  historyFilterToggleBtn.classList.toggle("is-active", nextOpen);
+  historyFilterToggleBtn.setAttribute("aria-expanded", String(nextOpen));
 });
