@@ -1,0 +1,123 @@
+name: Chrome Web Store Publish (production)
+
+on:
+  push:
+    branches:
+      - production
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-submit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout production branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Syntax-check & verify manifest version
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(m.version)) {
+              throw new Error("Invalid 3-digit version in manifest.json: " + m.version);
+            }
+            console.log("Verified manifest version:", m.version);
+          '
+          for f in background.js page-bridge.js content.js popup.js; do
+            node --check "$f"
+          done
+
+      - name: Build clean Chrome Web Store ZIP
+        id: pkg
+        run: |
+          VERSION=$(node -p 'JSON.parse(require("node:fs").readFileSync("manifest.json","utf8")).version')
+          ZIP_NAME="gemini-permissions-v${VERSION}.zip"
+          STAGE_DIR="store-pkg"
+          rm -rf "$STAGE_DIR" "$ZIP_NAME"
+          mkdir -p "$STAGE_DIR"
+          for f in manifest.json background.js page-bridge.js content.js popup.html popup.css popup.js; do
+            cp "$f" "$STAGE_DIR/"
+          done
+          if [ -d "_locales" ]; then cp -R "_locales" "$STAGE_DIR/"; fi
+          if [ -d "icons" ]; then cp -R "icons" "$STAGE_DIR/"; fi
+          (cd "$STAGE_DIR" && zip -r "../${ZIP_NAME}" .)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-permissions-v${{ steps.pkg.outputs.version }}
+          path: ${{ steps.pkg.outputs.zip_name }}
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.pkg.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${{ steps.pkg.outputs.zip_name }}" --clobber
+          else
+            gh release create "$TAG" "${{ steps.pkg.outputs.zip_name }}" \
+              --target "${{ github.sha }}" \
+              --title "Gemini Permissions ${TAG}" \
+              --generate-notes
+          fi
+
+      - name: Submit to Chrome Web Store (when secrets are configured)
+        env:
+          CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
+          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+          ZIP_FILE: ${{ steps.pkg.outputs.zip_name }}
+        run: |
+          if [ -z "$CHROME_EXTENSION_ID" ] || [ -z "$CHROME_CLIENT_ID" ] || [ -z "$CHROME_CLIENT_SECRET" ] || [ -z "$CHROME_REFRESH_TOKEN" ]; then
+            echo "Chrome Web Store secrets are not configured yet. Skipping store submission (GitHub Release & ZIP artifact created)."
+            exit 0
+          fi
+
+          ACCESS_TOKEN=$(curl -sSf -X POST "https://oauth2.googleapis.com/token" \
+            -d "client_id=${CHROME_CLIENT_ID}" \
+            -d "client_secret=${CHROME_CLIENT_SECRET}" \
+            -d "refresh_token=${CHROME_REFRESH_TOKEN}" \
+            -d "grant_type=refresh_token" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d.access_token) process.exit(1); console.log(d.access_token);')
+
+          echo "Uploading ${ZIP_FILE} to Chrome Web Store (${CHROME_EXTENSION_ID})..."
+          UPLOAD_RES=$(curl -sSf -X PUT \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "x-goog-api-version: 2" \
+            -T "${ZIP_FILE}" \
+            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}")
+          echo "$UPLOAD_RES"
+          node -e '
+            const res = JSON.parse(process.argv[1]);
+            if (res.uploadState !== "SUCCESS") {
+              console.error("Upload failed:", res);
+              process.exit(1);
+            }
+          ' "$UPLOAD_RES"
+
+          echo "Publishing item ${CHROME_EXTENSION_ID} for review..."
+          PUB_RES=$(curl -sSf -X POST \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "x-goog-api-version: 2" \
+            -H "Content-Length: 0" \
+            "https://www.googleapis.com/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}/publish")
+          echo "$PUB_RES"
+          node -e '
+            const res = JSON.parse(process.argv[1]);
+            const ok = Array.isArray(res.status) && res.status.some((s) => ["OK", "PUBLISHED", "PENDING_REVIEW", "IN_REVIEW"].includes(s));
+            if (!ok) {
+              console.error("Publish failed:", res);
+              process.exit(1);
+            }
+          ' "$PUB_RES"

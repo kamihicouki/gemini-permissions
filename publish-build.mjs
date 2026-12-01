@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -59,6 +60,12 @@ function writeBuildBundle(targetDir, runtimeFiles, buildInfo) {
   mkdirSync(targetDir, { recursive: true });
   for (const name of runtimeFiles) {
     copyFileSync(join(baseDir, name), join(targetDir, name));
+  }
+  for (const dir of ["_locales", "icons"]) {
+    const srcDir = join(baseDir, dir);
+    if (existsSync(srcDir)) {
+      cpSync(srcDir, join(targetDir, dir), { recursive: true });
+    }
   }
   writeFileSync(join(targetDir, "build-info.json"), buildInfo);
 }

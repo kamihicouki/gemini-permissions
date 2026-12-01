@@ -1,3 +1,15 @@
+const t = (key, fallback = "") =>
+  (typeof chrome !== "undefined" && chrome.i18n?.getMessage(key)) || fallback;
+
+function applyI18n() {
+  for (const el of document.querySelectorAll("[data-i18n]")) {
+    const key = el.getAttribute("data-i18n");
+    if (!key) continue;
+    const translated = t(key);
+    if (translated) el.textContent = translated;
+  }
+}
+
 const status = document.querySelector("#status");
 const review = document.querySelector("#review");
 const nanoStatus = document.querySelector("#nano-status");
@@ -616,7 +628,7 @@ const uiState = {
 function renderMasterPauseButton(paused) {
   masterBtn.classList.toggle("is-paused", paused);
   if (masterLabel) {
-    showText(masterLabel, paused ? "再開する" : "一時停止");
+    showText(masterLabel, paused ? t("masterResume", "Resume") : t("masterPause", "Pause"));
   }
   if (masterIcon) {
     masterIcon.innerHTML = paused
@@ -906,7 +918,7 @@ function renderMiniDrawer(conv) {
   const moreBtn = document.createElement("button");
   moreBtn.type = "button";
   moreBtn.className = "g-drawer-more-btn";
-  moreBtn.textContent = "この会話の履歴をすべて見る ›";
+  moreBtn.textContent = t("viewAllConvHistory", "View all history for this conversation ›");
   moreBtn.addEventListener("click", () => openHistoryForConversation(conv.id));
   foot.append(moreBtn);
 
@@ -1051,10 +1063,10 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
 }
 
 function outcomeShortLabel(outcome) {
-  if (outcome === "click-accepted") return "✓ 承認";
-  if (outcome === "click-unconfirmed") return "! 再確認";
-  if (outcome === "recovery-reload") return "自動復帰";
-  return "保留";
+  if (outcome === "click-accepted") return t("outcomeApproved", "✓ Approved");
+  if (outcome === "click-unconfirmed") return t("outcomeUnconfirmed", "! Retry");
+  if (outcome === "recovery-reload") return t("outcomeRecovered", "Recovered");
+  return t("outcomeHeld", "Held");
 }
 
 function createLogItemNode(item, showConvTitle = true) {
@@ -1248,7 +1260,7 @@ function renderAutoApproval(payload) {
   meta.className = "g-current-meta";
   const label = document.createElement("div");
   label.className = "g-current-label";
-  label.textContent = "現在開いている会話";
+  label.textContent = t("currentConversation", "Active Conversation");
   const title = document.createElement("div");
   title.className = "g-current-title";
 
@@ -1265,7 +1277,7 @@ function renderAutoApproval(payload) {
     const currentModePill = createModePillButton(activeConv, masterPaused);
     currentRow.replaceChildren(meta, currentModePill);
   } else {
-    title.textContent = "Gemini 会話タブがアクティブではありません";
+    title.textContent = t("noActiveGeminiTab", "No active Gemini conversation tab");
     meta.append(label, title);
     currentRow.replaceChildren(meta);
   }
@@ -1441,6 +1453,7 @@ function connectPanelKeepalive() {
     panelKeepalivePort = null;
   }
 }
+applyI18n();
 connectPanelKeepalive();
 
 void refreshAutoApproval();
