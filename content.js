@@ -14,6 +14,7 @@
 
   const cardIds = new WeakMap();
   const approvedButtons = new WeakSet();
+  const notifiedPendingCards = new WeakSet();
   const unconfirmedAttempts = new WeakMap();
   const reportedHeldReasons = new WeakMap();
   const inFlightKeys = new Set();
@@ -219,6 +220,21 @@
           void chrome.runtime.sendMessage({ source: "gemini-dashboard-content", url: state.url, status })
             .catch(() => { if (lastStatus === key) lastStatus = undefined; });
         }
+      }
+      reportQuotaStatusIfChanged(false);
+      // 新規の承認待ちカードが出現したらサウンド通知キューを送信（同一カードは1回のみ）
+      for (const el of document.querySelectorAll("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval")) {
+        if (notifiedPendingCards.has(el)) continue;
+        const inspected = inspectCardElement(el);
+        if (!inspected) continue;
+        notifiedPendingCards.add(el);
+        void chrome.runtime.sendMessage({
+          source: "gemini-auto-approval-content",
+          type: "pending-detected",
+          url: currentUrl() || location.href,
+          conversationId: extractConversationId(currentUrl() || location.href),
+          isTurbo: isTargetConversation()
+        }).catch(() => {});
       }
       if (isTargetConversation()) {
         void evaluateAutoApproval();
@@ -624,6 +640,283 @@
     }
   }
 
+
+  // ==================== 上限検知・使用状況・安全自動再開 ====================
+  let lastReportedQuotaSignature = "";
+
+  function parseQuotaResetTime(text, nowMs = Date.now()) {
+    if (!text) return { resetAt: null, resetLabel: "" };
+    const normalized = text.replace(/\s+/g, " ").trim();
+
+    // 相対時間: 「あと 45 分」「in 45 minutes」「in 2 hours」
+    const relJa = normalized.match(/あと\s*(\d+)\s*(時間|分)/);
+    if (relJa) {
+      const amount = Number(relJa[1]);
+      const unitMs = relJa[2] === "時間" ? 3_600_000 : 60_000;
+      const resetAt = nowMs + amount * unitMs;
+      const d = new Date(resetAt);
+      const resetLabel = d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", hour12: false });
+      return { resetAt, resetLabel };
+    }
+    const relEn = normalized.match(/resets?\s+in\s+(\d+)\s*(hour|hr|minute|min)/i);
+    if (relEn) {
+      const amount = Number(relEn[1]);
+      const unitMs = /^h/i.test(relEn[2]) ? 3_600_000 : 60_000;
+      const resetAt = nowMs + amount * unitMs;
+      const d = new Date(resetAt);
+      const resetLabel = d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", hour12: false });
+      return { resetAt, resetLabel };
+    }
+
+    // 絶対時刻: 「11:25 にリセット」「明日 02:10 にリセット」「Resets at 11:25 AM」「Resets at 23:25」
+    const absJa = normalized.match(/(明日\s*)?(\d{1,2}):(\d{2})\s*にリセット/);
+    const absEn = !absJa ? normalized.match(/resets?\s+(?:at\s+)?(?:(tomorrow)\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i) : null;
+    const match = absJa || absEn;
+    if (!match) return { resetAt: null, resetLabel: "" };
+
+    const isTomorrowExplicit = Boolean(match[1]);
+    let hours = Number(match[2]);
+    const minutes = Number(match[3]);
+    const meridiem = absEn && match[4] ? match[4].toLowerCase() : "";
+    if (meridiem === "pm" && hours < 12) hours += 12;
+    if (meridiem === "am" && hours === 12) hours = 0;
+    if (hours > 23 || minutes > 59) return { resetAt: null, resetLabel: "" };
+
+    const target = new Date(nowMs);
+    target.setSeconds(0, 0);
+    target.setHours(hours, minutes, 0, 0);
+    if (isTomorrowExplicit || target.getTime() <= nowMs - 60_000) {
+      target.setDate(target.getDate() + 1);
+    }
+    const hh = String(hours).padStart(2, "0");
+    const mm = String(minutes).padStart(2, "0");
+    return { resetAt: target.getTime(), resetLabel: `${hh}:${mm}` };
+  }
+
+  function findPromptEditor() {
+    const selectors = [
+      "rich-textarea [contenteditable='true']",
+      ".ql-editor[contenteditable='true']",
+      "div[role='textbox'][contenteditable='true']",
+      "textarea[aria-label]",
+      "textarea"
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (el && el.checkVisibility({ visibilityProperty: true, opacityProperty: false })) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function readDraftText() {
+    const editor = findPromptEditor();
+    if (!editor) return "";
+    if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+      return (editor.value || "").trim();
+    }
+    return (editor.innerText || editor.textContent || "").replace(/​/g, "").trim();
+  }
+
+  function findSendButton() {
+    const candidates = Array.from(document.querySelectorAll(
+      "button.send-button, button[aria-label*='送信'], button[aria-label*='Send'], button[aria-label*='Submit'], button[data-test-id='send-button']"
+    ));
+    return candidates.find((btn) => isAvailable(btn)) || null;
+  }
+
+  function isResponseGenerating() {
+    const stopBtns = Array.from(document.querySelectorAll(
+      "button[aria-label*='停止'], button[aria-label*='Stop'], button.stop-button"
+    ));
+    return stopBtns.some((btn) => isAvailable(btn));
+  }
+
+  function detectCurrentModelLabel() {
+    const selectors = [
+      "bard-mode-switcher button",
+      "[data-test-id='bard-mode-menu-button']",
+      ".input-area-container button[aria-haspopup='menu']",
+      "input-area-v2 button[aria-haspopup='menu']"
+    ];
+    for (const sel of selectors) {
+      const btn = document.querySelector(sel);
+      const txt = (btn?.textContent || "").replace(/\s+/g, " ").trim();
+      if (txt && txt.length <= 28 && !/送信|Send|使用状況|Usage|アップグレード|Upgrade/i.test(txt)) {
+        return txt;
+      }
+    }
+    return "";
+  }
+
+  function findUsageTriggerButton() {
+    const scopes = [
+      document.querySelector("input-area-v2"),
+      document.querySelector(".input-area-container"),
+      document.body
+    ].filter(Boolean);
+    for (const root of scopes) {
+      const els = Array.from(root.querySelectorAll("button, a, [role='button']"));
+      const found = els.find((el) => {
+        const lbl = buttonLabel(el);
+        return /^(?:使用状況|usage|check usage|view usage)$/i.test(lbl) && isAvailable(el);
+      });
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function detectQuotaLimitBanner() {
+    const limitPattern = /(上限に達しました|上限に達しています|利用制限に達しました|reached (?:your |the )?limit|usage limit|limit reached)/i;
+    const resetHintPattern = /(リセット|resets?\s+(?:at|in)|利用可能|available)/i;
+
+    const candidateRoots = [
+      ...document.querySelectorAll("input-area-v2, .input-area-container, [role='alert'], [role='status'], .quota-banner, .rate-limit-banner, .limit-banner, mat-snack-bar-container, form")
+    ];
+    if (candidateRoots.length === 0 && document.body) {
+      candidateRoots.push(document.body);
+    }
+
+    let matchedText = "";
+    for (const root of candidateRoots) {
+      const fullText = (root.textContent || "").replace(/\s+/g, " ").trim();
+      if (!limitPattern.test(fullText)) continue;
+
+      // もっとも具体的で短い要素テキストを抽出する
+      const leaves = Array.from(root.querySelectorAll("div, p, span, section")).filter((el) => {
+        if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: false })) return false;
+        const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+        return t.length >= 6 && t.length <= 240 && limitPattern.test(t);
+      });
+      leaves.sort((a, b) => (a.textContent?.length ?? 999) - (b.textContent?.length ?? 999));
+      const bestWithReset = leaves.find((el) => resetHintPattern.test(el.textContent || ""));
+      matchedText = ((bestWithReset || leaves[0])?.textContent || fullText).replace(/\s+/g, " ").trim().slice(0, 200);
+      if (matchedText) break;
+    }
+
+    const draftText = readDraftText();
+    const modelLabel = detectCurrentModelLabel();
+    const hasUsageButton = Boolean(findUsageTriggerButton());
+
+    if (!matchedText) {
+      return {
+        limited: false,
+        resetAt: null,
+        resetLabel: "",
+        rawText: "",
+        modelLabel,
+        hasUsageButton,
+        hasDraft: Boolean(draftText),
+        draftPreview: draftText.slice(0, 60)
+      };
+    }
+
+    const parsed = parseQuotaResetTime(matchedText);
+    return {
+      limited: true,
+      resetAt: parsed.resetAt,
+      resetLabel: parsed.resetLabel,
+      rawText: matchedText,
+      modelLabel,
+      hasUsageButton,
+      hasDraft: Boolean(draftText),
+      draftPreview: draftText.slice(0, 60)
+    };
+  }
+
+  function reportQuotaStatusIfChanged(force = false) {
+    const url = currentUrl();
+    const conversationId = extractConversationId(url);
+    if (!url || !conversationId) return null;
+
+    const snap = detectQuotaLimitBanner();
+    const sig = JSON.stringify([
+      conversationId,
+      snap.limited,
+      snap.resetLabel,
+      snap.modelLabel,
+      snap.hasDraft,
+      snap.draftPreview
+    ]);
+    if (!force && sig === lastReportedQuotaSignature) return snap;
+    lastReportedQuotaSignature = sig;
+
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "quota-status",
+      url,
+      conversationId,
+      ...snap
+    }).catch(() => {});
+    return snap;
+  }
+
+  function openUsageModalInPage() {
+    const btn = findUsageTriggerButton();
+    if (!btn) return { opened: false, reason: "not-found" };
+    triggerRealisticApprovalClick(btn);
+    return { opened: true };
+  }
+
+  function setPromptTextAndSubmit(text) {
+    const editor = findPromptEditor();
+    if (!editor) return false;
+    editor.focus();
+    if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+      editor.value = text;
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    } else {
+      editor.textContent = text;
+      editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    }
+    const sendBtn = findSendButton();
+    if (!sendBtn) return false;
+    triggerRealisticApprovalClick(sendBtn);
+    return true;
+  }
+
+  async function executeQuotaResume(options = {}) {
+    const snap = reportQuotaStatusIfChanged(true);
+    if (snap?.limited) {
+      return { status: "still-limited", resetAt: snap.resetAt, resetLabel: snap.resetLabel };
+    }
+    if (isResponseGenerating()) {
+      return { status: "already-generating" };
+    }
+
+    // 1. 未処理の承認待ちカードがあれば最優先で自動承認
+    const pendingCards = document.querySelectorAll(
+      "remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval"
+    );
+    if (pendingCards.length > 0 && isTargetConversation()) {
+      await evaluateAutoApproval();
+      return { status: "resumed-approval" };
+    }
+
+    // 2. 入力欄に未送信の下書き（例: 「許可」）が残っていれば送信（①安全モードの既定動作）
+    const draft = readDraftText();
+    if (draft) {
+      const sendBtn = findSendButton();
+      if (sendBtn) {
+        triggerRealisticApprovalClick(sendBtn);
+        return { status: "resumed-draft", text: draft.slice(0, 120) };
+      }
+      return { status: "send-button-unavailable" };
+    }
+
+    // 3. ②「継続プロンプトも自動送信」モード選択時のみ、指定文言を送信
+    if (options.mode === "continue-prompt") {
+      const promptText = (typeof options.resumePrompt === "string" && options.resumePrompt.trim())
+        ? options.resumePrompt.trim()
+        : "続けてください";
+      const ok = setPromptTextAndSubmit(promptText);
+      return ok ? { status: "resumed-prompt", text: promptText } : { status: "editor-unavailable" };
+    }
+
+    return { status: "idle" };
+  }
+
   function approveFromPanel(message) {
     const url = currentUrl();
     if (!url || url !== message.url) return { status: "changed" };
@@ -653,8 +946,21 @@
       autoApprovalRevision += 1;
       if (message.config) setAutoApprovalConfig(message.config, true);
       else syncPageBridgeState(true);
+      reportQuotaStatusIfChanged(false);
       if (isTargetConversation()) void evaluateAutoApproval();
       respond(true);
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "quota-check") {
+      respond(reportQuotaStatusIfChanged(true));
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "quota-resume") {
+      void executeQuotaResume(message).then(respond, (error) => respond({ status: "error", detail: error.message }));
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "open-usage-modal") {
+      respond(openUsageModalInPage());
       return;
     }
     if (message?.source === "command-approval-popup" && message.type === "approve-from-panel" &&

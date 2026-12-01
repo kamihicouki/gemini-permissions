@@ -1,5 +1,9 @@
 const reloadAlarm = "gemini-check-local-build";
 const watchHeartbeatAlarm = "gemini-watch-heartbeat";
+const quotaResumeAlarm = "gemini-quota-resume";
+const quotaConfigKey = "geminiQuotaConfig";
+const quotaStateKey = "geminiQuotaState";
+const soundEnabledKey = "geminiSoundEnabled";
 const mainBridgeScriptId = "gemini-main-page-bridge";
 const scriptChannel = "command-approval-reloader";
 const panelChannel = "command-approval-dev-panel";
@@ -245,6 +249,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
   if (alarm.name === watchHeartbeatAlarm) {
     void runWatchHeartbeat().catch(console.error);
+    return;
+  }
+  if (alarm.name === quotaResumeAlarm) {
+    void runQuotaResumeCycle().catch(console.error);
   }
 });
 
@@ -975,6 +983,9 @@ async function handleReportDecision(message, senderTab) {
       }
     }
     await chrome.storage.local.set(updates);
+    if (decision.outcome === "click-accepted") {
+      broadcastSoundCue("approved");
+    }
 
     if ((decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed") &&
         senderTab?.id !== undefined && decision.url && decision.command) {
@@ -1038,12 +1049,321 @@ async function applyConversationModeChange(message) {
   return await autoApprovalPanelState();
 }
 
+
+// ==================== 上限検知・自動再開・使用状況集計 ====================
+function defaultQuotaConfig() {
+  return {
+    autoResumeEnabled: true,
+    resumeMode: "safe", // "safe" = ①承認カード再押下＋下書き送信（既定） | "continue-prompt" = ②継続プロンプトも自動送信
+    resumePrompt: "続けてください"
+  };
+}
+
+function normalizeQuotaConfig(raw) {
+  const base = defaultQuotaConfig();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    autoResumeEnabled: raw.autoResumeEnabled !== false,
+    resumeMode: raw.resumeMode === "continue-prompt" ? "continue-prompt" : "safe",
+    resumePrompt: typeof raw.resumePrompt === "string" && raw.resumePrompt.trim()
+      ? raw.resumePrompt.trim().slice(0, 200)
+      : base.resumePrompt
+  };
+}
+
+function defaultQuotaState() {
+  return {
+    limited: false,
+    resetAt: null,
+    resetLabel: "",
+    detectedAt: null,
+    rawText: "",
+    modelLabel: "",
+    hasUsageButton: false,
+    lastClearedAt: null,
+    retryCount: 0,
+    resumedForResetAt: {},
+    draftConversations: {},
+    lastResumedAt: null,
+    lastResumeOutcome: ""
+  };
+}
+
+
+async function getSoundEnabled() {
+  const data = await chrome.storage.local.get(soundEnabledKey);
+  return data[soundEnabledKey] !== false;
+}
+
+function broadcastSoundCue(kind) {
+  void getSoundEnabled().then((enabled) => {
+    if (!enabled) return;
+    chrome.runtime.sendMessage({
+      source: "gemini-sound-cue",
+      kind,
+      at: Date.now()
+    }).catch(() => {});
+  }).catch(() => {});
+}
+
+async function getQuotaConfig() {
+  const data = await chrome.storage.local.get(quotaConfigKey);
+  return normalizeQuotaConfig(data[quotaConfigKey]);
+}
+
+async function getQuotaState() {
+  const data = await chrome.storage.local.get(quotaStateKey);
+  const raw = data[quotaStateKey];
+  return raw && typeof raw === "object" ? { ...defaultQuotaState(), ...raw } : defaultQuotaState();
+}
+
+async function reconcileQuotaResumeAlarm(quotaStateArg, quotaConfigArg) {
+  const [state, qcfg] = await Promise.all([
+    quotaStateArg ? Promise.resolve(quotaStateArg) : getQuotaState(),
+    quotaConfigArg ? Promise.resolve(quotaConfigArg) : getQuotaConfig()
+  ]);
+  if (state.limited && qcfg.autoResumeEnabled && Number.isFinite(state.resetAt)) {
+    const targetWhen = Math.max(Date.now() + 5_000, state.resetAt + 15_000);
+    await chrome.alarms.create(quotaResumeAlarm, { when: targetWhen });
+  } else {
+    await chrome.alarms.clear(quotaResumeAlarm);
+  }
+}
+
+async function recordQuotaResumeHistory(tab, outcomeText, detail) {
+  const at = Date.now();
+  const url = tab?.url || "";
+  const conversationId = extractConversationId(url);
+  const [config, history] = await Promise.all([
+    getAutoApprovalConfig(),
+    getAutoApprovalHistory()
+  ]);
+  const targetEntry = config.targets.find((t) => t.id === conversationId);
+  const decision = {
+    id: crypto.randomUUID(),
+    at,
+    conversationId,
+    title: cleanGeminiTitle(tab?.title) || targetEntry?.title || (conversationId ? `会話 ${conversationId.slice(0, 8)}` : "Gemini"),
+    outcome: "quota-resumed",
+    reason: outcomeText,
+    detail,
+    url,
+    command: detail,
+    cardKey: null
+  };
+  await chrome.storage.local.set({
+    [autoApprovalLastDecisionKey]: decision,
+    [autoApprovalHistoryKey]: [decision, ...history].slice(0, maxHistoryRecords)
+  });
+}
+
+async function handleQuotaStatusUpdate(message) {
+  const [state, qcfg] = await Promise.all([getQuotaState(), getQuotaConfig()]);
+  const now = Date.now();
+  const cid = extractConversationId(message.conversationId || message.url);
+
+  const nextDrafts = { ...(state.draftConversations || {}) };
+  if (cid) {
+    if (message.hasDraft && message.draftPreview) {
+      nextDrafts[cid] = { hasDraft: true, draftPreview: String(message.draftPreview).slice(0, 60), at: now };
+    } else {
+      delete nextDrafts[cid];
+    }
+  }
+
+  let nextState = {
+    ...state,
+    draftConversations: nextDrafts,
+    hasUsageButton: Boolean(message.hasUsageButton) || state.hasUsageButton,
+    modelLabel: message.modelLabel || state.modelLabel
+  };
+
+  if (message.limited === true) {
+    const newResetAt = Number.isFinite(message.resetAt) ? message.resetAt : state.resetAt;
+    const isNewCycle = !state.limited || (newResetAt && state.resetAt && Math.abs(newResetAt - state.resetAt) > 120_000);
+    nextState = {
+      ...nextState,
+      limited: true,
+      resetAt: newResetAt,
+      resetLabel: message.resetLabel || state.resetLabel,
+      detectedAt: isNewCycle ? now : (state.detectedAt || now),
+      rawText: message.rawText || state.rawText,
+      retryCount: isNewCycle ? 0 : state.retryCount
+    };
+  } else if (state.limited) {
+    // リセット時刻を過ぎてバナーが消えた場合、上限解除へ遷移
+    const pastReset = !Number.isFinite(state.resetAt) || now >= state.resetAt - 60_000;
+    if (pastReset) {
+      nextState = {
+        ...nextState,
+        limited: false,
+        lastClearedAt: now,
+        retryCount: 0
+      };
+    }
+  }
+
+  await chrome.storage.local.set({ [quotaStateKey]: nextState });
+  await reconcileQuotaResumeAlarm(nextState, qcfg);
+  return nextState;
+}
+
+async function runQuotaResumeCycle(forceManual = false) {
+  const [config, qcfg, state, history] = await Promise.all([
+    getAutoApprovalConfig(),
+    getQuotaConfig(),
+    getQuotaState(),
+    getAutoApprovalHistory()
+  ]);
+  if (config.masterPaused) return state;
+  if (!forceManual && !qcfg.autoResumeEnabled) return state;
+
+  const tabs = await queryGeminiTasks();
+  const watchedTabs = tabs.filter((tab) => {
+    if (tab.id === undefined || tab.discarded) return false;
+    return isTargetWatching(config, extractConversationId(tab.url || tab.pendingUrl));
+  });
+
+  if (watchedTabs.length === 0) {
+    const cleared = { ...state, limited: false, lastClearedAt: Date.now(), retryCount: 0 };
+    await chrome.storage.local.set({ [quotaStateKey]: cleared });
+    await chrome.alarms.clear(quotaResumeAlarm);
+    return cleared;
+  }
+
+  const cycleKey = String(state.resetAt || state.detectedAt || "manual");
+  const resumedMap = { ...(state.resumedForResetAt || {}) };
+  const now = Date.now();
+  let anyStillLimited = false;
+  let anyResumed = false;
+  let lastOutcome = state.lastResumeOutcome || "";
+
+  // ② continue-prompt モード時の安全条件: 直近 15 分以内に承認活動があった会話、または下書きがある会話のみ対象
+  const recentlyActiveConvs = new Set(
+    history
+      .filter((item) => item.conversationId && (now - (item.at || 0)) <= 15 * 60_000)
+      .map((item) => item.conversationId)
+  );
+
+  for (const tab of watchedTabs) {
+    const cid = extractConversationId(tab.url || tab.pendingUrl);
+    if (!cid) continue;
+    if (!forceManual && resumedMap[cid] === cycleKey) continue;
+
+    const allowPromptMode = qcfg.resumeMode === "continue-prompt" &&
+      (recentlyActiveConvs.has(cid) || Boolean(state.draftConversations?.[cid]?.hasDraft));
+
+    try {
+      await injectPageBridgeIntoTab(tab.id);
+      const res = await chrome.tabs.sendMessage(tab.id, {
+        source: "gemini-auto-approval",
+        type: "quota-resume",
+        mode: allowPromptMode ? "continue-prompt" : "safe",
+        resumePrompt: qcfg.resumePrompt
+      });
+
+      if (res?.status === "still-limited") {
+        anyStillLimited = true;
+      } else if (res?.status === "resumed-approval" || res?.status === "resumed-draft" || res?.status === "resumed-prompt") {
+        resumedMap[cid] = cycleKey;
+        anyResumed = true;
+        lastOutcome = res.status;
+        const detail = res.status === "resumed-approval"
+          ? "上限リセット後に承認カードを再開しました"
+          : (res.status === "resumed-draft"
+            ? `下書きを自動送信して再開: ${res.text || ""}`
+            : `継続プロンプトを自動送信して再開: ${res.text || ""}`);
+        await recordQuotaResumeHistory(tab, res.status, detail);
+      }
+    } catch {
+      // タブ通信エラー時はスキップ
+    }
+  }
+
+  let nextState = {
+    ...state,
+    resumedForResetAt: resumedMap,
+    lastResumeOutcome: lastOutcome,
+    lastResumedAt: anyResumed ? now : state.lastResumedAt
+  };
+
+  if (anyStillLimited) {
+    const nextRetry = (state.retryCount || 0) + 1;
+    nextState.retryCount = nextRetry;
+    await chrome.storage.local.set({ [quotaStateKey]: nextState });
+    if (nextRetry <= 3 && qcfg.autoResumeEnabled) {
+      await chrome.alarms.create(quotaResumeAlarm, { when: Date.now() + 30_000 });
+    }
+  } else {
+    nextState.limited = false;
+    nextState.lastClearedAt = now;
+    nextState.retryCount = 0;
+    await chrome.storage.local.set({ [quotaStateKey]: nextState });
+    await chrome.alarms.clear(quotaResumeAlarm);
+  }
+  return nextState;
+}
+
+function computeUsageStats(history, config) {
+  const now = Date.now();
+  const oneHourAgo = now - 3_600_000;
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayMs = startOfToday.getTime();
+
+  let lastHourCount = 0;
+  let todayCount = 0;
+  let earliestTodayAt = now;
+  const todayByConv = new Map();
+  const titleMap = new Map((config?.targets ?? []).map((t) => [t.id, t.title]));
+
+  for (const item of history ?? []) {
+    if (item.outcome !== "click-accepted" && item.outcome !== "click-unconfirmed") continue;
+    const ts = item.at || 0;
+    if (ts >= oneHourAgo) lastHourCount += 1;
+    if (ts >= todayMs) {
+      todayCount += 1;
+      if (ts < earliestTodayAt) earliestTodayAt = ts;
+      if (item.conversationId) {
+        const prev = todayByConv.get(item.conversationId) ?? {
+          id: item.conversationId,
+          title: titleMap.get(item.conversationId) || item.title || item.conversationId.slice(0, 8),
+          count: 0
+        };
+        prev.count += 1;
+        todayByConv.set(item.conversationId, prev);
+      }
+    }
+  }
+
+  const elapsedHours = Math.max(1, (now - earliestTodayAt) / 3_600_000);
+  const pacePerHour = todayCount === 0 ? 0 : Math.max(lastHourCount, Math.round(todayCount / elapsedHours));
+
+  const byConversation = Array.from(todayByConv.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 4)
+    .map((entry) => ({
+      ...entry,
+      ratio: todayCount > 0 ? Math.round((entry.count / todayCount) * 100) : 0
+    }));
+
+  return {
+    lastHourCount,
+    todayCount,
+    pacePerHour,
+    byConversation
+  };
+}
+
 async function autoApprovalPanelState() {
-  const [config, history, tabs, activeTabs] = await Promise.all([
+  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
-    chrome.tabs.query({ active: true, lastFocusedWindow: true })
+    chrome.tabs.query({ active: true, lastFocusedWindow: true }),
+    getQuotaConfig(),
+    getQuotaState(),
+    getSoundEnabled()
   ]);
 
   const openByConv = new Map();
@@ -1092,7 +1412,11 @@ async function autoApprovalPanelState() {
     config,
     history,
     openTabs: Array.from(openByConv.values()),
-    activeTab
+    activeTab,
+    quotaConfig,
+    quotaState,
+    usageStats: computeUsageStats(history, config),
+    soundEnabled
   };
 }
 
@@ -1105,6 +1429,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (message.type === "get-config") return await getAutoApprovalConfig();
       if (message.type === "claim") return await handleClaim(message);
       if (message.type === "report-decision") return await handleReportDecision(message, sender.tab);
+      if (message.type === "quota-status") {
+        return await handleQuotaStatusUpdate(message);
+      }
+      if (message.type === "pending-detected") {
+        if (!message.isTurbo) {
+          broadcastSoundCue("pending");
+        }
+        return { ok: true };
+      }
       if (message.type === "wake-watched-tabs") {
         const now = Date.now();
         if (now - lastWakePulseAt >= 250) {
@@ -1197,6 +1530,33 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (message.type === "clear-history") {
         await chrome.storage.local.set({ [autoApprovalHistoryKey]: [] });
         return await autoApprovalPanelState();
+      }
+      if (message.type === "set-sound-enabled") {
+        await chrome.storage.local.set({ [soundEnabledKey]: message.enabled === true });
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "update-quota-config") {
+        const current = await getQuotaConfig();
+        const next = normalizeQuotaConfig({ ...current, ...(message.quotaConfig || {}) });
+        await chrome.storage.local.set({ [quotaConfigKey]: next });
+        await reconcileQuotaResumeAlarm(null, next);
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "check-quota-now") {
+        await runQuotaResumeCycle(true);
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "open-gemini-usage") {
+        const tabs = await queryGeminiTasks();
+        const target = tabs.find((t) => t.active && !t.discarded) || tabs.find((t) => !t.discarded);
+        if (!target) throw new Error("開いている Gemini タブがありません。");
+        await chrome.tabs.update(target.id, { active: true });
+        await chrome.windows.update(target.windowId, { focused: true }).catch(() => {});
+        const res = await chrome.tabs.sendMessage(target.id, {
+          source: "gemini-auto-approval",
+          type: "open-usage-modal"
+        }).catch(() => ({ opened: false }));
+        return { ...(await autoApprovalPanelState()), usageModalOpened: Boolean(res?.opened) };
       }
       throw new Error("未対応の操作です。");
     };

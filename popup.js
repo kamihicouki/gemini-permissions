@@ -585,6 +585,27 @@ const masterBtn = document.querySelector("#auto-approval-master");
 const masterIcon = document.querySelector("#auto-approval-master-icon");
 const masterLabel = document.querySelector("#auto-approval-master-label");
 const tabWatchBtn = document.querySelector("#tab-watch");
+const usageStripBtn = document.querySelector("#usage-strip");
+const usageStripDot = document.querySelector("#usage-strip-dot");
+const usageStripText = document.querySelector("#usage-strip-text");
+const usageStripSub = document.querySelector("#usage-strip-sub");
+const usageStripActLabel = document.querySelector("#usage-strip-act-label");
+const usagePanelEl = document.querySelector("#usage-panel");
+const openGeminiUsageBtn = document.querySelector("#open-gemini-usage");
+const usageLimitBannerEl = document.querySelector("#usage-limit-banner");
+const usageLimitTitleEl = document.querySelector("#usage-limit-title");
+const usageLimitCountdownEl = document.querySelector("#usage-limit-countdown");
+const usageLimitProgressEl = document.querySelector("#usage-limit-progress");
+const quotaCheckNowBtn = document.querySelector("#quota-check-now");
+const kpiLastHourEl = document.querySelector("#kpi-last-hour");
+const kpiTodayEl = document.querySelector("#kpi-today");
+const kpiPaceEl = document.querySelector("#kpi-pace");
+const usageBreakdownBox = document.querySelector("#usage-breakdown-box");
+const usageBreakdownList = document.querySelector("#usage-breakdown-list");
+const quotaAutoResumeSwitch = document.querySelector("#quota-auto-resume");
+const resumeModeBtns = Array.from(document.querySelectorAll("[data-resume-mode]"));
+const resumePromptWrap = document.querySelector("#resume-prompt-wrap");
+const quotaResumePromptInput = document.querySelector("#quota-resume-prompt");
 const tabLogsBtn = document.querySelector("#tab-logs");
 const tabWatchBadge = document.querySelector("#tab-watch-badge");
 const tabLogsBadge = document.querySelector("#tab-logs-badge");
@@ -622,6 +643,7 @@ const uiState = {
   filterOutcome: "all",
   filterQuery: "",
   expandedConvIds: new Set(),
+  usagePanelOpen: false,
   lastPayload: null
 };
 
@@ -978,7 +1000,20 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
   const latestItem = recent[0] ?? null;
   const isExpanded = recent.length > 0 && uiState.expandedConvIds.has(conv.id);
 
-  if (latestItem) {
+  const quotaState = uiState.lastPayload?.quotaState;
+  const draftInfo = quotaState?.limited ? quotaState.draftConversations?.[conv.id] : null;
+  if (conv.watching && quotaState?.limited && draftInfo?.hasDraft) {
+    const metaRow = document.createElement("div");
+    metaRow.className = "g-conv-meta-row";
+    const waitChip = document.createElement("span");
+    waitChip.className = "g-wait-chip";
+    waitChip.textContent = "⏳ 再開待機";
+    const preview = document.createElement("span");
+    preview.className = "g-conv-cmd-preview";
+    preview.textContent = `下書き「${draftInfo.draftPreview}」待機中`;
+    metaRow.append(waitChip, preview);
+    main.append(metaRow);
+  } else if (latestItem) {
     const metaRow = document.createElement("div");
     metaRow.className = "g-conv-meta-row";
 
@@ -1065,6 +1100,7 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
 function outcomeShortLabel(outcome) {
   if (outcome === "click-accepted") return t("outcomeApproved", "✓ Approved");
   if (outcome === "click-unconfirmed") return t("outcomeUnconfirmed", "! Retry");
+  if (outcome === "quota-resumed") return t("outcomeQuotaResumed", "↻ Resumed");
   if (outcome === "recovery-reload") return t("outcomeRecovered", "Recovered");
   return t("outcomeHeld", "Held");
 }
@@ -1228,6 +1264,127 @@ function renderHistory(payload) {
   historyListEl.replaceChildren(...nodes);
 }
 
+
+function formatRemainingDuration(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const hh = String(h).padStart(2, "0");
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return {
+    clock: `${hh}:${mm}:${ss}`,
+    short: h > 0 ? `${h}時間${m}分` : (m > 0 ? `${m}分${s}秒` : `${s}秒`)
+  };
+}
+
+function renderUsageCountdownOnly(quotaState, quotaConfig) {
+  if (!quotaState?.limited || !usageStripBtn) return;
+  const now = Date.now();
+  const hasReset = Number.isFinite(quotaState.resetAt);
+  const remainingMs = hasReset ? Math.max(0, quotaState.resetAt + 15_000 - now) : 0;
+  const rem = formatRemainingDuration(remainingMs);
+  const resumeSuffix = quotaConfig?.autoResumeEnabled ? " · 予約済み" : " · 自動再開オフ";
+
+  if (hasReset && remainingMs > 0) {
+    showText(usageStripSub, `自動再開まで あと ${rem.short}${resumeSuffix}`);
+    usageStripSub.hidden = false;
+    const resumeTime = new Date(quotaState.resetAt + 15_000).toLocaleTimeString("ja-JP", { hour12: false });
+    showText(usageLimitCountdownEl, `残り ${rem.clock}  →  ${resumeTime} に自動再開`);
+  } else if (hasReset) {
+    showText(usageStripSub, "リセット時刻到達 · 再開確認中…");
+    usageStripSub.hidden = false;
+    showText(usageLimitCountdownEl, "リセット時刻を過ぎました · 解除を確認中…");
+  } else {
+    showText(usageStripSub, quotaState.rawText || "リセット待機中");
+    usageStripSub.hidden = false;
+    showText(usageLimitCountdownEl, quotaState.rawText || "上限解除を待機中");
+  }
+
+  if (hasReset && Number.isFinite(quotaState.detectedAt) && quotaState.resetAt > quotaState.detectedAt) {
+    const total = quotaState.resetAt + 15_000 - quotaState.detectedAt;
+    const done = Math.min(total, Math.max(0, now - quotaState.detectedAt));
+    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+    usageLimitProgressEl.style.width = `${pct}%`;
+  } else {
+    usageLimitProgressEl.style.width = "100%";
+  }
+}
+
+function renderUsageAndQuota(payload) {
+  if (!usageStripBtn) return;
+  const quotaState = payload.quotaState ?? { limited: false };
+  const quotaConfig = payload.quotaConfig ?? {
+    autoResumeEnabled: true,
+    resumeMode: "safe",
+    resumePrompt: "続けてください"
+  };
+  const stats = payload.usageStats ?? { lastHourCount: 0, todayCount: 0, pacePerHour: 0, byConversation: [] };
+  const isLimited = quotaState.limited === true;
+
+  usageStripBtn.classList.toggle("is-limited", isLimited);
+  usageStripDot.classList.toggle("is-warn", isLimited);
+  usageStripDot.classList.toggle("is-ok", !isLimited);
+  usageStripBtn.setAttribute("aria-expanded", String(uiState.usagePanelOpen));
+  usagePanelEl.hidden = !uiState.usagePanelOpen;
+
+  if (isLimited) {
+    const modelPart = quotaState.modelLabel ? ` (${quotaState.modelLabel})` : "";
+    const resetPart = quotaState.resetLabel ? ` · ${quotaState.resetLabel} リセット` : "";
+    showText(usageStripText, `上限到達${modelPart}${resetPart}`);
+    showText(usageStripActLabel, t("usageDetails", "詳細"));
+    usageLimitBannerEl.hidden = false;
+    showText(usageLimitTitleEl, `⏳ 上限到達中${modelPart}${resetPart}`);
+    renderUsageCountdownOnly(quotaState, quotaConfig);
+  } else {
+    showText(usageStripText, `稼働中 · 本日 ${stats.todayCount}回 (1h: ${stats.lastHourCount}回)`);
+    usageStripSub.hidden = true;
+    showText(usageStripActLabel, t("usageBtn", "使用状況"));
+    usageLimitBannerEl.hidden = true;
+  }
+
+  showText(kpiLastHourEl, String(stats.lastHourCount));
+  showText(kpiTodayEl, String(stats.todayCount));
+  showText(kpiPaceEl, `${stats.pacePerHour}/h`);
+
+  const breakdown = stats.byConversation ?? [];
+  if (breakdown.length > 0) {
+    usageBreakdownBox.hidden = false;
+    usageBreakdownList.replaceChildren(...breakdown.map((entry) => {
+      const row = document.createElement("div");
+      row.className = "g-breakdown-row";
+      const name = document.createElement("span");
+      name.className = "g-breakdown-name";
+      name.textContent = entry.title;
+      const track = document.createElement("div");
+      track.className = "g-breakdown-track";
+      const bar = document.createElement("div");
+      bar.className = "g-breakdown-bar";
+      bar.style.width = `${Math.max(8, entry.ratio)}%`;
+      track.append(bar);
+      const count = document.createElement("span");
+      count.className = "g-breakdown-count";
+      count.textContent = `${entry.count}回`;
+      row.append(name, track, count);
+      return row;
+    }));
+  } else {
+    usageBreakdownBox.hidden = true;
+  }
+
+  quotaAutoResumeSwitch.setAttribute("aria-checked", String(quotaConfig.autoResumeEnabled === true));
+  for (const btn of resumeModeBtns) {
+    const selected = btn.dataset.resumeMode === quotaConfig.resumeMode;
+    btn.classList.toggle("is-selected", selected);
+    btn.setAttribute("aria-checked", String(selected));
+  }
+  resumePromptWrap.classList.toggle("is-muted", quotaConfig.resumeMode !== "continue-prompt");
+  if (document.activeElement !== quotaResumePromptInput) {
+    quotaResumePromptInput.value = quotaConfig.resumePrompt || "続けてください";
+  }
+}
+
 function renderAutoApproval(payload) {
   if (!payload?.config) return;
   const openMenuCtx = modeMenuState.open && modeMenuState.targetConv
@@ -1307,6 +1464,8 @@ function renderAutoApproval(payload) {
   // 各監視カード内へ最新ログ＋ミニタイムライン展開を統合したため、下部の単発カードは非表示
   if (latestJumpBtn) latestJumpBtn.hidden = true;
 
+  renderUsageAndQuota(payload);
+  renderSoundToggle(payload.soundEnabled);
   renderHistory(payload);
 
   if (openMenuCtx) {
@@ -1462,3 +1621,171 @@ setInterval(() => {
     void pollWatchedConversations();
   }
 }, 1500);
+
+
+usageStripBtn?.addEventListener("click", () => {
+  uiState.usagePanelOpen = !uiState.usagePanelOpen;
+  if (uiState.lastPayload) renderUsageAndQuota(uiState.lastPayload);
+});
+
+openGeminiUsageBtn?.addEventListener("click", async () => {
+  openGeminiUsageBtn.disabled = true;
+  try {
+    const res = await autoApprovalAction("open-gemini-usage");
+    renderAutoApproval(res);
+    showText(
+      autoFeedback,
+      res.usageModalOpened
+        ? "Gemini タブで「使用状況」を開きました。"
+        : "Gemini タブを前面に表示しました（上限バナー表示時に使用状況を開けます）。"
+    );
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  } finally {
+    openGeminiUsageBtn.disabled = false;
+  }
+});
+
+quotaCheckNowBtn?.addEventListener("click", async () => {
+  quotaCheckNowBtn.disabled = true;
+  try {
+    renderAutoApproval(await autoApprovalAction("check-quota-now"));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  } finally {
+    quotaCheckNowBtn.disabled = false;
+  }
+});
+
+quotaAutoResumeSwitch?.addEventListener("click", async () => {
+  const current = uiState.lastPayload?.quotaConfig?.autoResumeEnabled !== false;
+  try {
+    renderAutoApproval(await autoApprovalAction("update-quota-config", {
+      quotaConfig: { autoResumeEnabled: !current }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+for (const btn of resumeModeBtns) {
+  btn.addEventListener("click", async () => {
+    const nextMode = btn.dataset.resumeMode;
+    try {
+      renderAutoApproval(await autoApprovalAction("update-quota-config", {
+        quotaConfig: { resumeMode: nextMode }
+      }));
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    }
+  });
+}
+
+quotaResumePromptInput?.addEventListener("change", async () => {
+  try {
+    renderAutoApproval(await autoApprovalAction("update-quota-config", {
+      quotaConfig: { resumePrompt: quotaResumePromptInput.value }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+setInterval(() => {
+  if (!document.hidden && uiState.lastPayload?.quotaState?.limited) {
+    renderUsageCountdownOnly(uiState.lastPayload.quotaState, uiState.lastPayload.quotaConfig);
+  }
+}, 1000);
+
+
+// ==================== Web Audio API 短いデジタル通知音（承認待ち・自動承認） ====================
+const soundToggleBtn = document.querySelector("#sound-toggle-btn");
+const soundIconOn = document.querySelector("#sound-icon-on");
+const soundIconOff = document.querySelector("#sound-icon-off");
+const soundEnabledSwitch = document.querySelector("#sound-enabled-switch");
+const soundTestPendingBtn = document.querySelector("#sound-test-pending");
+const soundTestApprovedBtn = document.querySelector("#sound-test-approved");
+
+let audioCtx = null;
+let lastChimeAt = 0;
+
+function ensureAudioContext() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  if (!audioCtx) audioCtx = new Ctx();
+  if (audioCtx.state === "suspended") {
+    void audioCtx.resume().catch(() => {});
+  }
+  return audioCtx;
+}
+
+function scheduleTone(ctx, freq, startOffset, duration, peakGain, type = "sine") {
+  const now = ctx.currentTime + startOffset;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, now);
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(peakGain, now + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + duration + 0.015);
+}
+
+function playDigitalChime(kind, force = false) {
+  if (!force && uiState.lastPayload?.soundEnabled === false) return false;
+  const now = Date.now();
+  if (!force && now - lastChimeAt < 450) return false;
+  const ctx = ensureAudioContext();
+  if (!ctx) return false;
+  lastChimeAt = now;
+
+  if (kind === "pending") {
+    // 承認待ち発生: やわらかい上昇2音デジタルベル（E5 -> A5）
+    scheduleTone(ctx, 659.25, 0.00, 0.11, 0.075, "sine");
+    scheduleTone(ctx, 880.00, 0.09, 0.17, 0.085, "triangle");
+    return true;
+  }
+  // 自動承認完了: 爽やかで短いクリア2音チャイム（C6 -> E6）
+  scheduleTone(ctx, 1046.50, 0.00, 0.08, 0.06, "sine");
+  scheduleTone(ctx, 1318.51, 0.065, 0.14, 0.065, "sine");
+  return true;
+}
+
+function renderSoundToggle(enabled) {
+  const isOn = enabled !== false;
+  if (soundToggleBtn) {
+    soundToggleBtn.setAttribute("aria-pressed", String(isOn));
+    soundToggleBtn.title = isOn ? "サウンド通知: ON（クリックでミュート）" : "サウンド通知: OFF（クリックで有効化）";
+  }
+  if (soundIconOn) soundIconOn.hidden = !isOn;
+  if (soundIconOff) soundIconOff.hidden = isOn;
+  if (soundEnabledSwitch) soundEnabledSwitch.setAttribute("aria-checked", String(isOn));
+}
+
+async function toggleSoundEnabled() {
+  const next = uiState.lastPayload?.soundEnabled === false;
+  try {
+    const res = await autoApprovalAction("set-sound-enabled", { enabled: next });
+    renderAutoApproval(res);
+    if (next) playDigitalChime("approved", true);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+}
+
+soundToggleBtn?.addEventListener("click", () => { void toggleSoundEnabled(); });
+soundEnabledSwitch?.addEventListener("click", () => { void toggleSoundEnabled(); });
+soundTestPendingBtn?.addEventListener("click", () => { playDigitalChime("pending", true); });
+soundTestApprovedBtn?.addEventListener("click", () => { playDigitalChime("approved", true); });
+
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (sender.id !== chrome.runtime.id) return;
+  if (message?.source === "gemini-sound-cue") {
+    playDigitalChime(message.kind, false);
+  }
+});
