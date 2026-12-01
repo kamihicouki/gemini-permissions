@@ -138,5 +138,29 @@
   },
   "deleteShortcutSub": {
     "message": "3点メニュー中に D で削除選択 · Esc 中止 · Enter 即削除"
+  },
+  "groupAuto": {
+    "message": "分類: 自動カテゴリ"
+  },
+  "groupMode": {
+    "message": "分類: モード別"
+  },
+  "groupTag": {
+    "message": "分類: タグ別"
+  },
+  "groupStatus": {
+    "message": "分類: 状態別"
+  },
+  "groupNone": {
+    "message": "分類: なし"
+  },
+  "sortRecent": {
+    "message": "並び: 最新順"
+  },
+  "sortCount": {
+    "message": "並び: 回数順"
+  },
+  "sortTitle": {
+    "message": "並び: 名前順"
   }
 }

@@ -138,5 +138,29 @@
   },
   "deleteShortcutSub": {
     "message": "Press D in 3-dot menu to delete · Esc cancel · Enter confirm"
+  },
+  "groupAuto": {
+    "message": "Group: Category"
+  },
+  "groupMode": {
+    "message": "Group: Mode"
+  },
+  "groupTag": {
+    "message": "Group: Tag"
+  },
+  "groupStatus": {
+    "message": "Group: Status"
+  },
+  "groupNone": {
+    "message": "Group: None"
+  },
+  "sortRecent": {
+    "message": "Sort: Recent"
+  },
+  "sortCount": {
+    "message": "Sort: Approvals"
+  },
+  "sortTitle": {
+    "message": "Sort: Name"
   }
 }

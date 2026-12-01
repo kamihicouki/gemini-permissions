@@ -17,7 +17,7 @@
         <h1>Gemini Permissions</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" title="バージョンと自動更新設定">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v2.9.1</span>
+          <span id="dev-version-label">v2.10.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -48,7 +48,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.9.1</span></span>
+          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.10.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -178,38 +178,55 @@
 
       <p id="auto-approval-feedback" class="g-feedback" role="status"></p>
 
-      <div class="g-stack-section">
-        <div class="g-stack-header">
-          <div class="g-stack-left">
-            <span data-i18n="sectionWatching">監視中</span>
-            <span id="auto-approval-active-count" class="g-count-pill">0</span>
-          </div>
-          <div class="g-stack-right">
-            <button id="auto-approval-open-missing" type="button" class="g-mini-btn" hidden>裏で開く</button>
-            <button id="watch-add-toggle" type="button" class="g-add-link-btn">＋ 追加</button>
-          </div>
-        </div>
+      <!-- 案C: 1行タスク整理ツールバー（グループ切替・ソート・タグ絞込・追加） -->
+      <div class="g-watch-toolbar" role="toolbar" aria-label="タスク表示操作">
+        <select id="watch-group-by" class="g-toolbar-select" aria-label="グルーピング">
+          <option value="category" data-i18n="groupAuto">分類: 自動カテゴリ</option>
+          <option value="mode" data-i18n="groupMode">分類: モード別</option>
+          <option value="tag" data-i18n="groupTag">分類: タグ別</option>
+          <option value="status" data-i18n="groupStatus">分類: 状態別</option>
+          <option value="none" data-i18n="groupNone">分類: なし</option>
+        </select>
 
-        <form id="auto-approval-manual-form" class="g-manual-form g-manual-popover-form" hidden>
-          <input id="auto-approval-url" type="text" placeholder="https://gemini.google.com/app/...">
-          <div class="g-manual-row">
-            <input id="auto-approval-title" type="text" placeholder="表示名（省略可）">
-            <button id="auto-approval-add-submit" type="submit" class="g-accent-btn" data-i18n="addAndTurbo">追加</button>
-          </div>
-        </form>
+        <select id="watch-sort-by" class="g-toolbar-select" aria-label="並び替え">
+          <option value="recent" data-i18n="sortRecent">並び: 最新順</option>
+          <option value="count" data-i18n="sortCount">並び: 回数順</option>
+          <option value="title" data-i18n="sortTitle">並び: 名前順</option>
+        </select>
 
-        <div id="auto-approval-active-list" class="g-pill-list"></div>
+        <button id="watch-tag-filter-toggle" type="button" class="g-toolbar-icon-btn" aria-expanded="false" title="タグで絞り込み">
+          <span id="watch-tag-filter-label">#</span>
+        </button>
+
+        <button id="watch-add-toggle" type="button" class="g-toolbar-icon-btn is-accent" title="URL / 会話 ID で追加">＋</button>
       </div>
 
-      <div class="g-stack-section">
-        <div class="g-stack-header">
-          <div class="g-stack-left">
-            <span data-i18n="sectionReview">手動確認</span>
-            <span id="auto-approval-off-count" class="g-count-pill">0</span>
-          </div>
-        </div>
-        <div id="auto-approval-off-list" class="g-pill-list"></div>
+      <!-- タグ横断フィルターチップバー（#押下で展開） -->
+      <div id="watch-tag-bar" class="g-tag-filter-bar" hidden></div>
+
+      <!-- 未オープン監視タブの一括起動ショートカット -->
+      <div id="watch-missing-row" class="g-missing-row" hidden>
+        <span class="g-muted">タブ外の監視中タスクがあります</span>
+        <button id="auto-approval-open-missing" type="button" class="g-mini-btn">裏で開く</button>
       </div>
+
+      <!-- 手動追加フォーム（＋押下で展開） -->
+      <form id="auto-approval-manual-form" class="g-manual-form g-manual-popover-form" hidden>
+        <input id="auto-approval-url" type="text" placeholder="https://gemini.google.com/app/...">
+        <div class="g-manual-row">
+          <input id="auto-approval-title" type="text" placeholder="表示名（省略可）">
+          <button id="auto-approval-add-submit" type="submit" class="g-accent-btn" data-i18n="addAndTurbo">追加</button>
+        </div>
+      </form>
+
+      <!-- 統一グルーピング描画コンテナ（ピン留め＋折りたたみグループ） -->
+      <div id="watch-grouped-container" class="g-grouped-container"></div>
+
+      <!-- 互換用非表示カウント -->
+      <span id="auto-approval-active-count" hidden>0</span>
+      <span id="auto-approval-off-count" hidden>0</span>
+      <div id="auto-approval-active-list" hidden></div>
+      <div id="auto-approval-off-list" hidden></div>
 
       <button id="auto-approval-latest-jump" type="button" class="g-latest-card" hidden>
         <div class="g-latest-top">
@@ -404,6 +421,34 @@
       </div>
       <span class="g-mode-check" aria-hidden="true">✓</span>
     </button>
+  </div>
+
+  <!-- タスク分類・カスタムタグ・ピン留め編集 M3 ポップオーバー (v2.10.0) -->
+  <div id="task-meta-popover" class="g-meta-popover" role="dialog" aria-label="タスク分類とタグ編集" hidden>
+    <div class="g-meta-pop-head">
+      <span id="task-meta-title" class="g-meta-pop-title"></span>
+      <button id="task-meta-pin" type="button" class="g-meta-pin-btn" aria-pressed="false">📌 ピン留め</button>
+    </div>
+
+    <div class="g-meta-section">
+      <div class="g-usage-box-title">カテゴリ</div>
+      <div id="task-meta-categories" class="g-meta-cat-grid">
+        <button type="button" data-meta-cat="auto" class="g-chip-btn">自動</button>
+        <button type="button" data-meta-cat="dev" class="g-chip-btn">開発</button>
+        <button type="button" data-meta-cat="ops" class="g-chip-btn">運用</button>
+        <button type="button" data-meta-cat="research" class="g-chip-btn">調査</button>
+        <button type="button" data-meta-cat="other" class="g-chip-btn">その他</button>
+      </div>
+    </div>
+
+    <div class="g-meta-section">
+      <div class="g-usage-box-title">タグ（クリックで削除 / 追加）</div>
+      <div id="task-meta-tags-list" class="g-meta-tags-list"></div>
+      <form id="task-meta-tag-form" class="g-meta-tag-form">
+        <input id="task-meta-tag-input" type="text" placeholder="タグ名（例: hermes）" maxlength="24">
+        <button type="submit" class="g-mini-btn">追加</button>
+      </form>
+    </div>
   </div>
 </body>
 </html>

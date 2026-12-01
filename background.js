@@ -4,6 +4,8 @@ const quotaResumeAlarm = "gemini-quota-resume";
 const quotaConfigKey = "geminiQuotaConfig";
 const quotaStateKey = "geminiQuotaState";
 const soundEnabledKey = "geminiSoundEnabled";
+const taskTaxonomyKey = "geminiTaskTaxonomy";
+const watchViewPrefsKey = "geminiWatchViewPrefs";
 const mainBridgeScriptId = "gemini-main-page-bridge";
 const scriptChannel = "command-approval-reloader";
 const panelChannel = "command-approval-dev-panel";
@@ -1111,6 +1113,69 @@ function defaultQuotaState() {
 }
 
 
+
+const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
+const validGroupByModes = new Set(["category", "mode", "tag", "status", "none"]);
+const validSortByModes = new Set(["recent", "count", "title"]);
+
+function defaultWatchViewPrefs() {
+  return {
+    groupBy: "category",
+    sortBy: "recent",
+    filterTag: "all",
+    collapsedGroups: []
+  };
+}
+
+function normalizeWatchViewPrefs(raw) {
+  const base = defaultWatchViewPrefs();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    groupBy: validGroupByModes.has(raw.groupBy) ? raw.groupBy : base.groupBy,
+    sortBy: validSortByModes.has(raw.sortBy) ? raw.sortBy : base.sortBy,
+    filterTag: typeof raw.filterTag === "string" && raw.filterTag.trim() ? raw.filterTag.trim() : "all",
+    collapsedGroups: Array.isArray(raw.collapsedGroups)
+      ? Array.from(new Set(raw.collapsedGroups.filter((k) => typeof k === "string" && k.length <= 80))).slice(0, 60)
+      : []
+  };
+}
+
+function normalizeTagName(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase().slice(0, 24);
+}
+
+function normalizeTaskTaxonomyEntry(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { pinned: false, category: "auto", tags: [] };
+  }
+  const tags = Array.isArray(raw.tags)
+    ? Array.from(new Set(raw.tags.map(normalizeTagName).filter(Boolean))).slice(0, 8)
+    : [];
+  return {
+    pinned: raw.pinned === true,
+    category: validTaskCategories.has(raw.category) ? raw.category : "auto",
+    tags
+  };
+}
+
+async function getTaskTaxonomy() {
+  const data = await chrome.storage.local.get(taskTaxonomyKey);
+  const raw = data[taskTaxonomyKey];
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [cid, entry] of Object.entries(raw)) {
+    if (typeof cid !== "string" || !cid) continue;
+    out[cid] = normalizeTaskTaxonomyEntry(entry);
+  }
+  return out;
+}
+
+async function getWatchViewPrefs() {
+  const data = await chrome.storage.local.get(watchViewPrefsKey);
+  return normalizeWatchViewPrefs(data[watchViewPrefsKey]);
+}
+
 async function getSoundEnabled() {
   const data = await chrome.storage.local.get(soundEnabledKey);
   return data[soundEnabledKey] !== false;
@@ -1377,14 +1442,16 @@ function computeUsageStats(history, config) {
 }
 
 async function autoApprovalPanelState() {
-  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled] = await Promise.all([
+  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
     chrome.tabs.query({ active: true, lastFocusedWindow: true }),
     getQuotaConfig(),
     getQuotaState(),
-    getSoundEnabled()
+    getSoundEnabled(),
+    getTaskTaxonomy(),
+    getWatchViewPrefs()
   ]);
 
   const openByConv = new Map();
@@ -1437,7 +1504,9 @@ async function autoApprovalPanelState() {
     quotaConfig,
     quotaState,
     usageStats: computeUsageStats(history, config),
-    soundEnabled
+    soundEnabled,
+    taskTaxonomy,
+    watchViewPrefs
   };
 }
 
@@ -1554,6 +1623,22 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       }
       if (message.type === "set-sound-enabled") {
         await chrome.storage.local.set({ [soundEnabledKey]: message.enabled === true });
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "update-task-taxonomy") {
+        const cid = extractConversationId(message.id || "");
+        if (!cid) throw new Error("会話 ID が不正です。");
+        const taxonomy = await getTaskTaxonomy();
+        const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
+        const patch = message.patch && typeof message.patch === "object" ? message.patch : {};
+        taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, ...patch });
+        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "update-watch-view-prefs") {
+        const current = await getWatchViewPrefs();
+        const next = normalizeWatchViewPrefs({ ...current, ...(message.prefs || {}) });
+        await chrome.storage.local.set({ [watchViewPrefsKey]: next });
         return await autoApprovalPanelState();
       }
       if (message.type === "update-delete-assist") {
