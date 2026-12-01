@@ -8,10 +8,10 @@
     "description": "拡張機能の説明"
   },
   "tabWatch": {
-    "message": "監視対象"
+    "message": "監視"
   },
   "tabLogs": {
-    "message": "承認履歴"
+    "message": "履歴"
   },
   "masterPause": {
     "message": "一時停止"
@@ -35,10 +35,10 @@
     "message": "未オープンなら裏タブ（監視グループ）で自動起動"
   },
   "sectionWatching": {
-    "message": "監視中（Turbo · タブグループ・サスペンド除外）"
+    "message": "監視中"
   },
   "sectionReview": {
-    "message": "Request Review（手動確認 · 下部に移動）"
+    "message": "手動確認"
   },
   "modeReviewDesc": {
     "message": "すべてのコマンドを手動で確認（オフ）"
@@ -120,5 +120,8 @@
   },
   "outcomeQuotaResumed": {
     "message": "↻ 自動再開"
+  },
+  "tabSettings": {
+    "message": "設定"
   }
 }

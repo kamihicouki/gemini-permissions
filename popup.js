@@ -607,6 +607,10 @@ const resumeModeBtns = Array.from(document.querySelectorAll("[data-resume-mode]"
 const resumePromptWrap = document.querySelector("#resume-prompt-wrap");
 const quotaResumePromptInput = document.querySelector("#quota-resume-prompt");
 const tabLogsBtn = document.querySelector("#tab-logs");
+const tabSettingsBtn = document.querySelector("#tab-settings");
+const panelSettings = document.querySelector("#panel-settings");
+const addCardEl = document.querySelector("#auto-approval-add-card");
+const watchAddToggleBtn = document.querySelector("#watch-add-toggle");
 const tabWatchBadge = document.querySelector("#tab-watch-badge");
 const tabLogsBadge = document.querySelector("#tab-logs-badge");
 const panelWatch = document.querySelector("#panel-watch");
@@ -819,12 +823,17 @@ function setUiTab(tab) {
   closeModeMenu();
   uiState.activeTab = tab;
   const isWatch = tab === "watch";
+  const isLogs = tab === "logs";
+  const isSettings = tab === "settings";
   panelWatch.hidden = !isWatch;
-  panelLogs.hidden = isWatch;
+  panelLogs.hidden = !isLogs;
+  if (panelSettings) panelSettings.hidden = !isSettings;
   tabWatchBtn.classList.toggle("is-active", isWatch);
-  tabLogsBtn.classList.toggle("is-active", !isWatch);
+  tabLogsBtn.classList.toggle("is-active", isLogs);
+  tabSettingsBtn?.classList.toggle("is-active", isSettings);
   tabWatchBtn.setAttribute("aria-selected", String(isWatch));
-  tabLogsBtn.setAttribute("aria-selected", String(!isWatch));
+  tabLogsBtn.setAttribute("aria-selected", String(isLogs));
+  tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
 }
 
 function buildMergedConversations(payload) {
@@ -1050,21 +1059,14 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
     timeEl.textContent = formatShortTime(latestItem.at);
     timeEl.title = formatFullTime(latestItem.at);
 
-    const cmdPreview = document.createElement("span");
-    cmdPreview.className = "g-conv-cmd-preview";
-    cmdPreview.textContent = (latestItem.command || latestItem.detail || "").replace(/\s+/g, " ").trim();
-    cmdPreview.title = latestItem.command || latestItem.detail || "";
-
-    metaRow.append(countChip, timeEl, cmdPreview);
+    metaRow.append(countChip, timeEl);
     main.append(metaRow);
   } else {
     const sub = document.createElement("div");
     sub.className = "g-conv-sub";
-    const stateText = conv.watching
-      ? (masterPaused ? "一時停止中" : "自動承認 0 回")
-      : "Request Review";
-    const protectHint = conv.watching && conv.openInTab ? " · グループ保護中" : "";
-    sub.textContent = `${stateText}${protectHint} · ${conv.id.slice(0, 8)}…`;
+    sub.textContent = conv.watching
+      ? (masterPaused ? "一時停止中" : "待機中 · 承認 0 回")
+      : "手動確認";
     main.append(sub);
   }
 
@@ -1338,7 +1340,7 @@ function renderUsageAndQuota(payload) {
     showText(usageLimitTitleEl, `⏳ 上限到達中${modelPart}${resetPart}`);
     renderUsageCountdownOnly(quotaState, quotaConfig);
   } else {
-    showText(usageStripText, `稼働中 · 本日 ${stats.todayCount}回 (1h: ${stats.lastHourCount}回)`);
+    showText(usageStripText, `稼働中 · 本日 ${stats.todayCount}回`);
     usageStripSub.hidden = true;
     showText(usageStripActLabel, t("usageBtn", "使用状況"));
     usageLimitBannerEl.hidden = true;
@@ -1421,10 +1423,12 @@ function renderAutoApproval(payload) {
   const title = document.createElement("div");
   title.className = "g-current-title";
 
-  if (activeTab) {
+  const activeAlreadyListed = Boolean(activeTab && merged.some((c) => c.id === activeTab.id));
+  if (activeTab && !activeAlreadyListed) {
+    if (addCardEl) addCardEl.hidden = false;
     title.textContent = activeTab.title;
     meta.append(label, title);
-    const activeConv = merged.find((c) => c.id === activeTab.id) ?? {
+    const activeConv = {
       id: activeTab.id,
       url: activeTab.url,
       title: activeTab.title,
@@ -1433,15 +1437,13 @@ function renderAutoApproval(payload) {
     };
     const currentModePill = createModePillButton(activeConv, masterPaused);
     currentRow.replaceChildren(meta, currentModePill);
-  } else {
-    title.textContent = t("noActiveGeminiTab", "No active Gemini conversation tab");
-    meta.append(label, title);
-    currentRow.replaceChildren(meta);
+  } else if (addCardEl) {
+    addCardEl.hidden = true;
   }
 
   // 上部・下部スタック
-  showText(activeCountEl, `${watchingList.length} 件`);
-  if (offCountEl) showText(offCountEl, `${offList.length} 件`);
+  showText(activeCountEl, String(watchingList.length));
+  if (offCountEl) showText(offCountEl, String(offList.length));
 
   if (watchingList.length) {
     activeListEl.replaceChildren(...watchingList.map((c) => renderConvPill(c, true, activeTab?.id, masterPaused)));
@@ -1504,6 +1506,12 @@ async function pollWatchedConversations() {
 
 tabWatchBtn.addEventListener("click", () => setUiTab("watch"));
 tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
+tabSettingsBtn?.addEventListener("click", () => setUiTab("settings"));
+watchAddToggleBtn?.addEventListener("click", () => {
+  if (!manualForm) return;
+  manualForm.hidden = !manualForm.hidden;
+  if (!manualForm.hidden) manualUrlInput?.focus();
+});
 latestJumpBtn.addEventListener("click", () => setUiTab("logs"));
 
 masterBtn.addEventListener("click", async () => {
@@ -1528,7 +1536,7 @@ manualForm.addEventListener("submit", async (event) => {
     });
     manualUrlInput.value = "";
     manualTitleInput.value = "";
-    manualDetails.open = false;
+    if (manualForm) manualForm.hidden = true;
     showText(autoFeedback, "Turbo モードで監視対象に追加しました。");
     renderAutoApproval(nextPayload);
   } catch (error) {
