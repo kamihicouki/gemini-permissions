@@ -1757,3 +1757,137 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   gap: .35rem;
   flex-wrap: wrap;
 }
+
+/* ==================== v2.7.0: 3タブ・大文字化・引き算UIブラッシュアップ ==================== */
+:root {
+  font-size: 14px;
+}
+
+.g-seg-tabs-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.g-seg-tab {
+  font-size: .82rem;
+  padding: .44rem .4rem;
+}
+
+.g-usage-strip {
+  padding: .56rem .78rem;
+}
+
+.g-usage-strip-text {
+  font-size: .82rem;
+}
+
+.g-usage-strip-act {
+  font-size: .76rem;
+}
+
+.g-stack-header {
+  font-size: .78rem;
+  padding-inline: .25rem;
+}
+
+.g-stack-left {
+  display: inline-flex;
+  align-items: center;
+  gap: .38rem;
+}
+
+.g-count-pill {
+  font-size: .72rem;
+  font-weight: 700;
+  padding: .08rem .46rem;
+  border-radius: 9999px;
+  background: var(--g-surface);
+  color: var(--g-muted);
+}
+
+.g-add-link-btn {
+  border: 0;
+  background: transparent;
+  color: var(--g-accent);
+  font-size: .78rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: .12rem .35rem;
+  border-radius: 9999px;
+}
+
+.g-add-link-btn:hover {
+  background: var(--g-hover);
+}
+
+.g-manual-popover-form {
+  background: var(--g-surface);
+  border: 1px solid var(--g-border);
+  border-radius: 14px;
+  padding: .6rem;
+}
+
+.g-manual-popover-form[hidden] {
+  display: none;
+}
+
+.g-conv-pill {
+  padding: .68rem .8rem .68rem .88rem;
+  border-radius: 18px;
+  gap: .55rem;
+}
+
+.g-conv-title {
+  font-size: .9rem;
+  line-height: 1.35;
+}
+
+.g-mini-badge {
+  font-size: .7rem;
+  padding: .1rem .48rem;
+}
+
+.g-conv-sub {
+  font-size: .76rem;
+}
+
+.g-count-chip {
+  font-size: .74rem;
+  padding: .14rem .54rem;
+}
+
+.g-conv-time {
+  font-size: .75rem;
+}
+
+.g-mode-pill {
+  font-size: .78rem;
+  padding: .34rem .68rem .34rem .74rem;
+}
+
+.g-mini-tl-time {
+  font-size: .72rem;
+}
+
+.g-mini-tl-cmd {
+  font-size: .75rem;
+}
+
+.g-tl-time {
+  font-size: .74rem;
+}
+
+.g-tl-conv-chip {
+  font-size: .72rem;
+}
+
+.g-history-cmd {
+  font-size: .75rem;
+}
+
+.g-latest-card[hidden] {
+  display: none !important;
+}
+
+.g-add-card[hidden] {
+  display: none !important;
+}

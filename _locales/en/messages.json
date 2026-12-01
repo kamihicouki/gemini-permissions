@@ -8,7 +8,7 @@
     "description": "Extension description for Chrome Web Store and manifest"
   },
   "tabWatch": {
-    "message": "Watching"
+    "message": "Watch"
   },
   "tabLogs": {
     "message": "History"
@@ -35,10 +35,10 @@
     "message": "Auto-open in background tab (watched group) if closed"
   },
   "sectionWatching": {
-    "message": "Watching (Turbo · Tab Group & Memory Saver Protected)"
+    "message": "Watching"
   },
   "sectionReview": {
-    "message": "Request Review (Manual · Moved Below)"
+    "message": "Manual Review"
   },
   "modeReviewDesc": {
     "message": "Review every command manually (Off)"
@@ -120,5 +120,8 @@
   },
   "outcomeQuotaResumed": {
     "message": "↻ Resumed"
+  },
+  "tabSettings": {
+    "message": "Settings"
   }
 }
