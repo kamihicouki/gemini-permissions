@@ -606,6 +606,9 @@ const quotaAutoResumeSwitch = document.querySelector("#quota-auto-resume");
 const resumeModeBtns = Array.from(document.querySelectorAll("[data-resume-mode]"));
 const resumePromptWrap = document.querySelector("#resume-prompt-wrap");
 const quotaResumePromptInput = document.querySelector("#quota-resume-prompt");
+const tabDashboardBtn = document.querySelector("#tab-dashboard");
+const tabDashboardBadge = document.querySelector("#tab-dashboard-badge");
+const panelDashboard = document.querySelector("#panel-dashboard");
 const tabLogsBtn = document.querySelector("#tab-logs");
 const tabSettingsBtn = document.querySelector("#tab-settings");
 const panelSettings = document.querySelector("#panel-settings");
@@ -823,17 +826,22 @@ function setUiTab(tab) {
   closeModeMenu();
   uiState.activeTab = tab;
   const isWatch = tab === "watch";
+  const isDashboard = tab === "dashboard";
   const isLogs = tab === "logs";
   const isSettings = tab === "settings";
   panelWatch.hidden = !isWatch;
+  if (panelDashboard) panelDashboard.hidden = !isDashboard;
   panelLogs.hidden = !isLogs;
   if (panelSettings) panelSettings.hidden = !isSettings;
   tabWatchBtn.classList.toggle("is-active", isWatch);
+  tabDashboardBtn?.classList.toggle("is-active", isDashboard);
   tabLogsBtn.classList.toggle("is-active", isLogs);
   tabSettingsBtn?.classList.toggle("is-active", isSettings);
   tabWatchBtn.setAttribute("aria-selected", String(isWatch));
+  tabDashboardBtn?.setAttribute("aria-selected", String(isDashboard));
   tabLogsBtn.setAttribute("aria-selected", String(isLogs));
   tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
+  if (isDashboard) renderDashboardTab();
 }
 
 function buildMergedConversations(payload) {
@@ -1469,6 +1477,7 @@ function renderAutoApproval(payload) {
   renderUsageAndQuota(payload);
   renderSoundToggle(payload.soundEnabled);
   renderHistory(payload);
+  renderDashboardTab();
 
   if (openMenuCtx) {
     const updatedConv = merged.find((c) => c.id === openMenuCtx.convId) ??
@@ -1505,6 +1514,7 @@ async function pollWatchedConversations() {
 }
 
 tabWatchBtn.addEventListener("click", () => setUiTab("watch"));
+tabDashboardBtn?.addEventListener("click", () => setUiTab("dashboard"));
 tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
 tabSettingsBtn?.addEventListener("click", () => setUiTab("settings"));
 watchAddToggleBtn?.addEventListener("click", () => {
@@ -1797,3 +1807,379 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     playDigitalChime(message.kind, false);
   }
 });
+
+// ==================== v2.8.0: Spark / Cloud Dashboard Tab (3 Mock Patterns) ====================
+const DASHBOARD_STORAGE_KEY = "geminiPermissionsDashboardStateV1";
+const DEFAULT_CLOUD_STATUS = {
+  schema_version: "1.0.0",
+  updated_at: "2026-12-01T08:15:04+09:00",
+  spark_snapshot: {
+    captured_at: "2026-12-01T08:15:04+09:00",
+    schedules: [
+      {
+        id: "4168c70b-4ebc-4c59-abe2-a3eba329f835",
+        title: "ディーター・ラムスの人となりを報告",
+        trigger_description: "毎日 9:00 頃",
+        cron_hint: "0 9 * * *",
+        status: "STATUS_ACTIVE",
+        channel_conversation_id: "c_9da1dfa060ae83e1"
+      }
+    ],
+    session_summary: { total: 36, active: 3, blocked: 1, completed: 32 }
+  },
+  cloud_nodes: [
+    {
+      id: "hermes-worker-v3",
+      name: "Hermes (worker-v3)",
+      category: "SSH / ADB c2",
+      status: "unpolled",
+      jobs: [
+        { name: "paypay-c2 (15m)", schedule: "*/15 * * * *" },
+        { name: "povo-c2 (00:05)", schedule: "5 0 * * *" }
+      ]
+    },
+    {
+      id: "dokploy-migrated",
+      name: "Dokploy (migrated)",
+      category: "PPB Sheets 5m",
+      status: "unpolled",
+      jobs: [{ name: "ppb-reconcile (5m)", schedule: "*/5 * * * *" }]
+    },
+    {
+      id: "cloudflare-field-finder",
+      name: "CF Workers (field-finder)",
+      category: "Gru / Minion / F3",
+      status: "unpolled",
+      jobs: [{ name: "ajisai-net", schedule: "event/cron" }]
+    },
+    {
+      id: "local-canban-queue",
+      name: "Local Canban",
+      category: "Gmail [SiteMon]",
+      status: "unpolled",
+      jobs: [{ name: "sitemon-sync", schedule: "polling" }]
+    }
+  ]
+};
+
+const dashboardState = {
+  mock: "A",
+  cmdFilter: "all",
+  data: structuredClone(DEFAULT_CLOUD_STATUS)
+};
+
+function dashEl(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, String(v));
+  }
+  for (const c of children) {
+    if (c == null) continue;
+    node.append(typeof c === "string" ? document.createTextNode(c) : c);
+  }
+  return node;
+}
+
+function showDashboardToast(msg) {
+  const el = document.querySelector("#gd-toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.hidden = true; }, 2600);
+}
+
+function getLiveExtensionMetrics() {
+  const payload = uiState.lastPayload;
+  const openTabs = payload?.openTabs ?? [];
+  const targets = payload?.config?.targets ?? [];
+  const turboCount = targets.filter((t) => (t.mode || (t.enabled ? "turbo" : "review")) === "turbo").length;
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayApprovals = (payload?.history ?? []).filter((h) => String(h.at || "").startsWith(todayStr) && h.outcome === "click-accepted").length;
+  const pendingTabs = openTabs.filter((t) => t.pendingCount > 0 || t.hasPendingCard);
+  return { openCount: openTabs.length, turboCount, todayApprovals, pendingTabs };
+}
+
+function dashBadge(status) {
+  const s = String(status || "").toLowerCase();
+  let cls = "is-muted";
+  let label = "Snapshot";
+  if (s === "status_active" || s === "healthy" || s === "active" || s === "ok") { cls = "is-ok"; label = "Active"; }
+  else if (s === "degraded" || s === "warning" || s === "blocked" || s === "paused") { cls = "is-warn"; label = "Warning"; }
+  else if (s === "error") { cls = "is-warn"; label = "Error"; }
+  return dashEl("span", { class: `gd-badge ${cls}` }, [dashEl("span", { class: "gd-dot" }), label]);
+}
+
+function buildMiniTimeline(schedules, nodes) {
+  const nowJst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const nowPct = ((nowJst.getUTCHours() * 60 + nowJst.getUTCMinutes()) / 1440) * 100;
+  const marks = [
+    dashEl("div", { class: "gd-tl-now", style: `left:${nowPct.toFixed(1)}%`, title: `現在 ${String(nowJst.getUTCHours()).padStart(2, "0")}:${String(nowJst.getUTCMinutes()).padStart(2, "0")} JST` })
+  ];
+  for (const s of schedules) {
+    const m = String(s.trigger_description || "").match(/(\d{1,2}):(\d{2})/);
+    const pct = m ? ((Number(m[1]) * 60 + Number(m[2])) / 1440) * 100 : 37.5;
+    marks.push(dashEl("span", { class: "gd-tl-mark is-spark", style: `left:${Math.min(84, Math.max(16, pct)).toFixed(1)}%`, title: s.title, text: `Spark ${m ? `${m[1]}:${m[2]}` : "09:00"}` }));
+  }
+  const hasPovo = nodes.some((n) => (n.jobs || []).some((j) => String(j.name).includes("povo")));
+  if (hasPovo) {
+    marks.push(dashEl("span", { class: "gd-tl-mark is-cloud", style: "left:12%", title: "povo-c2-promo-scheduler (00:05 JST)", text: "00:05" }));
+  }
+  return [
+    dashEl("div", { class: "gd-timeline-track" }, marks),
+    dashEl("div", { class: "gd-tl-axis" }, ["00:00", "06:00", "12:00", "18:00", "24:00"].map((t) => dashEl("span", { text: t })))
+  ];
+}
+
+async function triggerGeminiSyncPrompt() {
+  const promptText = "Google Drive の canban/status/cloud-status.json を読み込み、最新の Spark スケジュールとセッション状態を含めた JSON スナップショットを出力してください。";
+  try {
+    await navigator.clipboard.writeText(promptText);
+    showDashboardToast("同期プロンプトをコピーしました。Gemini タブに貼り付けて実行できます。");
+  } catch {
+    showDashboardToast("Gemini タブを開きます（コピー権限なし）。");
+  }
+  try {
+    const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
+    if (tabs.length > 0) await chrome.tabs.update(tabs[0].id, { active: true });
+    else await chrome.tabs.create({ url: "https://gemini.google.com/app" });
+  } catch {}
+}
+
+function openDashboardImportDrawer() {
+  const drawer = document.querySelector("#gd-import-drawer");
+  const ta = document.querySelector("#gd-import-textarea");
+  const err = document.querySelector("#gd-import-error");
+  if (!drawer || !ta) return;
+  ta.value = JSON.stringify(dashboardState.data, null, 2);
+  if (err) err.hidden = true;
+  drawer.hidden = false;
+}
+
+function renderPatternA(root, live, schedules, nodes) {
+  const kpis = dashEl("div", { class: "gd-kpi-grid" }, [
+    dashEl("div", { class: "gd-kpi" }, [
+      dashEl("span", { class: "gd-kpi-label", text: "SPARK 定時タスク" }),
+      dashEl("span", { class: "gd-kpi-val", text: String(schedules.length) }),
+      dashEl("span", { class: "gd-kpi-sub", text: schedules[0]?.trigger_description || "未登録" })
+    ]),
+    dashEl("div", { class: "gd-kpi" }, [
+      dashEl("span", { class: "gd-kpi-label", text: "監視中 / TURBO" }),
+      dashEl("span", { class: "gd-kpi-val", text: `${live.openCount} / ${live.turboCount}` }),
+      dashEl("span", { class: "gd-kpi-sub", text: `本日自動承認 ${live.todayApprovals}回` })
+    ]),
+    dashEl("div", { class: "gd-kpi" }, [
+      dashEl("span", { class: "gd-kpi-label", text: "承認待ち / BLOCKED" }),
+      dashEl("span", { class: "gd-kpi-val", text: String(live.pendingTabs.length + (dashboardState.data.spark_snapshot?.session_summary?.blocked ?? 0)) }),
+      dashEl("span", { class: "gd-kpi-sub", text: `タブ検知 ${live.pendingTabs.length}件` })
+    ]),
+    dashEl("div", { class: "gd-kpi" }, [
+      dashEl("span", { class: "gd-kpi-label", text: "CLOUD ノード" }),
+      dashEl("span", { class: "gd-kpi-val", text: String(nodes.length) }),
+      dashEl("span", { class: "gd-kpi-sub", text: "Drive JSON 同期対象" })
+    ])
+  ]);
+
+  const tlCard = dashEl("section", { class: "gd-card is-braun" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: "24h スケジュール計器 (JST)" }),
+      dashEl("button", { type: "button", class: "g-mini-btn", text: "JSON取込", onclick: openDashboardImportDrawer })
+    ]),
+    ...buildMiniTimeline(schedules, nodes)
+  ]);
+
+  const nodesCard = dashEl("section", { class: "gd-card is-braun" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: "Cloud / Agent 状態" }),
+      dashEl("span", { class: "gd-badge is-info", text: "Pattern A: 計器" })
+    ]),
+    dashEl("div", { class: "gd-list" }, nodes.map((n) =>
+      dashEl("div", { class: "gd-row" }, [
+        dashEl("div", { class: "gd-row-main" }, [
+          dashEl("div", { class: "gd-row-title", text: n.name }),
+          dashEl("div", { class: "gd-row-sub", text: `${n.category} · ${(n.jobs || []).map((j) => j.name).join(", ")}` })
+        ]),
+        dashBadge(n.status)
+      ])
+    ))
+  ]);
+
+  root.replaceChildren(kpis, tlCard, nodesCard);
+}
+
+function renderPatternB(root, live, schedules, nodes) {
+  const hero = dashEl("section", { class: "gd-card" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: "Gemini / Spark ライブ概要" }),
+      dashEl("span", { class: "gd-badge is-ok", text: `Turbo ${live.turboCount}件稼働` })
+    ]),
+    dashEl("div", { class: "gd-row-sub", text: `開いている Gemini タブ: ${live.openCount}件 · 本日承認: ${live.todayApprovals}回 · 更新: ${String(dashboardState.data.updated_at || "").slice(0, 16).replace("T", " ")}` }),
+    dashEl("div", { class: "gd-row-actions" }, [
+      dashEl("button", { type: "button", class: "g-mini-btn gd-btn-primary", text: "Geminiへ同期依頼", onclick: triggerGeminiSyncPrompt }),
+      dashEl("button", { type: "button", class: "g-mini-btn", text: "JSON取込", onclick: openDashboardImportDrawer }),
+      dashEl("button", { type: "button", class: "g-mini-btn", text: "監視タブへ", onclick: () => setUiTab("watch") })
+    ])
+  ]);
+
+  const schedCard = dashEl("section", { class: "gd-card" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: `Spark スケジュール (${schedules.length})` }),
+      dashEl("span", { class: "gd-badge is-info", text: "Pattern B: M3統合" })
+    ]),
+    dashEl("div", { class: "gd-list" }, schedules.map((s) =>
+      dashEl("div", { class: "gd-row" }, [
+        dashEl("div", { class: "gd-row-main" }, [
+          dashEl("div", { class: "gd-row-title", text: s.title }),
+          dashEl("div", { class: "gd-row-sub", text: `${s.trigger_description} · ${s.channel_conversation_id || ""}` })
+        ]),
+        dashBadge(s.status)
+      ])
+    ))
+  ]);
+
+  const cloudDetails = dashEl("details", { class: "gd-card", open: "" }, [
+    dashEl("summary", { class: "gd-title", text: `Cloud インスタンス (${nodes.length})` }),
+    dashEl("div", { class: "gd-list" }, nodes.map((n) =>
+      dashEl("div", { class: "gd-row" }, [
+        dashEl("div", { class: "gd-row-main" }, [
+          dashEl("div", { class: "gd-row-title", text: n.name }),
+          dashEl("div", { class: "gd-row-sub", text: n.category })
+        ]),
+        dashBadge(n.status)
+      ])
+    ))
+  ]);
+
+  root.replaceChildren(hero, schedCard, cloudDetails);
+}
+
+function renderPatternC(root, live, schedules, nodes) {
+  const cmdBar = dashEl("div", { class: "gd-cmd-bar" }, [
+    dashEl("button", { type: "button", class: "gd-cmd-btn is-accent", text: "⚡ Gemini同期を依頼", onclick: triggerGeminiSyncPrompt }),
+    dashEl("button", { type: "button", class: "gd-cmd-btn", text: "↑ JSON手動取込", onclick: openDashboardImportDrawer })
+  ]);
+
+  const chips = dashEl("div", { class: "gd-filter-chips" }, [
+    ["all", `すべて (${schedules.length + nodes.length})`],
+    ["spark", `Spark (${schedules.length})`],
+    ["cloud", `Cloud (${nodes.length})`]
+  ].map(([key, label]) =>
+    dashEl("button", {
+      type: "button",
+      class: `gd-chip${dashboardState.cmdFilter === key ? " is-active" : ""}`,
+      text: label,
+      onclick: () => { dashboardState.cmdFilter = key; renderDashboardTab(); }
+    })
+  ));
+
+  const items = [];
+  if (dashboardState.cmdFilter === "all" || dashboardState.cmdFilter === "spark") {
+    for (const s of schedules) {
+      items.push(dashEl("div", { class: "gd-row" }, [
+        dashEl("div", { class: "gd-row-main" }, [
+          dashEl("div", { class: "gd-row-title", text: `[Spark] ${s.title}` }),
+          dashEl("div", { class: "gd-row-sub", text: s.trigger_description })
+        ]),
+        dashBadge(s.status)
+      ]));
+    }
+  }
+  if (dashboardState.cmdFilter === "all" || dashboardState.cmdFilter === "cloud") {
+    for (const n of nodes) {
+      items.push(dashEl("div", { class: "gd-row" }, [
+        dashEl("div", { class: "gd-row-main" }, [
+          dashEl("div", { class: "gd-row-title", text: `[Cloud] ${n.name}` }),
+          dashEl("div", { class: "gd-row-sub", text: `${n.category} · ${(n.jobs || []).length} jobs` })
+        ]),
+        dashBadge(n.status)
+      ]));
+    }
+  }
+
+  const listCard = dashEl("section", { class: "gd-card" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: `統合フィード · 監視タブ ${live.openCount}件` }),
+      dashEl("span", { class: "gd-badge is-info", text: "Pattern C: コマンド" })
+    ]),
+    ...buildMiniTimeline(schedules, nodes),
+    dashEl("div", { class: "gd-list" }, items)
+  ]);
+
+  root.replaceChildren(cmdBar, chips, listCard);
+}
+
+function renderDashboardTab() {
+  const root = document.querySelector("#gd-dashboard-root");
+  if (!root) return;
+  const schedules = dashboardState.data?.spark_snapshot?.schedules ?? [];
+  const nodes = dashboardState.data?.cloud_nodes ?? [];
+  const live = getLiveExtensionMetrics();
+  if (tabDashboardBadge) tabDashboardBadge.textContent = String(schedules.length);
+
+  document.querySelectorAll("[data-dash-mock]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.dashMock === dashboardState.mock);
+  });
+
+  if (dashboardState.mock === "A") renderPatternA(root, live, schedules, nodes);
+  else if (dashboardState.mock === "B") renderPatternB(root, live, schedules, nodes);
+  else renderPatternC(root, live, schedules, nodes);
+}
+
+async function initDashboardTab() {
+  try {
+    const stored = await chrome.storage.local.get(DASHBOARD_STORAGE_KEY);
+    const saved = stored?.[DASHBOARD_STORAGE_KEY];
+    if (saved?.mock) dashboardState.mock = saved.mock;
+    if (saved?.data) dashboardState.data = saved.data;
+  } catch {}
+
+  document.querySelectorAll("[data-dash-mock]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      dashboardState.mock = btn.dataset.dashMock;
+      chrome.storage.local.set({ [DASHBOARD_STORAGE_KEY]: { mock: dashboardState.mock, data: dashboardState.data } }).catch(() => {});
+      renderDashboardTab();
+    });
+  });
+
+  document.querySelector("#gd-import-close")?.addEventListener("click", () => {
+    const d = document.querySelector("#gd-import-drawer");
+    if (d) d.hidden = true;
+  });
+
+  document.querySelector("#gd-import-reset")?.addEventListener("click", () => {
+    dashboardState.data = structuredClone(DEFAULT_CLOUD_STATUS);
+    chrome.storage.local.set({ [DASHBOARD_STORAGE_KEY]: { mock: dashboardState.mock, data: dashboardState.data } }).catch(() => {});
+    const d = document.querySelector("#gd-import-drawer");
+    if (d) d.hidden = true;
+    renderDashboardTab();
+    showDashboardToast("初期スナップショットに戻しました");
+  });
+
+  document.querySelector("#gd-import-apply")?.addEventListener("click", () => {
+    const ta = document.querySelector("#gd-import-textarea");
+    const err = document.querySelector("#gd-import-error");
+    try {
+      const parsed = JSON.parse(ta.value);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("JSON オブジェクトを指定してください");
+      dashboardState.data = parsed;
+      chrome.storage.local.set({ [DASHBOARD_STORAGE_KEY]: { mock: dashboardState.mock, data: dashboardState.data } }).catch(() => {});
+      document.querySelector("#gd-import-drawer").hidden = true;
+      if (err) err.hidden = true;
+      renderDashboardTab();
+      showDashboardToast("cloud-status.json を反映しました");
+    } catch (e) {
+      if (err) {
+        err.textContent = `JSONエラー: ${e.message}`;
+        err.hidden = false;
+      }
+    }
+  });
+
+  renderDashboardTab();
+}
+
+void initDashboardTab();
