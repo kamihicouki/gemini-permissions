@@ -123,5 +123,8 @@
   },
   "tabSettings": {
     "message": "設定"
+  },
+  "tabDashboard": {
+    "message": "状態"
   }
 }

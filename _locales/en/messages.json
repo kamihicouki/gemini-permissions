@@ -123,5 +123,8 @@
   },
   "tabSettings": {
     "message": "Settings"
+  },
+  "tabDashboard": {
+    "message": "Status"
   }
 }

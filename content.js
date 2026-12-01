@@ -126,6 +126,7 @@
       timer = undefined;
       clearTimeout(retryTimer);
       retryTimer = undefined;
+      clearInterval(dashboardExtractTimer);
     }
   }
 
@@ -933,8 +934,82 @@
     return { status: "changed" };
   }
 
+  const seenDashboardSnapshots = new Set();
+
+  function extractDashboardJsonFromPage() {
+    const startMarker = "---CLOUD_STATUS_JSON_START---";
+    const endMarker = "---CLOUD_STATUS_JSON_END---";
+    const candidates = [];
+    const blocks = document.querySelectorAll("pre, code");
+    for (let i = blocks.length - 1; i >= Math.max(0, blocks.length - 12); i--) {
+      const txt = blocks[i].textContent || "";
+      if (txt.includes("spark_snapshot") || txt.includes("cloud_nodes")) {
+        candidates.push(txt);
+      }
+    }
+    const bodyText = document.body?.innerText || "";
+    const markerIdx = bodyText.lastIndexOf(startMarker);
+    if (markerIdx >= 0) {
+      const after = bodyText.slice(markerIdx + startMarker.length);
+      const endIdx = after.indexOf(endMarker);
+      if (endIdx > 0) candidates.push(after.slice(0, endIdx));
+    }
+    for (const raw of candidates) {
+      const trimmed = raw.trim();
+      const firstBrace = trimmed.indexOf("{");
+      const lastBrace = trimmed.lastIndexOf("}");
+      if (firstBrace < 0 || lastBrace <= firstBrace) continue;
+      const slice = trimmed.slice(firstBrace, lastBrace + 1);
+      if (slice.length > 512 * 1024) continue;
+      if (seenDashboardSnapshots.has(slice)) continue;
+      try {
+        const parsed = JSON.parse(slice);
+        if (parsed && typeof parsed === "object" && (parsed.spark_snapshot || Array.isArray(parsed.cloud_nodes))) {
+          seenDashboardSnapshots.add(slice);
+          if (seenDashboardSnapshots.size > 20) {
+            seenDashboardSnapshots.delete(seenDashboardSnapshots.values().next().value);
+          }
+          void chrome.runtime.sendMessage({
+            source: "gemini-dashboard-sync",
+            type: "save-data",
+            fromGemini: true,
+            payload: parsed
+          }).catch(() => {});
+          return;
+        }
+      } catch {}
+    }
+  }
+
+  function fillGeminiPromptInput(text) {
+    const editor = document.querySelector('div.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]');
+    if (!editor) return false;
+    editor.focus();
+    try {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand("insertText", false, text);
+    } catch {
+      editor.textContent = text;
+    }
+    editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    return true;
+  }
+
+  const dashboardExtractTimer = setInterval(() => {
+    try { extractDashboardJsonFromPage(); } catch {}
+  }, 4000);
+
   function handleMessage(message, sender, respond) {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.source === "gemini-dashboard-sync" && message.type === "fill-sync-prompt") {
+      const filled = fillGeminiPromptInput(String(message.prompt || ""));
+      respond({ filled });
+      return;
+    }
     if (message?.source === "gemini-dashboard" && message.type === "monitor") {
       monitorRevision += 1;
       setDashboardMonitoring(message.enabled === true);

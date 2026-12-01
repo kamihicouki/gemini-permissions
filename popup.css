@@ -1891,3 +1891,448 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
 .g-add-card[hidden] {
   display: none !important;
 }
+
+/* ==================== v2.8.0: Spark / Cloud ダッシュボードタブ (3パターンモック) ==================== */
+.g-seg-tabs-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.gd-mock-bar {
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+  padding: .3rem .4rem;
+  border-radius: 10px;
+  background: var(--g-surface);
+  border: 1px solid var(--g-border);
+  margin-bottom: .55rem;
+}
+
+.gd-mock-label {
+  font-size: .68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--g-muted);
+  padding: 0 .25rem;
+}
+
+.gd-mock-pill {
+  flex: 1;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: .72rem;
+  font-weight: 600;
+  padding: .28rem .35rem;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.gd-mock-pill:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+.gd-mock-pill.is-active {
+  background: var(--g-card);
+  color: var(--g-text);
+  border-color: var(--g-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
+}
+
+.gd-root {
+  display: grid;
+  gap: .55rem;
+}
+
+.gd-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: .45rem;
+}
+
+.gd-kpi {
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 10px;
+  padding: .55rem .65rem;
+  display: grid;
+  gap: .15rem;
+}
+
+.gd-kpi-label {
+  font-size: .68rem;
+  font-weight: 600;
+  color: var(--g-muted);
+}
+
+.gd-kpi-val {
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.gd-kpi-sub {
+  font-size: .68rem;
+  color: var(--g-muted);
+}
+
+.gd-card {
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 12px;
+  padding: .65rem .72rem;
+  display: grid;
+  gap: .45rem;
+}
+
+.gd-card.is-braun {
+  border-radius: 8px;
+}
+
+.gd-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+}
+
+.gd-title {
+  margin: 0;
+  font-size: .78rem;
+  font-weight: 700;
+  color: var(--g-text);
+}
+
+.gd-sub-title {
+  margin: 0;
+  font-size: .78rem;
+  font-weight: 700;
+}
+
+.gd-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: .28rem;
+  padding: .12rem .48rem;
+  border-radius: 9999px;
+  font-size: .66rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gd-badge.is-ok { background: var(--g-ok-bg); color: var(--g-ok-text); }
+.gd-badge.is-warn { background: var(--g-warn-bg); color: var(--g-warn-text); }
+.gd-badge.is-info { background: var(--g-pill-bg); color: var(--g-pill-text); }
+.gd-badge.is-muted { background: var(--g-soon-bg); color: var(--g-muted); }
+
+.gd-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.gd-timeline-track {
+  position: relative;
+  height: 36px;
+  border-radius: 7px;
+  background: var(--g-surface);
+  border: 1px solid var(--g-border);
+  overflow: hidden;
+}
+
+.gd-tl-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #ea580c;
+  z-index: 2;
+}
+
+.gd-tl-mark {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: .1rem .38rem;
+  border-radius: 5px;
+  font-size: .64rem;
+  font-weight: 700;
+  white-space: nowrap;
+  z-index: 1;
+}
+
+.gd-tl-mark.is-spark {
+  background: var(--g-accent);
+  color: var(--g-accent-fg);
+}
+
+.gd-tl-mark.is-cloud {
+  background: var(--g-card);
+  color: var(--g-text);
+  border: 1px solid var(--g-border);
+}
+
+.gd-tl-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: .64rem;
+  color: var(--g-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.gd-list {
+  display: grid;
+  gap: .35rem;
+}
+
+.gd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+  padding: .42rem .5rem;
+  border-radius: 8px;
+  background: var(--g-surface);
+}
+
+.gd-row-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.gd-row-title {
+  font-size: .76rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gd-row-sub {
+  font-size: .67rem;
+  color: var(--g-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gd-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+
+.gd-btn-primary {
+  background: var(--g-accent) !important;
+  color: var(--g-accent-fg) !important;
+  border-color: transparent !important;
+}
+
+.gd-cmd-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .4rem;
+}
+
+.gd-cmd-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .3rem;
+  padding: .5rem .55rem;
+  border-radius: 10px;
+  border: 1px solid var(--g-border);
+  background: var(--g-card);
+  color: var(--g-text);
+  font-size: .74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.gd-cmd-btn:hover { background: var(--g-hover); }
+
+.gd-cmd-btn.is-accent {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: transparent;
+}
+
+.gd-filter-chips {
+  display: flex;
+  gap: .3rem;
+}
+
+.gd-chip {
+  flex: 1;
+  padding: .28rem .4rem;
+  border-radius: 9999px;
+  border: 1px solid var(--g-border);
+  background: var(--g-card);
+  color: var(--g-muted);
+  font-size: .7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.gd-chip.is-active {
+  background: var(--g-text);
+  color: var(--g-bg);
+  border-color: transparent;
+}
+
+.gd-import-drawer {
+  margin-top: .55rem;
+}
+
+.gd-hint {
+  margin: 0;
+  font-size: .7rem;
+  color: var(--g-muted);
+}
+
+.gd-textarea {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--g-border);
+  background: var(--g-code-bg);
+  color: var(--g-text);
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: .45rem;
+  resize: vertical;
+}
+
+.gd-error {
+  margin: 0;
+  font-size: .7rem;
+  color: var(--g-warn-text);
+  background: var(--g-warn-bg);
+  padding: .35rem .5rem;
+  border-radius: 6px;
+}
+
+.gd-toast {
+  margin: .45rem 0 0;
+  padding: .4rem .6rem;
+  border-radius: 8px;
+  background: var(--g-ok-bg);
+  color: var(--g-ok-text);
+  font-size: .72rem;
+  font-weight: 600;
+}
+
+/* ==================== v2.8.1: Pattern A 本実装スタイル ==================== */
+.gd-countdown {
+  font-size: .66rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: .12rem .45rem;
+  border-radius: 6px;
+  background: var(--g-warn-bg);
+  color: var(--g-warn-text);
+}
+
+.gd-row.is-clickable {
+  cursor: pointer;
+  transition: background .15s;
+}
+
+.gd-row.is-clickable:hover {
+  background: var(--g-hover);
+}
+
+.gd-sync-grid {
+  display: grid;
+  gap: .45rem;
+  margin-top: .45rem;
+}
+
+.gd-field {
+  display: grid;
+  gap: .2rem;
+}
+
+.gd-field label {
+  font-size: .68rem;
+  font-weight: 600;
+  color: var(--g-muted);
+}
+
+.gd-input, .gd-select {
+  width: 100%;
+  padding: .36rem .5rem;
+  border-radius: 7px;
+  border: 1px solid var(--g-border);
+  background: var(--g-code-bg);
+  color: var(--g-text);
+  font-size: .74rem;
+}
+
+.gd-sync-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .3rem;
+  font-size: .67rem;
+  color: var(--g-muted);
+}
+
+/* ==================== v2.8.2: クリック遷移（ジャンプ）UI ==================== */
+.gd-kpi.is-clickable {
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+
+.gd-kpi.is-clickable:hover {
+  border-color: var(--g-accent);
+  background: var(--g-hover);
+}
+
+.gd-tl-mark.is-clickable {
+  border: none;
+  cursor: pointer;
+}
+
+.gd-tl-mark.is-clickable:hover {
+  filter: brightness(1.08);
+}
+
+.gd-row-btn {
+  width: 100%;
+  border: none;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+  padding: .42rem .5rem;
+  border-radius: 8px;
+  background: var(--g-surface);
+  transition: background .15s;
+}
+
+.gd-row-btn:hover {
+  background: var(--g-hover);
+}
+
+.gd-row-btn:hover .gd-row-title {
+  color: var(--g-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.gd-jump-arrow {
+  font-size: .7rem;
+  color: var(--g-muted);
+  margin-left: .2rem;
+}
