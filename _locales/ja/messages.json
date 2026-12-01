@@ -1,0 +1,76 @@
+{
+  "extName": {
+    "message": "Gemini Permissions",
+    "description": "拡張機能名"
+  },
+  "extDescription": {
+    "message": "Gemini Web のコマンド承認カードを4段階の権限モードとバックグラウンド自動承認で管理する Chrome サイドパネル拡張機能。",
+    "description": "拡張機能の説明"
+  },
+  "tabWatch": {
+    "message": "監視対象"
+  },
+  "tabLogs": {
+    "message": "承認履歴"
+  },
+  "masterPause": {
+    "message": "一時停止"
+  },
+  "masterResume": {
+    "message": "再開"
+  },
+  "currentConversation": {
+    "message": "現在開いている会話"
+  },
+  "noActiveGeminiTab": {
+    "message": "Gemini 会話タブがアクティブではありません"
+  },
+  "addManualSummary": {
+    "message": "＋ URL / 会話 ID で任意追加"
+  },
+  "addAndTurbo": {
+    "message": "追加して Turbo"
+  },
+  "autoOpenBackground": {
+    "message": "未オープンなら裏タブ（監視グループ）で自動起動"
+  },
+  "sectionWatching": {
+    "message": "監視中（Turbo · タブグループ・サスペンド除外）"
+  },
+  "sectionReview": {
+    "message": "Request Review（手動確認 · 下部に移動）"
+  },
+  "modeReviewDesc": {
+    "message": "すべてのコマンドを手動で確認（オフ）"
+  },
+  "modeDefaultDesc": {
+    "message": "センシティブな操作の前のみ確認"
+  },
+  "modeAutoDesc": {
+    "message": "Gemini Nano・ルールで自動判定"
+  },
+  "modeTurboDesc": {
+    "message": "有効な［許可］を制限なく自動押下"
+  },
+  "badgeSoon": {
+    "message": "準備中"
+  },
+  "watchedGroupTitle": {
+    "message": "Gemini 監視中"
+  },
+  "outcomeApproved": {
+    "message": "✓ 承認"
+  },
+  "outcomeUnconfirmed": {
+    "message": "! 再確認"
+  },
+  "outcomeRecovered": {
+    "message": "自動復帰"
+  },
+  "outcomeHeld": {
+    "message": "保留"
+  },
+  "viewAllConvHistory": {
+    "message": "この会話の履歴をすべて見る ›"
+  }
+}

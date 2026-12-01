@@ -17,7 +17,7 @@
         <h1>Gemini Permissions</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" title="バージョンと自動更新設定">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v2.4.0</span>
+          <span id="dev-version-label">v2.5.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -29,12 +29,12 @@
           <rect x="3" y="2.5" width="3.5" height="11" rx="1"/>
           <rect x="9.5" y="2.5" width="3.5" height="11" rx="1"/>
         </svg>
-        <span id="auto-approval-master-label">一時停止</span>
+        <span id="auto-approval-master-label" data-i18n="masterPause">一時停止</span>
       </button>
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.4.0</span></span>
+          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.5.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -60,11 +60,11 @@
 
     <div class="g-seg-tabs" role="tablist" aria-label="表示切替">
       <button id="tab-watch" type="button" role="tab" aria-selected="true" class="g-seg-tab is-active">
-        <span>監視対象</span>
+        <span data-i18n="tabWatch">監視対象</span>
         <span id="tab-watch-badge" class="g-tab-badge">0</span>
       </button>
       <button id="tab-logs" type="button" role="tab" aria-selected="false" class="g-seg-tab">
-        <span>承認履歴</span>
+        <span data-i18n="tabLogs">承認履歴</span>
         <span id="tab-logs-badge" class="g-tab-badge">0</span>
       </button>
     </div>
@@ -77,7 +77,7 @@
         <div id="auto-approval-current-row" class="g-current-row"></div>
         <details id="auto-approval-manual-details" class="g-manual-details">
           <summary class="g-manual-summary">
-            <span>＋ URL / 会話 ID で任意追加</span>
+            <span data-i18n="addManualSummary">＋ URL / 会話 ID で任意追加</span>
             <svg class="g-chev" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
             </svg>
@@ -86,11 +86,11 @@
             <input id="auto-approval-url" type="text" placeholder="https://gemini.google.com/app/...">
             <div class="g-manual-row">
               <input id="auto-approval-title" type="text" placeholder="表示名（省略可）">
-              <button id="auto-approval-add-submit" type="submit" class="g-accent-btn">追加して Turbo</button>
+              <button id="auto-approval-add-submit" type="submit" class="g-accent-btn" data-i18n="addAndTurbo">追加して Turbo</button>
             </div>
             <label class="choice">
               <input id="auto-approval-auto-open" type="checkbox" checked>
-              <span>未オープンなら裏タブ（監視グループ）で自動起動</span>
+              <span data-i18n="autoOpenBackground">未オープンなら裏タブ（監視グループ）で自動起動</span>
             </label>
           </form>
         </details>
@@ -100,7 +100,7 @@
 
       <div class="g-stack-section">
         <div class="g-stack-header">
-          <span>監視中（Turbo · タブグループ・サスペンド除外）</span>
+          <span data-i18n="sectionWatching">監視中（Turbo · タブグループ・サスペンド除外）</span>
           <div class="g-stack-right">
             <button id="auto-approval-open-missing" type="button" class="g-mini-btn" hidden>裏タブで開く</button>
             <span id="auto-approval-active-count">0 件</span>
@@ -111,7 +111,7 @@
 
       <div class="g-stack-section">
         <div class="g-stack-header">
-          <span>Request Review（手動確認 · 下部に移動）</span>
+          <span data-i18n="sectionReview">Request Review（手動確認 · 下部に移動）</span>
           <span id="auto-approval-off-count">0 件</span>
         </div>
         <div id="auto-approval-off-list" class="g-pill-list"></div>
@@ -195,7 +195,7 @@
         <div class="g-mode-item-head">
           <span class="g-mode-item-name">Request Review</span>
         </div>
-        <span class="g-mode-item-desc">すべてのコマンドを手動で確認（オフ）</span>
+        <span class="g-mode-item-desc" data-i18n="modeReviewDesc">すべてのコマンドを手動で確認（オフ）</span>
       </div>
       <span class="g-mode-check" aria-hidden="true">✓</span>
     </button>
@@ -204,9 +204,9 @@
       <div class="g-mode-item-main">
         <div class="g-mode-item-head">
           <span class="g-mode-item-name">Default</span>
-          <span class="g-soon-badge">準備中</span>
+          <span class="g-soon-badge" data-i18n="badgeSoon">準備中</span>
         </div>
-        <span class="g-mode-item-desc">センシティブな操作の前のみ確認</span>
+        <span class="g-mode-item-desc" data-i18n="modeDefaultDesc">センシティブな操作の前のみ確認</span>
       </div>
       <span class="g-mode-check" aria-hidden="true"></span>
     </button>
@@ -215,9 +215,9 @@
       <div class="g-mode-item-main">
         <div class="g-mode-item-head">
           <span class="g-mode-item-name">Auto</span>
-          <span class="g-soon-badge">準備中</span>
+          <span class="g-soon-badge" data-i18n="badgeSoon">準備中</span>
         </div>
-        <span class="g-mode-item-desc">Gemini Nano・ルールで自動判定</span>
+        <span class="g-mode-item-desc" data-i18n="modeAutoDesc">Gemini Nano・ルールで自動判定</span>
       </div>
       <span class="g-mode-check" aria-hidden="true"></span>
     </button>
@@ -227,7 +227,7 @@
         <div class="g-mode-item-head">
           <span class="g-mode-item-name">⚡ Turbo</span>
         </div>
-        <span class="g-mode-item-desc">有効な［許可］を制限なく自動押下</span>
+        <span class="g-mode-item-desc" data-i18n="modeTurboDesc">有効な［許可］を制限なく自動押下</span>
       </div>
       <span class="g-mode-check" aria-hidden="true">✓</span>
     </button>

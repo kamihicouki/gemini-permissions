@@ -16,7 +16,9 @@ const runtimeFiles = [
 ];
 const allPermissionModes = ["review", "default", "auto", "turbo"];
 const selectablePermissionModes = new Set(["review", "turbo"]);
-const watchedGroupTitle = "Gemini 監視中";
+const watchedGroupTitle =
+  (typeof chrome !== "undefined" && chrome.i18n?.getMessage("watchedGroupTitle")) ||
+  "Gemini Watching";
 const watchedGroupColor = "blue";
 const watchedGroupsSessionKey = "gemini-watched-tab-groups";
 const protectedTabsSessionKey = "gemini-protected-tabs";

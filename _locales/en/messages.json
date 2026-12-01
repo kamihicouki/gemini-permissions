@@ -1,0 +1,76 @@
+{
+  "extName": {
+    "message": "Gemini Permissions",
+    "description": "Extension name"
+  },
+  "extDescription": {
+    "message": "4-tier permission control & true background auto-approval for Gemini Web command cards in Chrome Side Panel.",
+    "description": "Extension description for Chrome Web Store and manifest"
+  },
+  "tabWatch": {
+    "message": "Watching"
+  },
+  "tabLogs": {
+    "message": "History"
+  },
+  "masterPause": {
+    "message": "Pause"
+  },
+  "masterResume": {
+    "message": "Resume"
+  },
+  "currentConversation": {
+    "message": "Active Conversation"
+  },
+  "noActiveGeminiTab": {
+    "message": "No active Gemini conversation tab"
+  },
+  "addManualSummary": {
+    "message": "+ Add by URL or Conversation ID"
+  },
+  "addAndTurbo": {
+    "message": "Add in Turbo"
+  },
+  "autoOpenBackground": {
+    "message": "Auto-open in background tab (watched group) if closed"
+  },
+  "sectionWatching": {
+    "message": "Watching (Turbo · Tab Group & Memory Saver Protected)"
+  },
+  "sectionReview": {
+    "message": "Request Review (Manual · Moved Below)"
+  },
+  "modeReviewDesc": {
+    "message": "Review every command manually (Off)"
+  },
+  "modeDefaultDesc": {
+    "message": "Prompt only before sensitive operations"
+  },
+  "modeAutoDesc": {
+    "message": "Auto-evaluate via rules & on-device Gemini Nano"
+  },
+  "modeTurboDesc": {
+    "message": "Automatically click valid Allow buttons"
+  },
+  "badgeSoon": {
+    "message": "Soon"
+  },
+  "watchedGroupTitle": {
+    "message": "Gemini Watching"
+  },
+  "outcomeApproved": {
+    "message": "✓ Approved"
+  },
+  "outcomeUnconfirmed": {
+    "message": "! Retry"
+  },
+  "outcomeRecovered": {
+    "message": "Recovered"
+  },
+  "outcomeHeld": {
+    "message": "Held"
+  },
+  "viewAllConvHistory": {
+    "message": "View all history for this conversation ›"
+  }
+}
