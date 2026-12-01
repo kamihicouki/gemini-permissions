@@ -2282,3 +2282,57 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   font-size: .67rem;
   color: var(--g-muted);
 }
+
+/* ==================== v2.8.2: クリック遷移（ジャンプ）UI ==================== */
+.gd-kpi.is-clickable {
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+
+.gd-kpi.is-clickable:hover {
+  border-color: var(--g-accent);
+  background: var(--g-hover);
+}
+
+.gd-tl-mark.is-clickable {
+  border: none;
+  cursor: pointer;
+}
+
+.gd-tl-mark.is-clickable:hover {
+  filter: brightness(1.08);
+}
+
+.gd-row-btn {
+  width: 100%;
+  border: none;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+  padding: .42rem .5rem;
+  border-radius: 8px;
+  background: var(--g-surface);
+  transition: background .15s;
+}
+
+.gd-row-btn:hover {
+  background: var(--g-hover);
+}
+
+.gd-row-btn:hover .gd-row-title {
+  color: var(--g-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.gd-jump-arrow {
+  font-size: .7rem;
+  color: var(--g-muted);
+  margin-left: .2rem;
+}

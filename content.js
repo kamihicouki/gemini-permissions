@@ -934,7 +934,7 @@
     return { status: "changed" };
   }
 
-  let lastExtractedDashboardDigest = "";
+  const seenDashboardSnapshots = new Set();
 
   function extractDashboardJsonFromPage() {
     const startMarker = "---CLOUD_STATUS_JSON_START---";
@@ -952,7 +952,7 @@
     if (markerIdx >= 0) {
       const after = bodyText.slice(markerIdx + startMarker.length);
       const endIdx = after.indexOf(endMarker);
-      if (endIdx > 0) candidates.unshift(after.slice(0, endIdx));
+      if (endIdx > 0) candidates.push(after.slice(0, endIdx));
     }
     for (const raw of candidates) {
       const trimmed = raw.trim();
@@ -961,11 +961,14 @@
       if (firstBrace < 0 || lastBrace <= firstBrace) continue;
       const slice = trimmed.slice(firstBrace, lastBrace + 1);
       if (slice.length > 512 * 1024) continue;
-      if (slice === lastExtractedDashboardDigest) return;
+      if (seenDashboardSnapshots.has(slice)) continue;
       try {
         const parsed = JSON.parse(slice);
         if (parsed && typeof parsed === "object" && (parsed.spark_snapshot || Array.isArray(parsed.cloud_nodes))) {
-          lastExtractedDashboardDigest = slice;
+          seenDashboardSnapshots.add(slice);
+          if (seenDashboardSnapshots.size > 20) {
+            seenDashboardSnapshots.delete(seenDashboardSnapshots.values().next().value);
+          }
           void chrome.runtime.sendMessage({
             source: "gemini-dashboard-sync",
             type: "save-data",

@@ -1808,7 +1808,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   }
 });
 
-// ==================== v2.8.1: Spark / Cloud Dashboard Tab (Pattern A Production) ====================
+// ==================== v2.8.2: Spark / Cloud Dashboard Tab (Pattern A + One-Click Task Jump) ====================
 const DASHBOARD_STORAGE_KEY_V2 = "geminiPermissionsDashboardV2";
 
 const dashboardState = {
@@ -1850,6 +1850,17 @@ function dashboardSyncAction(type, payload = {}) {
   return chrome.runtime.sendMessage({ source: "gemini-dashboard-sync", type, ...payload });
 }
 
+async function jumpToTask({ tabId = null, conversationId = null, url = null } = {}) {
+  if (typeof tabId === "number") {
+    try {
+      const tab = await chrome.tabs.update(tabId, { active: true });
+      if (tab?.windowId != null) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      return;
+    } catch {}
+  }
+  await dashboardSyncAction("open-conversation", { tabId, conversationId, url });
+}
+
 function applyDashboardSyncState(res) {
   if (!res || res.error) return;
   const st = res.state || res;
@@ -1876,7 +1887,7 @@ function dashBadge(status) {
   let cls = "is-muted";
   let label = "Snapshot";
   if (s === "status_active" || s === "healthy" || s === "active" || s === "ok") { cls = "is-ok"; label = "Active"; }
-  else if (s === "degraded" || s === "warning" || s === "blocked" || s === "paused") { cls = "is-warn"; label = "Warn"; }
+  else if (s === "degraded" || s === "warning" || s === "blocked" || s === "paused" || s === "pending") { cls = "is-warn"; label = s === "blocked" ? "Blocked" : "Warn"; }
   else if (s === "error") { cls = "is-warn"; label = "Error"; }
   return dashEl("span", { class: `gd-badge ${cls}` }, [dashEl("span", { class: "gd-dot" }), label]);
 }
@@ -1887,13 +1898,10 @@ function computeNextSparkCountdown(schedules) {
   const m = String(active.trigger_description || "").match(/(\d{1,2}):(\d{2})/);
   const targetH = m ? Number(m[1]) : 9;
   const targetM = m ? Number(m[2]) : 0;
-  const nowUtc = Date.now();
   const jstOffset = 9 * 60 * 60 * 1000;
-  const nowJst = new Date(nowUtc + jstOffset);
+  const nowJst = new Date(Date.now() + jstOffset);
   const targetJst = new Date(Date.UTC(nowJst.getUTCFullYear(), nowJst.getUTCMonth(), nowJst.getUTCDate(), targetH, targetM, 0));
-  if (targetJst.getTime() <= nowJst.getTime()) {
-    targetJst.setUTCDate(targetJst.getUTCDate() + 1);
-  }
+  if (targetJst.getTime() <= nowJst.getTime()) targetJst.setUTCDate(targetJst.getUTCDate() + 1);
   const diffSec = Math.max(0, Math.floor((targetJst.getTime() - nowJst.getTime()) / 1000));
   const hh = String(Math.floor(diffSec / 3600)).padStart(2, "0");
   const mm = String(Math.floor((diffSec % 3600) / 60)).padStart(2, "0");
@@ -1910,7 +1918,14 @@ function buildMiniTimeline(schedules, nodes) {
   for (const s of schedules) {
     const m = String(s.trigger_description || "").match(/(\d{1,2}):(\d{2})/);
     const pct = m ? ((Number(m[1]) * 60 + Number(m[2])) / 1440) * 100 : 37.5;
-    marks.push(dashEl("span", { class: "gd-tl-mark is-spark", style: `left:${Math.min(84, Math.max(16, pct)).toFixed(1)}%`, title: s.title, text: `Spark ${m ? `${m[1]}:${m[2]}` : "09:00"}` }));
+    marks.push(dashEl("button", {
+      type: "button",
+      class: "gd-tl-mark is-spark is-clickable",
+      style: `left:${Math.min(84, Math.max(16, pct)).toFixed(1)}%`,
+      title: `${s.title} を開く`,
+      text: `Spark ${m ? `${m[1]}:${m[2]}` : "09:00"}`,
+      onclick: () => void jumpToTask({ conversationId: s.channel_conversation_id })
+    }));
   }
   for (const n of nodes) {
     for (const j of n.jobs || []) {
@@ -1919,11 +1934,14 @@ function buildMiniTimeline(schedules, nodes) {
         const hh = Number(cron[1]);
         const mm = Number(cron[0]);
         const pct = ((hh * 60 + mm) / 1440) * 100;
-        marks.push(dashEl("span", {
-          class: "gd-tl-mark is-cloud",
+        const convId = j.conversation_id || n.conversation_id;
+        marks.push(dashEl("button", {
+          type: "button",
+          class: "gd-tl-mark is-cloud is-clickable",
           style: `left:${Math.min(88, Math.max(12, pct)).toFixed(1)}%`,
-          title: `${j.name} (${n.name})`,
-          text: `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`
+          title: `${j.name} (${n.name}) の関連タスクを開く`,
+          text: `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`,
+          onclick: () => void jumpToTask({ conversationId: convId, url: n.url })
         }));
       }
     }
@@ -1984,33 +2002,62 @@ function renderDashboardTab() {
   if (!root || !dashboardState.data) return;
   const schedules = dashboardState.data?.spark_snapshot?.schedules ?? [];
   const nodes = dashboardState.data?.cloud_nodes ?? [];
+  const blockedItems = dashboardState.data?.spark_snapshot?.session_summary?.blocked_items ?? [];
   const live = getLiveExtensionMetrics();
-  const blockedCount = live.pendingTabs.length + (dashboardState.data?.spark_snapshot?.session_summary?.blocked ?? 0);
+  const blockedCount = live.pendingTabs.length + (dashboardState.data?.spark_snapshot?.session_summary?.blocked ?? blockedItems.length);
   const errorNodeCount = nodes.filter((n) => String(n.status).toLowerCase() === "error").length;
 
   if (tabDashboardBadge) {
     tabDashboardBadge.textContent = String(blockedCount + errorNodeCount > 0 ? blockedCount + errorNodeCount : schedules.length);
   }
 
-  // 1. 2x2 Braun KPI Grid
+  // 1. 2x2 Clickable Braun KPI Grid
+  const firstSchedConv = schedules[0]?.channel_conversation_id || null;
+  const firstPendingTab = live.pendingTabs[0] || null;
+  const firstBlockedItem = blockedItems[0] || null;
+
   const kpis = dashEl("div", { class: "gd-kpi-grid" }, [
-    dashEl("div", { class: "gd-kpi" }, [
-      dashEl("span", { class: "gd-kpi-label", text: "SPARK 定時タスク" }),
+    dashEl("button", {
+      type: "button",
+      class: "gd-kpi is-clickable",
+      title: "Spark 定時タスクの会話へジャンプ",
+      onclick: () => void jumpToTask({ conversationId: firstSchedConv })
+    }, [
+      dashEl("span", { class: "gd-kpi-label", text: "SPARK 定時タスク ↗" }),
       dashEl("span", { class: "gd-kpi-val", text: String(schedules.filter((s) => s.status === "STATUS_ACTIVE").length) }),
       dashEl("span", { class: "gd-kpi-sub", text: schedules[0]?.trigger_description || "未登録" })
     ]),
-    dashEl("div", { class: "gd-kpi" }, [
-      dashEl("span", { class: "gd-kpi-label", text: "監視中 / TURBO" }),
+    dashEl("button", {
+      type: "button",
+      class: "gd-kpi is-clickable",
+      title: "監視タブへ移動",
+      onclick: () => setUiTab("watch")
+    }, [
+      dashEl("span", { class: "gd-kpi-label", text: "監視中 / TURBO ↗" }),
       dashEl("span", { class: "gd-kpi-val", text: `${live.openCount} / ${live.turboCount}` }),
       dashEl("span", { class: "gd-kpi-sub", text: `本日自動承認 ${live.todayApprovals}回` })
     ]),
-    dashEl("div", { class: "gd-kpi" }, [
-      dashEl("span", { class: "gd-kpi-label", text: "承認待ち / BLOCKED" }),
+    dashEl("button", {
+      type: "button",
+      class: "gd-kpi is-clickable",
+      title: "要確認・承認待ちタスクへジャンプ",
+      onclick: () => {
+        if (firstPendingTab) void jumpToTask({ tabId: firstPendingTab.tabId, conversationId: firstPendingTab.id });
+        else if (firstBlockedItem) void jumpToTask({ conversationId: firstBlockedItem.id });
+        else setUiTab("watch");
+      }
+    }, [
+      dashEl("span", { class: "gd-kpi-label", text: "承認待ち / BLOCKED ↗" }),
       dashEl("span", { class: "gd-kpi-val", text: String(blockedCount) }),
-      dashEl("span", { class: "gd-kpi-sub", text: `タブ検知 ${live.pendingTabs.length}件` })
+      dashEl("span", { class: "gd-kpi-sub", text: firstPendingTab ? `タブ: ${firstPendingTab.title || "承認待ち"}` : (firstBlockedItem ? firstBlockedItem.title : `タブ検知 ${live.pendingTabs.length}件`) })
     ]),
-    dashEl("div", { class: "gd-kpi" }, [
-      dashEl("span", { class: "gd-kpi-label", text: "CLOUD ノード" }),
+    dashEl("button", {
+      type: "button",
+      class: "gd-kpi is-clickable",
+      title: "Cloud ノード一覧へスクロール",
+      onclick: () => document.querySelector("#gd-cloud-nodes-sec")?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    }, [
+      dashEl("span", { class: "gd-kpi-label", text: "CLOUD ノード ↓" }),
       dashEl("span", { class: "gd-kpi-val", text: String(nodes.length) }),
       dashEl("span", { class: "gd-kpi-sub", text: errorNodeCount > 0 ? `異常 ${errorNodeCount}件` : sourceLabel(dashboardState.lastSyncSource) })
     ])
@@ -2094,6 +2141,44 @@ function renderDashboardTab() {
     ]);
   })() : null;
 
+  // 2.8 Attention / Blocked Tasks Card (clickable jump!)
+  const attentionRows = [
+    ...live.pendingTabs.map((t) => ({
+      title: t.title || t.id,
+      sub: "タブで承認待ち検知中",
+      status: "pending",
+      tabId: t.tabId,
+      conversationId: t.id
+    })),
+    ...blockedItems.map((b) => ({
+      title: b.title || b.id,
+      sub: b.description || b.id,
+      status: "blocked",
+      tabId: null,
+      conversationId: b.id
+    }))
+  ];
+  const attentionCard = attentionRows.length > 0 ? dashEl("section", { class: "gd-card is-braun" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: `要確認・ブロック中 (${attentionRows.length})` }),
+      dashEl("span", { class: "gd-kpi-sub", text: "クリックで会話へ移動" })
+    ]),
+    dashEl("div", { class: "gd-list" }, attentionRows.map((item) =>
+      dashEl("button", {
+        type: "button",
+        class: "gd-row-btn",
+        title: `${item.title} へジャンプ`,
+        onclick: () => void jumpToTask({ tabId: item.tabId, conversationId: item.conversationId })
+      }, [
+        dashEl("div", { class: "gd-row-main" }, [
+          dashEl("div", { class: "gd-row-title" }, [item.title, dashEl("span", { class: "gd-jump-arrow", text: "↗" })]),
+          dashEl("div", { class: "gd-row-sub", text: item.sub })
+        ]),
+        dashBadge(item.status)
+      ])
+    ))
+  ]) : null;
+
   // 3. Spark Schedules List (click to jump to conversation)
   const schedCard = dashEl("section", { class: "gd-card is-braun" }, [
     dashEl("div", { class: "gd-card-head" }, [
@@ -2103,13 +2188,14 @@ function renderDashboardTab() {
     dashEl("div", { class: "gd-list" }, schedules.length === 0
       ? [dashEl("div", { class: "gd-row-sub", text: "スケジュールは未登録です。「⚡ Gemini同期」から最新を取得できます。" })]
       : schedules.map((s) =>
-        dashEl("div", {
-          class: "gd-row is-clickable",
-          title: "クリックして Gemini 会話を開く",
-          onclick: () => void dashboardSyncAction("open-conversation", { conversationId: s.channel_conversation_id || "" })
+        dashEl("button", {
+          type: "button",
+          class: "gd-row-btn",
+          title: `${s.title} の Gemini 会話へジャンプ`,
+          onclick: () => void jumpToTask({ conversationId: s.channel_conversation_id })
         }, [
           dashEl("div", { class: "gd-row-main" }, [
-            dashEl("div", { class: "gd-row-title", text: s.title }),
+            dashEl("div", { class: "gd-row-title" }, [s.title, dashEl("span", { class: "gd-jump-arrow", text: "↗" })]),
             dashEl("div", { class: "gd-row-sub", text: `${s.trigger_description}${s.channel_conversation_id ? ` · ${s.channel_conversation_id}` : ""}` })
           ]),
           dashBadge(s.status)
@@ -2117,24 +2203,37 @@ function renderDashboardTab() {
       ))
   ]);
 
-  // 4. Cloud / Agent Nodes
-  const nodesCard = dashEl("section", { class: "gd-card is-braun" }, [
+  // 4. Cloud / Agent Nodes (click to jump to related Gemini task!)
+  const nodesCard = dashEl("section", { id: "gd-cloud-nodes-sec", class: "gd-card is-braun" }, [
     dashEl("div", { class: "gd-card-head" }, [
       dashEl("h3", { class: "gd-title", text: `Cloud / Agent ノード (${nodes.length})` }),
       dashEl("span", { class: "gd-badge is-info", text: sourceLabel(dashboardState.lastSyncSource) })
     ]),
-    dashEl("div", { class: "gd-list" }, nodes.map((n) =>
-      dashEl("div", { class: "gd-row" }, [
+    dashEl("div", { class: "gd-list" }, nodes.map((n) => {
+      const hasTarget = Boolean(n.conversation_id || n.url);
+      return dashEl(hasTarget ? "button" : "div", {
+        type: hasTarget ? "button" : null,
+        class: hasTarget ? "gd-row-btn" : "gd-row",
+        title: hasTarget ? `${n.name} の関連タスクへジャンプ` : null,
+        onclick: hasTarget ? () => void jumpToTask({ conversationId: n.conversation_id, url: n.url }) : null
+      }, [
         dashEl("div", { class: "gd-row-main" }, [
-          dashEl("div", { class: "gd-row-title", text: n.name }),
+          dashEl("div", { class: "gd-row-title" }, [n.name, hasTarget ? dashEl("span", { class: "gd-jump-arrow", text: "↗" }) : null]),
           dashEl("div", { class: "gd-row-sub", text: n.error ? `エラー: ${n.error}` : `${n.category} · ${(n.jobs || []).map((j) => j.name).join(", ")}` })
         ]),
         dashBadge(n.status)
-      ])
-    ))
+      ]);
+    }))
   ]);
 
-  root.replaceChildren(kpis, tlCard, ...(syncCard ? [syncCard] : []), schedCard, nodesCard);
+  root.replaceChildren(
+    kpis,
+    tlCard,
+    ...(syncCard ? [syncCard] : []),
+    ...(attentionCard ? [attentionCard] : []),
+    schedCard,
+    nodesCard
+  );
 
   if (dashboardState.countdownTimer) clearInterval(dashboardState.countdownTimer);
   dashboardState.countdownTimer = setInterval(() => {

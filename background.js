@@ -1636,9 +1636,11 @@ chrome.runtime.onConnect.addListener((port) => {
 void getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config)).catch(console.error);
 
 
-// ==================== v2.8.1: Pattern A Dashboard Sync Engine ====================
+// ==================== v2.8.2: Pattern A Dashboard Sync Engine ====================
 const DASHBOARD_SYNC_STORAGE_KEY = "geminiPermissionsDashboardV2";
 const DASHBOARD_POLL_ALARM = "gemini-dashboard-poll";
+let dashboardPollEpoch = 0;
+
 const DASHBOARD_DEFAULT_DATA = {
   schema_version: "1.0.0",
   updated_at: "2026-12-01T08:15:04+09:00",
@@ -1656,7 +1658,19 @@ const DASHBOARD_DEFAULT_DATA = {
         channel_conversation_id: "c_9da1dfa060ae83e1"
       }
     ],
-    session_summary: { total: 36, active: 3, blocked: 1, completed: 32 }
+    session_summary: {
+      total: 36,
+      active: 3,
+      blocked: 1,
+      completed: 32,
+      blocked_items: [
+        {
+          id: "c_cab6edf2fa15aa54",
+          title: "Gemini Permissionsの開発引き継ぎと機能拡張",
+          description: "監視タブの重複制御および処理遅延の改善"
+        }
+      ]
+    }
   },
   cloud_nodes: [
     {
@@ -1664,9 +1678,10 @@ const DASHBOARD_DEFAULT_DATA = {
       name: "Hermes (worker-v3)",
       category: "SSH / ADB c2",
       status: "unpolled",
+      conversation_id: "c_e33aeda581aac639",
       jobs: [
-        { name: "paypay-c2 (15m)", schedule: "*/15 * * * *" },
-        { name: "povo-c2 (00:05)", schedule: "5 0 * * *" }
+        { name: "paypay-c2 (15m)", schedule: "*/15 * * * *", conversation_id: "c_e33aeda581aac639" },
+        { name: "povo-c2 (00:05)", schedule: "5 0 * * *", conversation_id: "c_86c192eaeb44dd40" }
       ]
     },
     {
@@ -1674,21 +1689,24 @@ const DASHBOARD_DEFAULT_DATA = {
       name: "Dokploy (migrated)",
       category: "PPB Sheets 5m",
       status: "unpolled",
-      jobs: [{ name: "ppb-reconcile (5m)", schedule: "*/5 * * * *" }]
+      conversation_id: "c_608016cbe0386265",
+      jobs: [{ name: "ppb-reconcile (5m)", schedule: "*/5 * * * *", conversation_id: "c_608016cbe0386265" }]
     },
     {
       id: "cloudflare-field-finder",
       name: "CF Workers (field-finder)",
       category: "Gru / Minion / F3",
       status: "unpolled",
-      jobs: [{ name: "ajisai-net", schedule: "event/cron" }]
+      conversation_id: "c_233d41d424ff8a01",
+      jobs: [{ name: "ajisai-net", schedule: "event/cron", conversation_id: "c_233d41d424ff8a01" }]
     },
     {
       id: "local-canban-queue",
       name: "Local Canban",
       category: "Gmail [SiteMon]",
       status: "unpolled",
-      jobs: [{ name: "sitemon-sync", schedule: "polling" }]
+      conversation_id: "c_bbffd021ef7709f3",
+      jobs: [{ name: "sitemon-sync", schedule: "polling", conversation_id: "c_bbffd021ef7709f3" }]
     }
   ]
 };
@@ -1698,32 +1716,89 @@ const DASHBOARD_DEFAULT_SETTINGS = {
   endpointUrl: ""
 };
 
+function normalizeScheduleItem(item, idx) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  return {
+    id: String(item.id || `sched-${idx + 1}`),
+    title: String(item.title || "無題のスケジュール"),
+    trigger_description: String(item.trigger_description || item.schedule || "未設定"),
+    cron_hint: item.cron_hint ? String(item.cron_hint) : null,
+    status: String(item.status || "STATUS_ACTIVE"),
+    channel: String(item.channel || "CHANNEL_GEMINI_APP"),
+    channel_conversation_id: item.channel_conversation_id ? String(item.channel_conversation_id) : null
+  };
+}
+
+function normalizeJobItem(item, idx) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  return {
+    name: String(item.name || `job-${idx + 1}`),
+    schedule: String(item.schedule || ""),
+    status: item.status ? String(item.status) : "unpolled",
+    conversation_id: item.conversation_id ? String(item.conversation_id) : null
+  };
+}
+
+function normalizeCloudNodeItem(item, idx) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const fallback = DASHBOARD_DEFAULT_DATA.cloud_nodes.find((d) => d.id === item.id);
+  return {
+    id: String(item.id || `node-${idx + 1}`),
+    name: String(item.name || item.id || `Node ${idx + 1}`),
+    category: String(item.category || "Cloud / Agent"),
+    status: String(item.status || "unpolled"),
+    error: item.error ? String(item.error) : null,
+    conversation_id: item.conversation_id ? String(item.conversation_id) : (fallback?.conversation_id || null),
+    url: typeof item.url === "string" && /^https?:\/\//i.test(item.url) ? item.url : null,
+    jobs: Array.isArray(item.jobs) ? item.jobs.map(normalizeJobItem).filter(Boolean) : []
+  };
+}
+
 function sanitizeDashboardPayload(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("cloud-status JSON はオブジェクトである必要があります。");
   }
-  const serialized = JSON.stringify(raw);
-  if (serialized.length > 512 * 1024) {
+  if (JSON.stringify(raw).length > 512 * 1024) {
     throw new Error("JSON サイズが上限（512KB）を超えています。");
   }
-  const spark = raw.spark_snapshot && typeof raw.spark_snapshot === "object" ? raw.spark_snapshot : {};
-  const schedules = Array.isArray(spark.schedules)
-    ? spark.schedules
-    : Array.isArray(raw.schedules)
-      ? raw.schedules
-      : [];
-  const cloudNodes = Array.isArray(raw.cloud_nodes) ? raw.cloud_nodes : [];
-  return {
+  const spark = raw.spark_snapshot && typeof raw.spark_snapshot === "object" && !Array.isArray(raw.spark_snapshot) ? raw.spark_snapshot : {};
+  const rawSchedules = Array.isArray(spark.schedules) ? spark.schedules : (Array.isArray(raw.schedules) ? raw.schedules : []);
+  const schedules = rawSchedules.map(normalizeScheduleItem).filter(Boolean);
+  const cloudNodes = (Array.isArray(raw.cloud_nodes) ? raw.cloud_nodes : []).map(normalizeCloudNodeItem).filter(Boolean);
+
+  let sessionSummary = null;
+  if (spark.session_summary && typeof spark.session_summary === "object" && !Array.isArray(spark.session_summary)) {
+    const rawBlocked = Array.isArray(spark.session_summary.blocked_items) ? spark.session_summary.blocked_items : [];
+    sessionSummary = {
+      total: Number(spark.session_summary.total || 0),
+      active: Number(spark.session_summary.active || 0),
+      blocked: Number(spark.session_summary.blocked || 0),
+      completed: Number(spark.session_summary.completed || 0),
+      blocked_items: rawBlocked
+        .filter((b) => b && typeof b === "object" && !Array.isArray(b))
+        .map((b) => ({
+          id: String(b.id || ""),
+          title: String(b.title || b.id || "要確認タスク"),
+          description: b.description ? String(b.description) : ""
+        }))
+    };
+  }
+
+  const normalized = {
     schema_version: String(raw.schema_version || "1.0.0"),
     updated_at: String(raw.updated_at || new Date().toISOString()),
     collector: String(raw.collector || "gemini-permissions-sync"),
     spark_snapshot: {
       captured_at: String(spark.captured_at || raw.updated_at || new Date().toISOString()),
       schedules,
-      session_summary: spark.session_summary && typeof spark.session_summary === "object" ? spark.session_summary : null
+      session_summary: sessionSummary
     },
     cloud_nodes: cloudNodes
   };
+  if (JSON.stringify(normalized).length > 512 * 1024) {
+    throw new Error("正規化後の JSON サイズが上限（512KB）を超えています。");
+  }
+  return normalized;
 }
 
 function quickDigest(str) {
@@ -1747,10 +1822,11 @@ async function getDashboardSyncState() {
       lastDigest: ""
     };
   }
+  const safeData = stored.data ? sanitizeDashboardPayload(stored.data) : structuredClone(DASHBOARD_DEFAULT_DATA);
   return {
-    data: stored.data || structuredClone(DASHBOARD_DEFAULT_DATA),
+    data: safeData,
     settings: { ...DASHBOARD_DEFAULT_SETTINGS, ...(stored.settings || {}) },
-    lastSyncAt: stored.lastSyncAt || stored.data?.updated_at || "",
+    lastSyncAt: stored.lastSyncAt || safeData.updated_at || "",
     lastSyncSource: stored.lastSyncSource || "saved",
     lastSyncError: stored.lastSyncError || "",
     lastDigest: stored.lastDigest || ""
@@ -1771,32 +1847,27 @@ async function reconcileDashboardPollAlarm(settings) {
 }
 
 async function pollDashboardEndpoint() {
-  const current = await getDashboardSyncState();
-  const url = String(current.settings?.endpointUrl || "").trim();
-  if (!url) {
-    return { ...current, lastSyncError: "" };
-  }
+  const epoch = ++dashboardPollEpoch;
+  const initial = await getDashboardSyncState();
+  const url = String(initial.settings?.endpointUrl || "").trim();
+  if (!url) return { ...initial, lastSyncError: "" };
   if (!/^https?:\/\//i.test(url)) {
-    const failed = await saveDashboardSyncState({
-      ...current,
-      lastSyncError: "エンドポイント URL は http:// または https:// で指定してください。"
-    });
-    return failed;
+    const latest = await getDashboardSyncState();
+    return await saveDashboardSyncState({ ...latest, lastSyncError: "エンドポイント URL は http:// または https:// で指定してください。" });
   }
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 5000);
   try {
-    const res = await fetch(url, {
-      method: "GET",
-      signal: ac.signal,
-      cache: "no-store",
-      headers: { accept: "application/json" }
-    });
+    const res = await fetch(url, { method: "GET", signal: ac.signal, cache: "no-store", headers: { accept: "application/json" } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const parsed = sanitizeDashboardPayload(await res.json());
+    const latest = await getDashboardSyncState();
+    if (epoch !== dashboardPollEpoch || String(latest.settings?.endpointUrl || "").trim() !== url) {
+      return latest;
+    }
     const digest = quickDigest(JSON.stringify(parsed));
     return await saveDashboardSyncState({
-      ...current,
+      ...latest,
       data: parsed,
       lastSyncAt: new Date().toISOString(),
       lastSyncSource: "endpoint_poll",
@@ -1804,11 +1875,10 @@ async function pollDashboardEndpoint() {
       lastDigest: digest
     });
   } catch (err) {
+    const latest = await getDashboardSyncState();
+    if (epoch !== dashboardPollEpoch) return latest;
     const msg = err?.name === "AbortError" ? "取得タイムアウト (5s)" : (err?.message || "取得失敗");
-    return await saveDashboardSyncState({
-      ...current,
-      lastSyncError: `自動取得エラー: ${msg}`
-    });
+    return await saveDashboardSyncState({ ...latest, lastSyncError: `自動取得エラー: ${msg}` });
   } finally {
     clearTimeout(timer);
   }
@@ -1830,6 +1900,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return;
     }
     if (message.type === "save-data") {
+      dashboardPollEpoch++;
       const current = await getDashboardSyncState();
       const parsed = sanitizeDashboardPayload(message.payload);
       const digest = quickDigest(JSON.stringify(parsed));
@@ -1849,6 +1920,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return;
     }
     if (message.type === "reset-data") {
+      dashboardPollEpoch++;
       const current = await getDashboardSyncState();
       const reset = await saveDashboardSyncState({
         ...current,
@@ -1862,6 +1934,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return;
     }
     if (message.type === "save-settings") {
+      dashboardPollEpoch++;
       const current = await getDashboardSyncState();
       const pollMinutes = [0, 1, 5, 15].includes(Number(message.pollMinutes)) ? Number(message.pollMinutes) : 5;
       const endpointUrl = String(message.endpointUrl || "").trim();
@@ -1879,6 +1952,27 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return;
     }
     if (message.type === "open-conversation") {
+      if (typeof message.tabId === "number") {
+        try {
+          const tab = await chrome.tabs.update(message.tabId, { active: true });
+          if (tab?.windowId != null) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+          respond({ opened: true, reused: true });
+          return;
+        } catch {}
+      }
+      if (typeof message.url === "string" && /^https?:\/\//i.test(message.url)) {
+        const tabs = await chrome.tabs.query({});
+        const existingUrl = tabs.find((t) => t.url === message.url);
+        if (existingUrl) {
+          await chrome.tabs.update(existingUrl.id, { active: true });
+          if (existingUrl.windowId != null) await chrome.windows.update(existingUrl.windowId, { focused: true }).catch(() => {});
+          respond({ opened: true, reused: true });
+        } else {
+          await chrome.tabs.create({ url: message.url, active: true });
+          respond({ opened: true, reused: false });
+        }
+        return;
+      }
       const rawId = String(message.conversationId || "").trim().replace(/^c_/, "");
       const targetUrl = rawId ? `https://gemini.google.com/app/${rawId}` : "https://gemini.google.com/app";
       const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
