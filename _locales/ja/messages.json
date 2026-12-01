@@ -72,5 +72,53 @@
   },
   "viewAllConvHistory": {
     "message": "この会話の履歴をすべて見る ›"
+  },
+  "usagePanelTitle": {
+    "message": "使用状況 ＆ 自動再開設定"
+  },
+  "openGeminiUsage": {
+    "message": "Gemini の「使用状況」を開く ↗"
+  },
+  "usageBtn": {
+    "message": "使用状況"
+  },
+  "usageDetails": {
+    "message": "詳細"
+  },
+  "kpiLastHour": {
+    "message": "直近 1 時間"
+  },
+  "kpiToday": {
+    "message": "本日の承認"
+  },
+  "kpiPace": {
+    "message": "稼働ペース"
+  },
+  "autoResumeTitle": {
+    "message": "リセット時の自動再開"
+  },
+  "autoResumeSub": {
+    "message": "上限解除を検知したら監視中タブを復帰"
+  },
+  "resumeModeLabel": {
+    "message": "再開方式の選択"
+  },
+  "resumeSafeTitle": {
+    "message": "① 承認カード再押下 ＋ 下書き送信（安全）"
+  },
+  "resumeSafeDesc": {
+    "message": "残った［許可］や未送信テキストのみ自動処理"
+  },
+  "resumePromptTitle": {
+    "message": "② 継続プロンプトも自動送信（全自動）"
+  },
+  "resumePromptDesc": {
+    "message": "直前まで稼働していた空タブにも再開文を送信"
+  },
+  "resumePromptLabel": {
+    "message": "継続プロンプト文言（②選択時）"
+  },
+  "outcomeQuotaResumed": {
+    "message": "↻ 自動再開"
   }
 }

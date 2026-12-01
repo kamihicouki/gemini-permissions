@@ -17,24 +17,38 @@
         <h1>Gemini Permissions</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" title="バージョンと自動更新設定">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v2.5.0</span>
+          <span id="dev-version-label">v2.6.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
         </button>
       </div>
 
-      <button id="auto-approval-master" type="button" class="g-pill-btn">
+      <div class="g-header-actions">
+        <button id="sound-toggle-btn" type="button" class="g-icon-pill" aria-pressed="true" title="サウンド通知 ON/OFF（承認待ち・自動承認）">
+          <svg id="sound-icon-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+          <svg id="sound-icon-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" hidden aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <line x1="23" y1="9" x2="17" y2="15"/>
+            <line x1="17" y1="9" x2="23" y2="15"/>
+          </svg>
+        </button>
+        <button id="auto-approval-master" type="button" class="g-pill-btn">
         <svg id="auto-approval-master-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
           <rect x="3" y="2.5" width="3.5" height="11" rx="1"/>
           <rect x="9.5" y="2.5" width="3.5" height="11" rx="1"/>
         </svg>
         <span id="auto-approval-master-label" data-i18n="masterPause">一時停止</span>
       </button>
+      </div>
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.5.0</span></span>
+          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.6.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -73,6 +87,103 @@
   <main class="g-main">
     <!-- 監視対象タブ -->
     <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="g-tab-panel">
+      <!-- 使用状況 & 上限検知ストリップ（通常時は1行スリム、上限時はアンバー警告） -->
+      <div id="usage-wrap" class="g-usage-wrap">
+        <button id="usage-strip" type="button" class="g-usage-strip" aria-expanded="false" aria-controls="usage-panel">
+          <div class="g-usage-strip-main">
+            <div class="g-usage-strip-top">
+              <span id="usage-strip-dot" class="g-usage-dot is-ok" aria-hidden="true"></span>
+              <span id="usage-strip-text" class="g-usage-strip-text">稼働中 · 本日 0回 (1h: 0回)</span>
+            </div>
+            <div id="usage-strip-sub" class="g-usage-strip-sub" hidden></div>
+          </div>
+          <span class="g-usage-strip-act">
+            <span id="usage-strip-act-label" data-i18n="usageBtn">使用状況</span>
+            <svg class="g-usage-chev" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
+            </svg>
+          </span>
+        </button>
+
+        <section id="usage-panel" class="g-usage-panel" aria-label="使用状況と自動再開設定" hidden>
+          <div class="g-usage-panel-head">
+            <span class="g-usage-panel-title" data-i18n="usagePanelTitle">使用状況 ＆ 自動再開設定</span>
+            <button id="open-gemini-usage" type="button" class="g-usage-link-btn" data-i18n="openGeminiUsage">Gemini の「使用状況」を開く ↗</button>
+          </div>
+
+          <div id="usage-limit-banner" class="g-usage-limit-box" hidden>
+            <div class="g-usage-limit-head">
+              <span id="usage-limit-title" class="g-usage-limit-title"></span>
+              <button id="quota-check-now" type="button" class="g-mini-btn">今すぐ確認</button>
+            </div>
+            <div id="usage-limit-countdown" class="g-usage-limit-countdown"></div>
+            <div class="g-usage-progress-track">
+              <div id="usage-limit-progress" class="g-usage-progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="g-usage-kpis">
+            <div class="g-kpi-card">
+              <span class="g-kpi-label" data-i18n="kpiLastHour">直近 1 時間</span>
+              <span id="kpi-last-hour" class="g-kpi-value">0</span>
+            </div>
+            <div class="g-kpi-card">
+              <span class="g-kpi-label" data-i18n="kpiToday">本日の承認</span>
+              <span id="kpi-today" class="g-kpi-value">0</span>
+            </div>
+            <div class="g-kpi-card">
+              <span class="g-kpi-label" data-i18n="kpiPace">稼働ペース</span>
+              <span id="kpi-pace" class="g-kpi-value">0/h</span>
+            </div>
+          </div>
+
+          <div id="usage-breakdown-box" class="g-usage-box" hidden>
+            <div class="g-usage-box-title">本日の会話別内訳（自動承認）</div>
+            <div id="usage-breakdown-list" class="g-breakdown-list"></div>
+          </div>
+
+          <div class="g-usage-box">
+            <div class="g-usage-switch-row">
+              <div class="g-dev-switch-label">
+                <span class="g-dev-switch-title" data-i18n="autoResumeTitle">リセット時の自動再開</span>
+                <span class="g-dev-switch-sub" data-i18n="autoResumeSub">上限解除を検知したら監視中タブを復帰</span>
+              </div>
+              <button id="quota-auto-resume" type="button" role="switch" aria-checked="true" class="m3-switch" title="自動再開 ON/OFF"></button>
+            </div>
+
+            <div class="g-resume-modes" role="radiogroup" aria-label="再開方式の選択">
+              <div class="g-usage-box-title" data-i18n="resumeModeLabel">再開方式の選択</div>
+              <button id="resume-mode-safe" type="button" role="radio" aria-checked="true" data-resume-mode="safe" class="g-resume-option is-selected">
+                <span class="g-resume-option-title" data-i18n="resumeSafeTitle">① 承認カード再押下 ＋ 下書き送信（安全）</span>
+                <span class="g-resume-option-desc" data-i18n="resumeSafeDesc">残った［許可］や未送信テキストのみ自動処理</span>
+              </button>
+              <button id="resume-mode-prompt" type="button" role="radio" aria-checked="false" data-resume-mode="continue-prompt" class="g-resume-option">
+                <span class="g-resume-option-title" data-i18n="resumePromptTitle">② 継続プロンプトも自動送信（全自動）</span>
+                <span class="g-resume-option-desc" data-i18n="resumePromptDesc">直前まで稼働していた空タブにも再開文を送信</span>
+              </button>
+            </div>
+
+            <div id="resume-prompt-wrap" class="g-resume-prompt-wrap">
+              <label for="quota-resume-prompt" class="g-usage-box-title" data-i18n="resumePromptLabel">継続プロンプト文言（②選択時）</label>
+              <input id="quota-resume-prompt" type="text" value="続けてください" placeholder="続けてください">
+            </div>
+          </div>
+          <div class="g-usage-box">
+            <div class="g-usage-switch-row">
+              <div class="g-dev-switch-label">
+                <span class="g-dev-switch-title">サウンド通知</span>
+                <span class="g-dev-switch-sub">承認待ち発生・自動承認時に短いデジタル音</span>
+              </div>
+              <button id="sound-enabled-switch" type="button" role="switch" aria-checked="true" class="m3-switch" title="サウンド通知 ON/OFF"></button>
+            </div>
+            <div class="g-sound-test-row">
+              <button id="sound-test-pending" type="button" class="g-mini-btn">♪ 承認待ち音を試聴</button>
+              <button id="sound-test-approved" type="button" class="g-mini-btn">♪ 自動承認音を試聴</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
       <div id="auto-approval-add-card" class="g-add-card">
         <div id="auto-approval-current-row" class="g-current-row"></div>
         <details id="auto-approval-manual-details" class="g-manual-details">

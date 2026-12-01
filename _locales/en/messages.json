@@ -72,5 +72,53 @@
   },
   "viewAllConvHistory": {
     "message": "View all history for this conversation ›"
+  },
+  "usagePanelTitle": {
+    "message": "Usage & Auto-Resume"
+  },
+  "openGeminiUsage": {
+    "message": "Open Gemini Usage ↗"
+  },
+  "usageBtn": {
+    "message": "Usage"
+  },
+  "usageDetails": {
+    "message": "Details"
+  },
+  "kpiLastHour": {
+    "message": "Last 1h"
+  },
+  "kpiToday": {
+    "message": "Today"
+  },
+  "kpiPace": {
+    "message": "Pace"
+  },
+  "autoResumeTitle": {
+    "message": "Auto-resume on reset"
+  },
+  "autoResumeSub": {
+    "message": "Resume watched tabs once quota resets"
+  },
+  "resumeModeLabel": {
+    "message": "Resume behavior"
+  },
+  "resumeSafeTitle": {
+    "message": "① Approval cards + unsent draft (Safe)"
+  },
+  "resumeSafeDesc": {
+    "message": "Only click pending Allow buttons or send existing draft"
+  },
+  "resumePromptTitle": {
+    "message": "② Also send continue prompt (Full Auto)"
+  },
+  "resumePromptDesc": {
+    "message": "Send resume message to recently active empty tabs too"
+  },
+  "resumePromptLabel": {
+    "message": "Continue prompt text (for ②)"
+  },
+  "outcomeQuotaResumed": {
+    "message": "↻ Resumed"
   }
 }
