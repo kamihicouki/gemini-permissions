@@ -126,5 +126,17 @@
   },
   "tabDashboard": {
     "message": "Status"
+  },
+  "deleteAssistTitle": {
+    "message": "Delete modal auto-confirm"
+  },
+  "deleteAssistSub": {
+    "message": "Auto-click Delete after countdown (Esc to cancel)"
+  },
+  "deleteShortcutTitle": {
+    "message": "Delete keyboard shortcuts"
+  },
+  "deleteShortcutSub": {
+    "message": "Press D in 3-dot menu to delete · Esc cancel · Enter confirm"
   }
 }

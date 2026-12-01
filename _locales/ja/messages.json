@@ -126,5 +126,17 @@
   },
   "tabDashboard": {
     "message": "状態"
+  },
+  "deleteAssistTitle": {
+    "message": "削除モーダルのカウントダウン自動確定"
+  },
+  "deleteAssistSub": {
+    "message": "表示後に自動で［削除］を押下（Esc で中止）"
+  },
+  "deleteShortcutTitle": {
+    "message": "削除キーボードショートカット"
+  },
+  "deleteShortcutSub": {
+    "message": "3点メニュー中に D で削除選択 · Esc 中止 · Enter 即削除"
   }
 }

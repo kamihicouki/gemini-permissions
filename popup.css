@@ -2336,3 +2336,24 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   color: var(--g-muted);
   margin-left: .2rem;
 }
+
+/* v2.9.0: 会話削除アシスタント設定 */
+.g-delete-sec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .45rem;
+  padding: .35rem .5rem;
+  background: var(--g-surface);
+  border-radius: 12px;
+}
+
+.g-delete-sec-row.is-muted {
+  opacity: .5;
+  pointer-events: none;
+}
+
+.g-delete-sec-pills {
+  display: flex;
+  gap: .25rem;
+}

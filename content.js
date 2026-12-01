@@ -108,7 +108,7 @@
 
   function syncObserver(sendWakeup = false) {
     const targetActive = isTargetConversation();
-    const active = dashboardMonitoring || targetActive || hasAnyWatchedConversation();
+    const active = dashboardMonitoring || targetActive || hasAnyWatchedConversation() || autoApprovalConfig?.deleteAssist?.autoConfirmEnabled !== false;
     syncPageBridgeState(sendWakeup);
     syncFallbackScanner();
     if (active) {
@@ -175,6 +175,7 @@
       return;
     }
     maybeSignalWatchedTabsWakeup(mutations);
+    checkDeleteConfirmationModal();
     scheduleReport();
   }
 
@@ -336,12 +337,23 @@
   }
 
   function setAutoApprovalConfig(next, wakeup = false) {
+    const rawDa = next?.deleteAssist;
+    const secs = Number(rawDa?.countdownSeconds);
     autoApprovalConfig = next && typeof next === "object"
       ? {
           masterPaused: next.masterPaused === true,
+          deleteAssist: {
+            autoConfirmEnabled: rawDa?.autoConfirmEnabled !== false,
+            countdownSeconds: Number.isFinite(secs) ? Math.min(10, Math.max(1, Math.round(secs))) : 3,
+            shortcutsEnabled: rawDa?.shortcutsEnabled !== false
+          },
           targets: Array.isArray(next.targets) ? next.targets : []
         }
-      : { masterPaused: false, targets: [] };
+      : {
+          masterPaused: false,
+          deleteAssist: { autoConfirmEnabled: true, countdownSeconds: 3, shortcutsEnabled: true },
+          targets: []
+        };
     syncObserver(wakeup);
   }
 
@@ -641,6 +653,196 @@
     }
   }
 
+
+
+  // ==================== 会話削除モーダル カウントダウン自動確定 & ショートカット (v2.9.0) ====================
+  const deleteModalTitlePattern = /(チャットを削除しますか|会話を削除しますか|タスクを削除しますか|delete chat|delete conversation)/i;
+  const deleteBtnLabelPattern = /^(?:削除|削除する|delete)$/i;
+  const cancelBtnLabelPattern = /^(?:キャンセル|cancel)$/i;
+  const handledDeleteModals = new WeakSet();
+  const cancelledDeleteModals = new WeakSet();
+  let activeDeleteCountdown = null;
+
+  function getDeleteAssistConfig() {
+    const da = autoApprovalConfig?.deleteAssist;
+    return {
+      autoConfirmEnabled: da?.autoConfirmEnabled !== false,
+      countdownSeconds: Number.isFinite(da?.countdownSeconds) ? da.countdownSeconds : 3,
+      shortcutsEnabled: da?.shortcutsEnabled !== false
+    };
+  }
+
+  function clearActiveDeleteCountdown(statusMessage = "") {
+    if (!activeDeleteCountdown) return;
+    const current = activeDeleteCountdown;
+    activeDeleteCountdown = null;
+    if (current.intervalId !== null) clearInterval(current.intervalId);
+    if (current.timeoutId !== null) clearTimeout(current.timeoutId);
+    if (current.bannerEl) {
+      if (statusMessage) {
+        current.bannerEl.textContent = statusMessage;
+        current.bannerEl.setAttribute("data-state", "cancelled");
+      } else {
+        current.bannerEl.remove();
+      }
+    }
+  }
+
+  function findDeleteConfirmModal() {
+    const dialogs = Array.from(document.querySelectorAll(
+      "[role='dialog'], [role='alertdialog'], mat-dialog-container, .mdc-dialog--open"
+    ));
+    for (const dialog of dialogs) {
+      if (!dialog.checkVisibility({ visibilityProperty: true, opacityProperty: false })) continue;
+      const text = (dialog.textContent || "").replace(/\s+/g, " ").trim();
+      if (!deleteModalTitlePattern.test(text)) continue;
+
+      const buttons = Array.from(dialog.querySelectorAll("button")).filter((btn) => isAvailable(btn));
+      const deleteBtn = buttons.find((btn) => deleteBtnLabelPattern.test(buttonLabel(btn)));
+      const cancelBtn = buttons.find((btn) => cancelBtnLabelPattern.test(buttonLabel(btn)));
+      if (deleteBtn && cancelBtn && deleteBtn !== cancelBtn) {
+        return { dialog, deleteBtn, cancelBtn };
+      }
+    }
+    return null;
+  }
+
+  function injectCountdownBadge(dialog, deleteBtn, initialSec) {
+    const existing = dialog.querySelector("[data-gemini-permissions-delete-bar]");
+    if (existing) existing.remove();
+    const bar = document.createElement("div");
+    bar.setAttribute("data-gemini-permissions-delete-bar", "true");
+    bar.setAttribute("role", "status");
+    bar.style.cssText = [
+      "margin: 10px 0 0 auto",
+      "padding: 6px 12px",
+      "border-radius: 9999px",
+      "font-size: 12px",
+      "font-weight: 600",
+      "display: inline-flex",
+      "align-items: center",
+      "gap: 8px",
+      "background: rgba(11, 87, 208, 0.12)",
+      "color: #0b57d0",
+      "font-family: system-ui, -apple-system, sans-serif"
+    ].join(";");
+    bar.textContent = `⏱ ${initialSec}秒後に自動削除 · Esc で中止`;
+    const parent = deleteBtn.parentElement;
+    if (parent && parent.parentElement) {
+      parent.parentElement.appendChild(bar);
+    } else {
+      dialog.appendChild(bar);
+    }
+    return bar;
+  }
+
+  function checkDeleteConfirmationModal() {
+    const da = getDeleteAssistConfig();
+    if (!da.autoConfirmEnabled) {
+      if (activeDeleteCountdown) clearActiveDeleteCountdown("");
+      return;
+    }
+
+    const found = findDeleteConfirmModal();
+    if (!found) {
+      if (activeDeleteCountdown && !activeDeleteCountdown.dialog.isConnected) {
+        clearActiveDeleteCountdown("");
+      }
+      return;
+    }
+
+    const { dialog, deleteBtn, cancelBtn } = found;
+    if (cancelledDeleteModals.has(dialog) || handledDeleteModals.has(dialog)) return;
+    handledDeleteModals.add(dialog);
+
+    clearActiveDeleteCountdown("");
+    const totalSec = Math.max(1, da.countdownSeconds);
+    let remaining = totalSec;
+    const bannerEl = injectCountdownBadge(dialog, deleteBtn, remaining);
+
+    const stopOnManualClick = () => {
+      cancelledDeleteModals.add(dialog);
+      clearActiveDeleteCountdown("");
+    };
+    cancelBtn.addEventListener("click", stopOnManualClick, { once: true });
+    deleteBtn.addEventListener("click", stopOnManualClick, { once: true });
+
+    const intervalId = setInterval(() => {
+      if (!dialog.isConnected || !isAvailable(deleteBtn) || cancelledDeleteModals.has(dialog)) {
+        clearActiveDeleteCountdown("");
+        return;
+      }
+      remaining -= 1;
+      if (remaining > 0 && bannerEl.isConnected) {
+        bannerEl.textContent = `⏱ ${remaining}秒後に自動削除 · Esc で中止`;
+      }
+    }, 1000);
+
+    const timeoutId = setTimeout(() => {
+      if (!dialog.isConnected || !isAvailable(deleteBtn) || cancelledDeleteModals.has(dialog)) {
+        clearActiveDeleteCountdown("");
+        return;
+      }
+      const currentDa = getDeleteAssistConfig();
+      clearActiveDeleteCountdown("");
+      if (!currentDa.autoConfirmEnabled) return;
+      triggerRealisticApprovalClick(deleteBtn);
+    }, totalSec * 1000);
+
+    activeDeleteCountdown = { dialog, deleteBtn, cancelBtn, bannerEl, intervalId, timeoutId };
+  }
+
+  function findVisibleMenuDeleteItem() {
+    const menus = Array.from(document.querySelectorAll(
+      "[role='menu'], .mat-mdc-menu-panel, .cdk-overlay-pane"
+    ));
+    for (const menu of menus) {
+      if (!menu.checkVisibility({ visibilityProperty: true, opacityProperty: false })) continue;
+      const items = Array.from(menu.querySelectorAll("[role='menuitem'], button"));
+      const match = items.find((item) => deleteBtnLabelPattern.test(buttonLabel(item)) && isAvailable(item));
+      if (match) return match;
+    }
+    return null;
+  }
+
+  function isEditableTarget(target) {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest("input, textarea, select, [contenteditable='true'], [role='textbox']"));
+  }
+
+  function onGlobalKeyDown(event) {
+    // 1. カウントダウン中に Esc を押したら最優先で自動削除を解除
+    if (event.key === "Escape" && activeDeleteCountdown) {
+      cancelledDeleteModals.add(activeDeleteCountdown.dialog);
+      clearActiveDeleteCountdown("自動削除を中止しました（Esc）");
+      return;
+    }
+
+    const da = getDeleteAssistConfig();
+    if (!da.shortcutsEnabled) return;
+
+    // 2. カウントダウン中に Enter で即削除
+    if (event.key === "Enter" && activeDeleteCountdown && !isEditableTarget(event.target)) {
+      const { dialog, deleteBtn } = activeDeleteCountdown;
+      if (dialog.isConnected && isAvailable(deleteBtn)) {
+        event.preventDefault();
+        cancelledDeleteModals.add(dialog);
+        clearActiveDeleteCountdown("");
+        triggerRealisticApprovalClick(deleteBtn);
+      }
+      return;
+    }
+
+    // 3. 3点リーダーメニュー表示中に D（または Delete）キーで「削除」を即選択
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && !isEditableTarget(event.target) &&
+        (event.key === "d" || event.key === "D" || event.key === "Delete")) {
+      const menuDelete = findVisibleMenuDeleteItem();
+      if (menuDelete) {
+        event.preventDefault();
+        triggerRealisticApprovalClick(menuDelete);
+      }
+    }
+  }
 
   // ==================== 上限検知・使用状況・安全自動再開 ====================
   let lastReportedQuotaSignature = "";
@@ -1071,7 +1273,9 @@
       }
       clearTimeout(retryTimer);
       retryTimer = undefined;
+      clearActiveDeleteCountdown("");
       window.removeEventListener("popstate", onUrlChanged);
+      window.removeEventListener("keydown", onGlobalKeyDown, true);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       globalThis.navigation?.removeEventListener("navigatesuccess", onUrlChanged);
       try {
@@ -1083,6 +1287,7 @@
   };
   chrome.runtime.onMessage.addListener(handleMessage);
   window.addEventListener("popstate", onUrlChanged);
+  window.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("visibilitychange", onVisibilityChange);
   globalThis.navigation?.addEventListener("navigatesuccess", onUrlChanged);
   void chrome.runtime.sendMessage({ source: "gemini-dashboard-content", type: "settings" })
