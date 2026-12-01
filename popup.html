@@ -182,6 +182,8 @@
       <div class="g-watch-toolbar" role="toolbar" aria-label="タスク表示操作">
         <select id="watch-group-by" class="g-toolbar-select" aria-label="グルーピング">
           <option value="category" data-i18n="groupAuto">分類: 自動カテゴリ</option>
+          <option value="repo" data-i18n="groupRepo">分類: リポジトリ別</option>
+          <option value="resource" data-i18n="groupResource">分類: Drive / 接続先別</option>
           <option value="mode" data-i18n="groupMode">分類: モード別</option>
           <option value="tag" data-i18n="groupTag">分類: タグ別</option>
           <option value="status" data-i18n="groupStatus">分類: 状態別</option>
@@ -448,6 +450,11 @@
         <input id="task-meta-tag-input" type="text" placeholder="タグ名（例: hermes）" maxlength="24">
         <button type="submit" class="g-mini-btn">追加</button>
       </form>
+    </div>
+
+    <div id="task-meta-links-section" class="g-meta-section">
+      <div class="g-usage-box-title">接続先リンク（自動検出）</div>
+      <div id="task-meta-links-list" class="g-meta-links-list"></div>
     </div>
   </div>
 </body>

@@ -162,5 +162,11 @@
   },
   "sortTitle": {
     "message": "Sort: Name"
+  },
+  "groupRepo": {
+    "message": "Group: Repository"
+  },
+  "groupResource": {
+    "message": "Group: Drive / Host"
   }
 }

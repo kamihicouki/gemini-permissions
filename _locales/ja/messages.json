@@ -162,5 +162,11 @@
   },
   "sortTitle": {
     "message": "並び: 名前順"
+  },
+  "groupRepo": {
+    "message": "分類: リポジトリ別"
+  },
+  "groupResource": {
+    "message": "分類: Drive / 接続先別"
   }
 }
