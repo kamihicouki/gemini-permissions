@@ -2616,3 +2616,91 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   padding: .3rem .5rem;
   font-size: .74rem;
 }
+
+/* ==================== v2.11.0: リポジトリ・Drive・接続先チップ＆リンク一覧 ==================== */
+.g-task-res-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .18rem;
+  border: 0;
+  border-radius: 9999px;
+  padding: .1rem .44rem;
+  font-size: .67rem;
+  font-weight: 600;
+  background: light-dark(#e8f5e9, #1f3325);
+  color: light-dark(#1b5e20, #a5d6a7);
+  cursor: pointer;
+  max-width: 126px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.g-task-res-chip.is-drive {
+  background: light-dark(#e3f2fd, #1b2f45);
+  color: light-dark(#0d47a1, #90caf9);
+}
+
+.g-task-res-chip.is-host {
+  background: light-dark(#fff3e0, #382a1a);
+  color: light-dark(#e65100, #ffcc80);
+}
+
+.g-task-res-chip:hover {
+  filter: brightness(0.95);
+}
+
+.g-meta-links-list {
+  display: grid;
+  gap: .28rem;
+  max-height: 156px;
+  overflow-y: auto;
+}
+
+.g-meta-link-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .36rem;
+  padding: .3rem .48rem;
+  border-radius: 10px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-text);
+  text-decoration: none;
+  font-size: .71rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background .12s ease, border-color .12s ease;
+}
+
+.g-meta-link-item:hover {
+  background: var(--g-hover);
+  border-color: var(--g-accent);
+}
+
+.g-meta-link-left {
+  display: inline-flex;
+  align-items: center;
+  gap: .32rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.g-meta-link-icon {
+  flex-shrink: 0;
+  font-size: .74rem;
+}
+
+.g-meta-link-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.g-meta-link-ext {
+  flex-shrink: 0;
+  font-size: .66rem;
+  color: var(--g-muted);
+}

@@ -553,7 +553,7 @@ function queueDashboardRefresh() {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && "dashboardEnabled" in changes) queueDashboardRefresh();
-  if (area === "local" && ("autoApprovalConfig" in changes || "autoApprovalHistory" in changes)) {
+  if (area === "local" && ("autoApprovalConfig" in changes || "autoApprovalHistory" in changes || "geminiConversationResources" in changes)) {
     void refreshAutoApproval();
   }
   if (area === "local" && ("devReloadEnabled" in changes || "lastActivated" in changes || "lastReload" in changes)) {
@@ -861,6 +861,7 @@ const taskMetaCatBtns = Array.from(document.querySelectorAll("[data-meta-cat]"))
 const taskMetaTagsList = document.querySelector("#task-meta-tags-list");
 const taskMetaTagForm = document.querySelector("#task-meta-tag-form");
 const taskMetaTagInput = document.querySelector("#task-meta-tag-input");
+const taskMetaLinksList = document.querySelector("#task-meta-links-list");
 
 const taskMetaState = {
   open: false,
@@ -919,6 +920,188 @@ function inferAutoTags(title, recentHistory = [], category = "other") {
   return tags;
 }
 
+// ==================== v2.11.0: リポジトリ・Google Drive・接続先解析エンジン ====================
+const knownRepoTitleRules = [
+  { pattern: /gemini\s*permissions/i, key: "github:kamihicouki/gemini-permissions", label: "kamihicouki/gemini-permissions", shortName: "gemini-permissions", provider: "github", url: "https://github.com/kamihicouki/gemini-permissions" },
+  { pattern: /field[\s-]?finder/i, key: "github:kamihicouki/field-finder", label: "kamihicouki/field-finder", shortName: "field-finder", provider: "github", url: "https://github.com/kamihicouki/field-finder" },
+  { pattern: /super\s*doubles/i, key: "gitlab:solutus/super-doubles-world", label: "solutus/super-doubles-world", shortName: "super-doubles-world", provider: "gitlab", url: "https://gitlab.com/solutus/super-doubles-world" }
+];
+const popupIgnoredLocalDirs = new Set([
+  "artifacts", "tmp", "temp", "node_modules", "dist", "build", "bin", "lib",
+  "usr", "var", "etc", "home", "users", "library", "cloudstorage", "local", "cache"
+]);
+const popupSshFlagsWithArg = new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"]);
+
+function extractResourcesFromHistoryAndTitle(title, historyItems = []) {
+  const repoMap = new Map();
+  const driveMap = new Map();
+  const hostMap = new Map();
+
+  function addRepo(provider, owner, repo, url) {
+    if (provider === "local") {
+      const clean = String(repo || "").trim().replace(/\.git$/i, "");
+      if (!clean || clean.length < 2 || popupIgnoredLocalDirs.has(clean.toLowerCase())) return;
+      for (const existing of repoMap.values()) {
+        if (existing.shortName.toLowerCase() === clean.toLowerCase()) return;
+      }
+      const key = `local:${clean.toLowerCase()}`;
+      if (!repoMap.has(key)) repoMap.set(key, { key, label: clean, shortName: clean, provider: "local", url: "" });
+      return;
+    }
+    const o = String(owner || "").trim();
+    const r = String(repo || "").trim().replace(/\.git$/i, "").replace(/[),.;:`'"\]}]+$/g, "");
+    if (!o || !r) return;
+    const key = `${provider}:${o.toLowerCase()}/${r.toLowerCase()}`;
+    repoMap.set(key, { key, label: `${o}/${r}`, shortName: r, provider, url: url || `https://${provider}.com/${o}/${r}` });
+    repoMap.delete(`local:${r.toLowerCase()}`);
+  }
+
+  function addDrive(kind, idOrPath, label, url) {
+    if (!idOrPath) return;
+    const key = `${kind}:${idOrPath}`;
+    if (!driveMap.has(key)) driveMap.set(key, { key, kind, label, url: url || "" });
+  }
+
+  function addHost(kind, host, detail) {
+    const h = String(host || "").trim().replace(/^['"`]+|['"`,.;:)\]}]+$/g, "");
+    if (!h || h.length < 2 || /^(localhost|127\.0\.0\.1|0\.0\.0\.0|-.*)$/i.test(h)) return;
+    const key = `${kind}:${h.toLowerCase()}`;
+    if (!hostMap.has(key)) hostMap.set(key, { key, kind, label: h, detail: detail || "" });
+  }
+
+  const texts = historyItems.map((h) => h.command || h.detail || "").filter(Boolean);
+  for (const text of texts) {
+    let m;
+    const ghRe = /https?:\/\/(github|gitlab)\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?=$|[\/\s"'`<>)\],;])/gi;
+    while ((m = ghRe.exec(text)) !== null) {
+      addRepo(m[1].toLowerCase(), m[2], m[3], `https://${m[1].toLowerCase()}.com/${m[2]}/${m[3]}`);
+    }
+    const gitSshRe = /git@(github|gitlab)\.com:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?=$|[\s"'`<>)\],;])/gi;
+    while ((m = gitSshRe.exec(text)) !== null) {
+      addRepo(m[1].toLowerCase(), m[2], m[3], `https://${m[1].toLowerCase()}.com/${m[2]}/${m[3]}`);
+    }
+    const localRepoRe = /(?:\/(?:repo|repos|projects|workspace|dev)|\/working_dir\/[A-Za-z0-9._-]+)\/([A-Za-z0-9._-]{2,50})(?=$|[\/\s"'`<>)\],;])/g;
+    while ((m = localRepoRe.exec(text)) !== null) {
+      addRepo("local", "", m[1], "");
+    }
+    const driveUrlRe = /https?:\/\/drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?folders\/|file\/d\/)([A-Za-z0-9_-]{10,})/gi;
+    while ((m = driveUrlRe.exec(text)) !== null) {
+      const isFolder = m[0].includes("/folders/");
+      const id = m[1];
+      addDrive(
+        isFolder ? "folder" : "file",
+        id,
+        isFolder ? `Drive フォルダ (${id.slice(0, 6)}…)` : `Drive ファイル (${id.slice(0, 6)}…)`,
+        isFolder ? `https://drive.google.com/drive/folders/${id}` : `https://drive.google.com/file/d/${id}/view`
+      );
+    }
+    const docsUrlRe = /https?:\/\/docs\.google\.com\/(document|spreadsheets|presentation)\/d\/([A-Za-z0-9_-]{10,})/gi;
+    while ((m = docsUrlRe.exec(text)) !== null) {
+      const kindMap = { document: ["doc", "Google Docs"], spreadsheets: ["sheet", "Google Sheets"], presentation: ["slide", "Google Slides"] };
+      const [kind, prefix] = kindMap[m[1]];
+      addDrive(kind, m[2], `${prefix} (${m[2].slice(0, 6)}…)`, `https://docs.google.com/${m[1]}/d/${m[2]}/edit`);
+    }
+    const localDriveRe = /(?:GoogleDrive-[^\/\s"'`]+|マイドライブ|My Drive)\/(?:(?:マイドライブ|My Drive)\/)?([^\s"'`|;&<>)\]]{2,80})/g;
+    while ((m = localDriveRe.exec(text)) !== null) {
+      const segs = m[1].replace(/[.,;:]+$/, "").split("/").filter(Boolean).slice(0, 3);
+      if (segs.length > 0) {
+        const norm = segs.join("/");
+        addDrive("local-drive", norm.toLowerCase(), `Drive/${norm}`, "");
+      }
+    }
+    const sshRe = /(?:^|[\s;&|(])ssh\s+([^\n;&|]+)/gm;
+    while ((m = sshRe.exec(text)) !== null) {
+      const tokens = m[1].trim().split(/\s+/);
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (!tok) continue;
+        if (popupSshFlagsWithArg.has(tok)) { i += 1; continue; }
+        if (tok.startsWith("-")) continue;
+        const target = tok.includes("@") ? tok.split("@").pop() : tok;
+        if (/^[A-Za-z0-9._-]{2,64}$/.test(target) && !/^\d+$/.test(target)) {
+          addHost("ssh", target, `ssh ${tok}`);
+        }
+        break;
+      }
+    }
+    const adbRe = /\badb\s+(?:-s\s+|connect\s+)([A-Za-z0-9._:-]{3,48})/g;
+    while ((m = adbRe.exec(text)) !== null) {
+      addHost("adb", m[1], `adb ${m[1]}`);
+    }
+  }
+
+  // Fallback title heuristic only if no explicit repo found yet
+  if (repoMap.size === 0 && typeof title === "string") {
+    for (const rule of knownRepoTitleRules) {
+      if (rule.pattern.test(title)) {
+        repoMap.set(rule.key, {
+          key: rule.key,
+          label: rule.label,
+          shortName: rule.shortName,
+          provider: rule.provider,
+          url: rule.url
+        });
+        break;
+      }
+    }
+  }
+
+  return {
+    repos: Array.from(repoMap.values()),
+    drives: Array.from(driveMap.values()),
+    hosts: Array.from(hostMap.values())
+  };
+}
+
+function mergeConversationResourcesForUi(stored, inferred) {
+  const repoMap = new Map();
+  for (const r of [...(stored?.repos ?? []), ...(inferred?.repos ?? [])]) {
+    const prev = repoMap.get(r.key);
+    if (!prev || (!prev.url && r.url)) repoMap.set(r.key, r);
+  }
+  const remoteShorts = new Set(
+    Array.from(repoMap.values()).filter((r) => r.provider !== "local").map((r) => r.shortName.toLowerCase())
+  );
+  for (const [k, r] of Array.from(repoMap.entries())) {
+    if (r.provider === "local" && remoteShorts.has(r.shortName.toLowerCase())) repoMap.delete(k);
+  }
+
+  const driveMap = new Map();
+  for (const d of [...(stored?.drives ?? []), ...(inferred?.drives ?? [])]) {
+    if (!driveMap.has(d.key)) driveMap.set(d.key, d);
+  }
+
+  const hostMap = new Map();
+  for (const h of [...(stored?.hosts ?? []), ...(inferred?.hosts ?? [])]) {
+    if (!hostMap.has(h.key)) hostMap.set(h.key, h);
+  }
+
+  const repos = Array.from(repoMap.values()).slice(0, 8);
+  const drives = Array.from(driveMap.values()).slice(0, 8);
+  const hosts = Array.from(hostMap.values()).slice(0, 6);
+  return {
+    repos,
+    drives,
+    hosts,
+    primaryRepo: repos[0] ?? null,
+    primaryDrive: drives[0] ?? null,
+    primaryHost: hosts[0] ?? null,
+    totalCount: repos.length + drives.length + hosts.length
+  };
+}
+
+function resourceKindIcon(type, kind) {
+  if (type === "repo") return "📦";
+  if (type === "drive") {
+    if (kind === "doc") return "📄";
+    if (kind === "sheet") return "📊";
+    if (kind === "slide") return "🎞";
+    return "📁";
+  }
+  if (kind === "adb") return "📱";
+  return "🖥";
+}
+
 function closeTaskMetaPopover() {
   taskMetaState.open = false;
   taskMetaState.anchorEl = null;
@@ -965,6 +1148,59 @@ function renderTaskMetaPopoverContent(conv) {
         ? `自動タグ: ${conv.autoTags.map((t) => "#" + t).join(" ")}`
         : "手動タグはまだありません";
       taskMetaTagsList.replaceChildren(hint);
+    }
+  }
+  if (taskMetaLinksList) {
+    const res = conv.resources ?? { repos: [], drives: [], hosts: [] };
+    const entries = [
+      ...res.repos.map((r) => ({ type: "repo", kind: r.provider, label: r.label, url: r.url, copyText: r.url || r.label })),
+      ...res.drives.map((d) => ({ type: "drive", kind: d.kind, label: d.label, url: d.url, copyText: d.url || d.label })),
+      ...res.hosts.map((h) => ({ type: "host", kind: h.kind, label: `${h.kind}: ${h.label}`, url: "", copyText: h.detail || h.label }))
+    ];
+    if (entries.length === 0) {
+      const empty = document.createElement("span");
+      empty.className = "g-muted";
+      empty.textContent = "会話内の GitHub / Drive / SSH を自動検出します";
+      taskMetaLinksList.replaceChildren(empty);
+    } else {
+      taskMetaLinksList.replaceChildren(...entries.map((entry) => {
+        const icon = document.createElement("span");
+        icon.className = "g-meta-link-icon";
+        icon.textContent = resourceKindIcon(entry.type, entry.kind);
+        const lbl = document.createElement("span");
+        lbl.className = "g-meta-link-label";
+        lbl.textContent = entry.label;
+        const left = document.createElement("span");
+        left.className = "g-meta-link-left";
+        left.append(icon, lbl);
+        const ext = document.createElement("span");
+        ext.className = "g-meta-link-ext";
+
+        if (entry.url) {
+          const a = document.createElement("a");
+          a.className = "g-meta-link-item";
+          a.href = entry.url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.title = entry.url;
+          ext.textContent = "↗";
+          a.append(left, ext);
+          return a;
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "g-meta-link-item";
+        btn.title = "クリックでコピー";
+        ext.textContent = "コピー";
+        btn.addEventListener("click", () => {
+          void navigator.clipboard?.writeText(entry.copyText).then(() => {
+            ext.textContent = "済 ✓";
+            setTimeout(() => { ext.textContent = "コピー"; }, 1200);
+          }).catch(() => {});
+        });
+        btn.append(left, ext);
+        return btn;
+      }));
     }
   }
 }
@@ -1038,6 +1274,52 @@ function groupConversations(list, groupBy) {
     if (review.length) groups.push({ key: "status:review", label: "手動確認", items: review });
     return groups;
   }
+  if (groupBy === "repo") {
+    const map = new Map();
+    for (const conv of list) {
+      const primary = conv.resources?.primaryRepo;
+      const key = primary ? `repo:${primary.key}` : "repo:none";
+      const label = primary ? `📦 ${primary.label}` : "リポジトリ未検出";
+      const bucket = map.get(key) ?? { key, label, hasMatch: Boolean(primary), items: [] };
+      bucket.items.push(conv);
+      map.set(key, bucket);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasMatch !== b.hasMatch) return a.hasMatch ? -1 : 1;
+      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+      return a.label.localeCompare(b.label, "ja");
+    });
+  }
+  if (groupBy === "resource") {
+    const map = new Map();
+    for (const conv of list) {
+      const res = conv.resources;
+      let key = "res:none";
+      let label = "接続先未検出";
+      let hasMatch = false;
+      if (res?.primaryDrive) {
+        key = `res:${res.primaryDrive.key}`;
+        label = `${resourceKindIcon("drive", res.primaryDrive.kind)} ${res.primaryDrive.label}`;
+        hasMatch = true;
+      } else if (res?.primaryHost) {
+        key = `res:${res.primaryHost.key}`;
+        label = `${resourceKindIcon("host", res.primaryHost.kind)} ${res.primaryHost.kind}: ${res.primaryHost.label}`;
+        hasMatch = true;
+      } else if (res?.primaryRepo) {
+        key = `res:${res.primaryRepo.key}`;
+        label = `📦 ${res.primaryRepo.label}`;
+        hasMatch = true;
+      }
+      const bucket = map.get(key) ?? { key, label, hasMatch, items: [] };
+      bucket.items.push(conv);
+      map.set(key, bucket);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasMatch !== b.hasMatch) return a.hasMatch ? -1 : 1;
+      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+      return a.label.localeCompare(b.label, "ja");
+    });
+  }
   if (groupBy === "tag") {
     const map = new Map();
     for (const conv of list) {
@@ -1062,10 +1344,11 @@ function groupConversations(list, groupBy) {
 }
 
 function buildMergedConversations(payload) {
-  const { config, openTabs = [], history = [], taskTaxonomy = {} } = payload;
+  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {} } = payload;
   const openMap = new Map(openTabs.map((t) => [t.id, t]));
   const countMap = new Map();
   const recentMap = new Map();
+  const allHistoryMap = new Map();
   for (const item of history) {
     if (!item.conversationId) continue;
     if (item.outcome === "click-accepted" || item.outcome === "click-unconfirmed") {
@@ -1075,6 +1358,11 @@ function buildMergedConversations(payload) {
     if (bucket.length < 3) {
       bucket.push(item);
       recentMap.set(item.conversationId, bucket);
+    }
+    const allBucket = allHistoryMap.get(item.conversationId) ?? [];
+    if (allBucket.length < 25) {
+      allBucket.push(item);
+      allHistoryMap.set(item.conversationId, allBucket);
     }
   }
 
@@ -1086,9 +1374,13 @@ function buildMergedConversations(payload) {
     const autoTags = inferAutoTags(base.title, base.recentHistory, effectiveCategory);
     const mergedTags = customTags.length > 0 ? customTags : autoTags;
     const lastActivityAt = base.recentHistory[0]?.at ?? base.addedAt ?? 0;
+    const convHist = allHistoryMap.get(base.id) ?? base.recentHistory;
+    const inferredRes = extractResourcesFromHistoryAndTitle(base.title, convHist);
+    const resources = mergeConversationResourcesForUi(conversationResources[base.id], inferredRes);
     return {
       ...base,
       pinned: tax.pinned === true,
+      resources,
       categoryOverride: tax.category || "auto",
       autoCategory,
       effectiveCategory,
@@ -1204,6 +1496,34 @@ function renderMiniDrawer(conv) {
 
   drawer.append(tl, foot);
   return drawer;
+}
+
+function createResourceChipButton(conv) {
+  const res = conv.resources;
+  if (!res || res.totalCount === 0) return null;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "g-task-res-chip";
+  let text = "";
+  if (res.primaryRepo) {
+    text = `📦 ${res.primaryRepo.shortName}`;
+  } else if (res.primaryDrive) {
+    btn.classList.add("is-drive");
+    text = `${resourceKindIcon("drive", res.primaryDrive.kind)} ${res.primaryDrive.label}`;
+  } else if (res.primaryHost) {
+    btn.classList.add("is-host");
+    text = `${resourceKindIcon("host", res.primaryHost.kind)} ${res.primaryHost.label}`;
+  }
+  if (res.totalCount > 1) {
+    text += ` +${res.totalCount - 1}`;
+  }
+  btn.textContent = text;
+  btn.title = "検出された接続先リンクを表示";
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openTaskMetaPopover(btn, conv);
+  });
+  return btn;
 }
 
 function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
@@ -1325,7 +1645,12 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
       openTaskMetaPopover(tagBtn, conv);
     });
 
-    metaRow.append(countChip, timeEl, tagBtn);
+    const resChip = createResourceChipButton(conv);
+    if (resChip) {
+      metaRow.append(countChip, timeEl, tagBtn, resChip);
+    } else {
+      metaRow.append(countChip, timeEl, tagBtn);
+    }
     main.append(metaRow);
   } else {
     const metaRow = document.createElement("div");
@@ -1344,7 +1669,12 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
       event.stopPropagation();
       openTaskMetaPopover(tagBtn, conv);
     });
-    metaRow.append(sub, tagBtn);
+    const resChip = createResourceChipButton(conv);
+    if (resChip) {
+      metaRow.append(sub, tagBtn, resChip);
+    } else {
+      metaRow.append(sub, tagBtn);
+    }
     main.append(metaRow);
   }
 

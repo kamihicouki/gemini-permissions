@@ -6,6 +6,7 @@ const quotaStateKey = "geminiQuotaState";
 const soundEnabledKey = "geminiSoundEnabled";
 const taskTaxonomyKey = "geminiTaskTaxonomy";
 const watchViewPrefsKey = "geminiWatchViewPrefs";
+const conversationResourcesKey = "geminiConversationResources";
 const mainBridgeScriptId = "gemini-main-page-bridge";
 const scriptChannel = "command-approval-reloader";
 const panelChannel = "command-approval-dev-panel";
@@ -1115,7 +1116,7 @@ function defaultQuotaState() {
 
 
 const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
-const validGroupByModes = new Set(["category", "mode", "tag", "status", "none"]);
+const validGroupByModes = new Set(["category", "repo", "resource", "mode", "tag", "status", "none"]);
 const validSortByModes = new Set(["recent", "count", "title"]);
 
 function defaultWatchViewPrefs() {
@@ -1174,6 +1175,137 @@ async function getTaskTaxonomy() {
 async function getWatchViewPrefs() {
   const data = await chrome.storage.local.get(watchViewPrefsKey);
   return normalizeWatchViewPrefs(data[watchViewPrefsKey]);
+}
+
+function sanitizeResourceUrl(raw) {
+  if (typeof raw !== "string" || !raw.startsWith("https://")) return "";
+  try {
+    const u = new URL(raw);
+    const allowed = new Set(["github.com", "gitlab.com", "drive.google.com", "docs.google.com"]);
+    return allowed.has(u.hostname.toLowerCase()) ? u.href.slice(0, 300) : "";
+  } catch {
+    return "";
+  }
+}
+
+function normalizeConversationResourcesEntry(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { repos: [], drives: [], hosts: [], updatedAt: 0 };
+  }
+  const repos = Array.isArray(raw.repos)
+    ? raw.repos
+        .filter((r) => r && typeof r.key === "string" && typeof r.label === "string")
+        .map((r) => ({
+          key: r.key.slice(0, 120),
+          label: r.label.slice(0, 100),
+          shortName: String(r.shortName || r.label.split("/").pop() || r.label).slice(0, 64),
+          provider: ["github", "gitlab", "local"].includes(r.provider) ? r.provider : "local",
+          url: sanitizeResourceUrl(r.url)
+        }))
+        .slice(0, 8)
+    : [];
+  const drives = Array.isArray(raw.drives)
+    ? raw.drives
+        .filter((d) => d && typeof d.key === "string" && typeof d.label === "string")
+        .map((d) => ({
+          key: d.key.slice(0, 120),
+          kind: ["folder", "file", "doc", "sheet", "slide", "local-drive"].includes(d.kind) ? d.kind : "file",
+          label: d.label.slice(0, 80),
+          url: sanitizeResourceUrl(d.url)
+        }))
+        .slice(0, 8)
+    : [];
+  const hosts = Array.isArray(raw.hosts)
+    ? raw.hosts
+        .filter((h) => h && typeof h.key === "string" && typeof h.label === "string")
+        .map((h) => ({
+          key: h.key.slice(0, 80),
+          kind: ["ssh", "adb", "remote"].includes(h.kind) ? h.kind : "ssh",
+          label: h.label.slice(0, 64),
+          detail: typeof h.detail === "string" ? h.detail.slice(0, 80) : ""
+        }))
+        .slice(0, 6)
+    : [];
+  return {
+    repos,
+    drives,
+    hosts,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
+  };
+}
+
+function mergeConversationResourcesEntry(existingRaw, incomingRaw) {
+  const existing = normalizeConversationResourcesEntry(existingRaw);
+  const incoming = normalizeConversationResourcesEntry(incomingRaw);
+
+  const repoMap = new Map();
+  for (const r of [...existing.repos, ...incoming.repos]) {
+    const prev = repoMap.get(r.key);
+    if (!prev || (!prev.url && r.url)) repoMap.set(r.key, r);
+  }
+  // Drop local:<name> if github/gitlab has same shortName
+  const remoteShortNames = new Set(
+    Array.from(repoMap.values())
+      .filter((r) => r.provider !== "local")
+      .map((r) => r.shortName.toLowerCase())
+  );
+  for (const [k, r] of Array.from(repoMap.entries())) {
+    if (r.provider === "local" && remoteShortNames.has(r.shortName.toLowerCase())) {
+      repoMap.delete(k);
+    }
+  }
+
+  const driveMap = new Map();
+  for (const d of [...existing.drives, ...incoming.drives]) {
+    const prev = driveMap.get(d.key);
+    const prevGeneric = !prev || /\(.+…\)$/.test(prev.label);
+    const nextGeneric = /\(.+…\)$/.test(d.label);
+    if (!prev) {
+      driveMap.set(d.key, d);
+    } else {
+      driveMap.set(d.key, {
+        ...prev,
+        ...d,
+        label: !nextGeneric ? d.label : (prevGeneric ? d.label : prev.label),
+        url: d.url || prev.url
+      });
+    }
+  }
+
+  const hostMap = new Map();
+  for (const h of [...existing.hosts, ...incoming.hosts]) {
+    if (!hostMap.has(h.key)) hostMap.set(h.key, h);
+  }
+
+  return {
+    repos: Array.from(repoMap.values()).slice(0, 8),
+    drives: Array.from(driveMap.values()).slice(0, 8),
+    hosts: Array.from(hostMap.values()).slice(0, 6),
+    updatedAt: Date.now()
+  };
+}
+
+async function getConversationResources() {
+  const data = await chrome.storage.local.get(conversationResourcesKey);
+  const raw = data[conversationResourcesKey];
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [cid, entry] of Object.entries(raw)) {
+    if (typeof cid !== "string" || !cid) continue;
+    out[cid] = normalizeConversationResourcesEntry(entry);
+  }
+  return out;
+}
+
+async function upsertConversationResources(conversationId, incomingResources) {
+  const cid = extractConversationId(conversationId) || (typeof conversationId === "string" ? conversationId.trim() : "");
+  if (!cid || !incomingResources || typeof incomingResources !== "object") return { ok: false };
+  const all = await getConversationResources();
+  all[cid] = mergeConversationResourcesEntry(all[cid], incomingResources);
+  // Keep latest 150 conversations
+  const entries = Object.entries(all).sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0)).slice(0, 150);
+  await chrome.storage.local.set({ [conversationResourcesKey]: Object.fromEntries(entries) });
+  return { ok: true, count: all[cid].repos.length + all[cid].drives.length + all[cid].hosts.length };
 }
 
 async function getSoundEnabled() {
@@ -1442,7 +1574,7 @@ function computeUsageStats(history, config) {
 }
 
 async function autoApprovalPanelState() {
-  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs] = await Promise.all([
+  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
@@ -1451,7 +1583,8 @@ async function autoApprovalPanelState() {
     getQuotaState(),
     getSoundEnabled(),
     getTaskTaxonomy(),
-    getWatchViewPrefs()
+    getWatchViewPrefs(),
+    getConversationResources()
   ]);
 
   const openByConv = new Map();
@@ -1506,7 +1639,8 @@ async function autoApprovalPanelState() {
     usageStats: computeUsageStats(history, config),
     soundEnabled,
     taskTaxonomy,
-    watchViewPrefs
+    watchViewPrefs,
+    conversationResources
   };
 }
 
@@ -1521,6 +1655,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (message.type === "report-decision") return await handleReportDecision(message, sender.tab);
       if (message.type === "quota-status") {
         return await handleQuotaStatusUpdate(message);
+      }
+      if (message.type === "conversation-links") {
+        const cid = extractConversationId(message.conversationId || message.url || sender.tab?.url || "");
+        return await upsertConversationResources(cid, message.resources);
       }
       if (message.type === "pending-detected") {
         if (!message.isTurbo) {

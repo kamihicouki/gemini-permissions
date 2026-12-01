@@ -43,6 +43,8 @@
   let microtaskScheduled = false;
   let lastObservedHref = location.href;
   let lastStatus;
+  let resourceScanTimer;
+  const lastResourceFingerprints = new Map();
   let evaluating = false;
   let pendingEvaluate = false;
   const observer = new MutationObserver(onDomMutation);
@@ -126,6 +128,8 @@
       timer = undefined;
       clearTimeout(retryTimer);
       retryTimer = undefined;
+      clearTimeout(resourceScanTimer);
+      resourceScanTimer = undefined;
       clearInterval(dashboardExtractTimer);
     }
   }
@@ -135,6 +139,7 @@
     lastStatus = undefined;
     syncObserver(true);
     scheduleReport();
+    scheduleResourceScan(600);
   }
 
   function onVisibilityChange() {
@@ -177,6 +182,7 @@
     maybeSignalWatchedTabsWakeup(mutations);
     checkDeleteConfirmationModal();
     scheduleReport();
+    scheduleResourceScan(1400);
   }
 
   function scheduleImmediateAutoApproval() {
@@ -1224,8 +1230,256 @@
     return true;
   }
 
+  const nonRepoOwners = new Set([
+    "settings", "notifications", "marketplace", "explore", "orgs", "topics",
+    "login", "signup", "issues", "pulls", "features", "pricing", "about",
+    "contact", "enterprise", "sponsors", "collections", "events", "trending",
+    "search", "codespaces", "copilot", "security", "apps", "new", "sessions",
+    "users", "help", "admin", "dashboard", "projects", "groups", "-"
+  ]);
+  const ignoredLocalDirs = new Set([
+    "artifacts", "tmp", "temp", "node_modules", "dist", "build", "bin", "lib",
+    "usr", "var", "etc", "home", "users", "library", "cloudstorage", "local",
+    "cache", "logs", "log", "out", "output", "intermediate", "public", "assets"
+  ]);
+  const sshFlagsWithArg = new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"]);
+
+  function cleanRepoSlug(owner, repo) {
+    const o = String(owner || "").trim().replace(/[^A-Za-z0-9._-]/g, "");
+    const r = String(repo || "").trim().replace(/\.git$/i, "").replace(/[),.;:`'"\]}]+$/g, "");
+    if (!o || !r || o.length > 64 || r.length > 80) return null;
+    if (nonRepoOwners.has(o.toLowerCase())) return null;
+    if (!/^[A-Za-z0-9._-]+$/.test(r)) return null;
+    return { owner: o, repo: r };
+  }
+
+  function extractResourcesFromTextAndLinks(anchors, textChunks) {
+    const repoMap = new Map();
+    const driveMap = new Map();
+    const hostMap = new Map();
+
+    function addRepo(provider, owner, repo, url) {
+      if (provider === "local") {
+        const clean = String(repo || "").trim().replace(/\.git$/i, "");
+        if (!clean || clean.length < 2 || clean.length > 60) return;
+        if (ignoredLocalDirs.has(clean.toLowerCase())) return;
+        const lower = clean.toLowerCase();
+        for (const existing of repoMap.values()) {
+          if (existing.shortName.toLowerCase() === lower) return;
+        }
+        const key = `local:${lower}`;
+        if (!repoMap.has(key)) {
+          repoMap.set(key, { key, label: clean, shortName: clean, provider: "local", url: "" });
+        }
+        return;
+      }
+      const slug = cleanRepoSlug(owner, repo);
+      if (!slug) return;
+      const key = `${provider}:${slug.owner.toLowerCase()}/${slug.repo.toLowerCase()}`;
+      const canonicalUrl = url || `https://${provider}.com/${slug.owner}/${slug.repo}`;
+      repoMap.set(key, {
+        key,
+        label: `${slug.owner}/${slug.repo}`,
+        shortName: slug.repo,
+        provider,
+        url: canonicalUrl
+      });
+      // Remove weaker local entry with same repo name
+      repoMap.delete(`local:${slug.repo.toLowerCase()}`);
+    }
+
+    function addDrive(kind, idOrPath, label, url) {
+      const key = `${kind}:${String(idOrPath || "").trim()}`;
+      if (!idOrPath) return;
+      const prev = driveMap.get(key);
+      const cleanLabel = String(label || "").replace(/\s+/g, " ").trim().slice(0, 52);
+      const isGeneric = !cleanLabel || /^https?:\/\//i.test(cleanLabel) || cleanLabel.length < 2;
+      const fallbackByKind = {
+        folder: `Drive フォルダ (${String(idOrPath).slice(0, 6)}…)`,
+        file: `Drive ファイル (${String(idOrPath).slice(0, 6)}…)`,
+        doc: `Google Docs (${String(idOrPath).slice(0, 6)}…)`,
+        sheet: `Google Sheets (${String(idOrPath).slice(0, 6)}…)`,
+        slide: `Google Slides (${String(idOrPath).slice(0, 6)}…)`,
+        "local-drive": `Drive/${String(idOrPath).slice(0, 40)}`
+      };
+      const finalLabel = !isGeneric
+        ? cleanLabel
+        : (prev && !prev.generic ? prev.label : (fallbackByKind[kind] || String(idOrPath).slice(0, 40)));
+      driveMap.set(key, {
+        key,
+        kind,
+        label: finalLabel,
+        url: url || prev?.url || "",
+        generic: isGeneric && (!prev || prev.generic)
+      });
+    }
+
+    function addHost(kind, host, detail) {
+      const h = String(host || "").trim().replace(/^['"`]+|['"`,.;:)\]}]+$/g, "");
+      if (!h || h.length < 2 || h.length > 64) return;
+      if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|-.*)$/i.test(h)) return;
+      const key = `${kind}:${h.toLowerCase()}`;
+      if (!hostMap.has(key)) {
+        hostMap.set(key, { key, kind, label: h, detail: String(detail || "").slice(0, 80) });
+      }
+    }
+
+    function parseUrlCandidate(rawUrl, linkText = "") {
+      if (typeof rawUrl !== "string" || !rawUrl.startsWith("http")) return;
+      let u;
+      try { u = new URL(rawUrl); } catch { return; }
+      const host = u.hostname.toLowerCase();
+      const parts = u.pathname.split("/").filter(Boolean);
+      if (host === "github.com" && parts.length >= 2) {
+        addRepo("github", parts[0], parts[1], `https://github.com/${parts[0]}/${parts[1].replace(/\.git$/i, "")}`);
+        return;
+      }
+      if (host === "gitlab.com" && parts.length >= 2) {
+        addRepo("gitlab", parts[0], parts[1], `https://gitlab.com/${parts[0]}/${parts[1].replace(/\.git$/i, "")}`);
+        return;
+      }
+      if (host === "drive.google.com") {
+        const folderMatch = u.pathname.match(/\/folders\/([A-Za-z0-9_-]{10,})/);
+        if (folderMatch) {
+          addDrive("folder", folderMatch[1], linkText, `https://drive.google.com/drive/folders/${folderMatch[1]}`);
+          return;
+        }
+        const fileMatch = u.pathname.match(/\/file\/d\/([A-Za-z0-9_-]{10,})/);
+        if (fileMatch) {
+          addDrive("file", fileMatch[1], linkText, `https://drive.google.com/file/d/${fileMatch[1]}/view`);
+          return;
+        }
+      }
+      if (host === "docs.google.com") {
+        const docMatch = u.pathname.match(/\/(document|spreadsheets|presentation)\/d\/([A-Za-z0-9_-]{10,})/);
+        if (docMatch) {
+          const kindMap = { document: "doc", spreadsheets: "sheet", presentation: "slide" };
+          addDrive(kindMap[docMatch[1]], docMatch[2], linkText, `https://docs.google.com/${docMatch[1]}/d/${docMatch[2]}/edit`);
+        }
+      }
+    }
+
+    for (const a of anchors) {
+      parseUrlCandidate(a.href, a.text);
+    }
+
+    for (const text of textChunks) {
+      if (!text || typeof text !== "string") continue;
+      // HTTP(S) URLs in text/code
+      const urlRe = /https?:\/\/(?:github\.com|gitlab\.com|drive\.google\.com|docs\.google\.com)\/[^\s"'`<>)\]]+/gi;
+      let m;
+      while ((m = urlRe.exec(text)) !== null) {
+        parseUrlCandidate(m[0].replace(/[.,;:]+$/, ""), "");
+      }
+      // git@github.com:owner/repo(.git) or git@gitlab.com:owner/repo(.git)
+      const gitSshRe = /git@(github|gitlab)\.com:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?=$|[\s"'`<>)\],;])/gi;
+      while ((m = gitSshRe.exec(text)) !== null) {
+        addRepo(m[1].toLowerCase(), m[2], m[3], `https://${m[1].toLowerCase()}.com/${m[2]}/${m[3]}`);
+      }
+      // Local repo paths: /repo/<name>, /working_dir/<id>/<name>, ~/dev/<name>
+      const localRepoRe = /(?:\/(?:repo|repos|projects|workspace|dev)|\/working_dir\/[A-Za-z0-9._-]+)\/([A-Za-z0-9._-]{2,50})(?=$|[\/\s"'`<>)\],;])/g;
+      while ((m = localRepoRe.exec(text)) !== null) {
+        addRepo("local", "", m[1], "");
+      }
+      // Local Google Drive sync paths
+      const localDriveRe = /(?:GoogleDrive-[^\/\s"'`]+|マイドライブ|My Drive)\/(?:(?:マイドライブ|My Drive)\/)?([^\s"'`|;&<>)\]]{2,80})/g;
+      while ((m = localDriveRe.exec(text)) !== null) {
+        const segs = m[1].replace(/[.,;:]+$/, "").split("/").filter(Boolean).slice(0, 3);
+        if (segs.length > 0) {
+          const norm = segs.join("/");
+          addDrive("local-drive", norm.toLowerCase(), `Drive/${norm}`, "");
+        }
+      }
+      // SSH commands
+      const sshLineRe = /(?:^|[\s;&|(])ssh\s+([^\n;&|]+)/gm;
+      while ((m = sshLineRe.exec(text)) !== null) {
+        const tokens = m[1].trim().split(/\s+/);
+        for (let i = 0; i < tokens.length; i++) {
+          const tok = tokens[i];
+          if (!tok) continue;
+          if (sshFlagsWithArg.has(tok)) { i += 1; continue; }
+          if (tok.startsWith("-")) continue;
+          const target = tok.includes("@") ? tok.split("@").pop() : tok;
+          if (/^[A-Za-z0-9._-]{2,64}$/.test(target) && !/^\d+$/.test(target)) {
+            addHost("ssh", target, `ssh ${tok}`);
+          }
+          break;
+        }
+      }
+      // ADB serial / connect
+      const adbRe = /\badb\s+(?:-s\s+|connect\s+)([A-Za-z0-9._:-]{3,48})/g;
+      while ((m = adbRe.exec(text)) !== null) {
+        addHost("adb", m[1], `adb ${m[1]}`);
+      }
+    }
+
+    return {
+      repos: Array.from(repoMap.values()).slice(0, 8),
+      drives: Array.from(driveMap.values()).map(({ generic, ...rest }) => rest).slice(0, 8),
+      hosts: Array.from(hostMap.values()).slice(0, 6)
+    };
+  }
+
+  function scanAndReportConversationResources() {
+    const url = currentUrl();
+    const conversationId = extractConversationId(url);
+    if (!url || !conversationId) return;
+
+    const root = document.querySelector("main, [role='main'], chat-window") || document.body;
+    if (!root) return;
+
+    const anchors = [];
+    const linkEls = root.querySelectorAll("a[href]");
+    for (let i = 0; i < linkEls.length && anchors.length < 150; i++) {
+      const el = linkEls[i];
+      if (el.closest("nav, bard-sidenav, side-navigation-content, [role='navigation']")) continue;
+      const href = el.href || el.getAttribute("href") || "";
+      if (!/github\.com|gitlab\.com|drive\.google\.com|docs\.google\.com/i.test(href)) continue;
+      const text = (el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
+      anchors.push({ href, text });
+    }
+
+    const textChunks = [];
+    const codeEls = root.querySelectorAll("pre, code, remy-confirmation-card-v2, remy-confirmation-card");
+    const startIdx = Math.max(0, codeEls.length - 80);
+    for (let i = startIdx; i < codeEls.length; i++) {
+      const el = codeEls[i];
+      if (el.closest("nav, bard-sidenav, side-navigation-content, [role='navigation']")) continue;
+      const txt = (el.textContent || "").trim();
+      if (txt.length >= 6 && txt.length <= 8000) textChunks.push(txt);
+    }
+
+    const resources = extractResourcesFromTextAndLinks(anchors, textChunks);
+    const total = resources.repos.length + resources.drives.length + resources.hosts.length;
+    if (total === 0) return;
+
+    const fp = JSON.stringify(resources);
+    if (lastResourceFingerprints.get(conversationId) === fp) return;
+    lastResourceFingerprints.set(conversationId, fp);
+    if (lastResourceFingerprints.size > 40) {
+      lastResourceFingerprints.delete(lastResourceFingerprints.keys().next().value);
+    }
+
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "conversation-links",
+      url,
+      conversationId,
+      resources
+    }).catch(() => {});
+  }
+
+  function scheduleResourceScan(delayMs = 1200) {
+    if (resourceScanTimer !== undefined) return;
+    resourceScanTimer = setTimeout(() => {
+      resourceScanTimer = undefined;
+      try { scanAndReportConversationResources(); } catch {}
+    }, delayMs);
+  }
+
   const dashboardExtractTimer = setInterval(() => {
     try { extractDashboardJsonFromPage(); } catch {}
+    try { scanAndReportConversationResources(); } catch {}
   }, 4000);
 
   function handleMessage(message, sender, respond) {
@@ -1317,4 +1571,5 @@
     .then((enabled) => { if (monitorRevision === 0) setDashboardMonitoring(enabled === true); }).catch(() => {});
   void chrome.runtime.sendMessage({ source: "gemini-auto-approval-content", type: "get-config" })
     .then((config) => { if (autoApprovalRevision === 0 && config) setAutoApprovalConfig(config, true); }).catch(() => {});
+  scheduleResourceScan(800);
 })();
