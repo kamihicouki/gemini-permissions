@@ -1634,3 +1634,296 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 void getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config)).catch(console.error);
+
+
+// ==================== v2.8.1: Pattern A Dashboard Sync Engine ====================
+const DASHBOARD_SYNC_STORAGE_KEY = "geminiPermissionsDashboardV2";
+const DASHBOARD_POLL_ALARM = "gemini-dashboard-poll";
+const DASHBOARD_DEFAULT_DATA = {
+  schema_version: "1.0.0",
+  updated_at: "2026-12-01T08:15:04+09:00",
+  collector: "gemini-drive-bridge/1.0",
+  spark_snapshot: {
+    captured_at: "2026-12-01T08:15:04+09:00",
+    schedules: [
+      {
+        id: "4168c70b-4ebc-4c59-abe2-a3eba329f835",
+        title: "ディーター・ラムスの人となりを報告",
+        trigger_description: "毎日 9:00 頃",
+        cron_hint: "0 9 * * *",
+        status: "STATUS_ACTIVE",
+        channel: "CHANNEL_GEMINI_APP",
+        channel_conversation_id: "c_9da1dfa060ae83e1"
+      }
+    ],
+    session_summary: { total: 36, active: 3, blocked: 1, completed: 32 }
+  },
+  cloud_nodes: [
+    {
+      id: "hermes-worker-v3",
+      name: "Hermes (worker-v3)",
+      category: "SSH / ADB c2",
+      status: "unpolled",
+      jobs: [
+        { name: "paypay-c2 (15m)", schedule: "*/15 * * * *" },
+        { name: "povo-c2 (00:05)", schedule: "5 0 * * *" }
+      ]
+    },
+    {
+      id: "dokploy-migrated",
+      name: "Dokploy (migrated)",
+      category: "PPB Sheets 5m",
+      status: "unpolled",
+      jobs: [{ name: "ppb-reconcile (5m)", schedule: "*/5 * * * *" }]
+    },
+    {
+      id: "cloudflare-field-finder",
+      name: "CF Workers (field-finder)",
+      category: "Gru / Minion / F3",
+      status: "unpolled",
+      jobs: [{ name: "ajisai-net", schedule: "event/cron" }]
+    },
+    {
+      id: "local-canban-queue",
+      name: "Local Canban",
+      category: "Gmail [SiteMon]",
+      status: "unpolled",
+      jobs: [{ name: "sitemon-sync", schedule: "polling" }]
+    }
+  ]
+};
+
+const DASHBOARD_DEFAULT_SETTINGS = {
+  pollMinutes: 5,
+  endpointUrl: ""
+};
+
+function sanitizeDashboardPayload(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("cloud-status JSON はオブジェクトである必要があります。");
+  }
+  const serialized = JSON.stringify(raw);
+  if (serialized.length > 512 * 1024) {
+    throw new Error("JSON サイズが上限（512KB）を超えています。");
+  }
+  const spark = raw.spark_snapshot && typeof raw.spark_snapshot === "object" ? raw.spark_snapshot : {};
+  const schedules = Array.isArray(spark.schedules)
+    ? spark.schedules
+    : Array.isArray(raw.schedules)
+      ? raw.schedules
+      : [];
+  const cloudNodes = Array.isArray(raw.cloud_nodes) ? raw.cloud_nodes : [];
+  return {
+    schema_version: String(raw.schema_version || "1.0.0"),
+    updated_at: String(raw.updated_at || new Date().toISOString()),
+    collector: String(raw.collector || "gemini-permissions-sync"),
+    spark_snapshot: {
+      captured_at: String(spark.captured_at || raw.updated_at || new Date().toISOString()),
+      schedules,
+      session_summary: spark.session_summary && typeof spark.session_summary === "object" ? spark.session_summary : null
+    },
+    cloud_nodes: cloudNodes
+  };
+}
+
+function quickDigest(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+async function getDashboardSyncState() {
+  const stored = (await chrome.storage.local.get(DASHBOARD_SYNC_STORAGE_KEY))[DASHBOARD_SYNC_STORAGE_KEY];
+  if (!stored || typeof stored !== "object") {
+    return {
+      data: structuredClone(DASHBOARD_DEFAULT_DATA),
+      settings: { ...DASHBOARD_DEFAULT_SETTINGS },
+      lastSyncAt: DASHBOARD_DEFAULT_DATA.updated_at,
+      lastSyncSource: "initial_seed",
+      lastSyncError: "",
+      lastDigest: ""
+    };
+  }
+  return {
+    data: stored.data || structuredClone(DASHBOARD_DEFAULT_DATA),
+    settings: { ...DASHBOARD_DEFAULT_SETTINGS, ...(stored.settings || {}) },
+    lastSyncAt: stored.lastSyncAt || stored.data?.updated_at || "",
+    lastSyncSource: stored.lastSyncSource || "saved",
+    lastSyncError: stored.lastSyncError || "",
+    lastDigest: stored.lastDigest || ""
+  };
+}
+
+async function saveDashboardSyncState(nextState) {
+  await chrome.storage.local.set({ [DASHBOARD_SYNC_STORAGE_KEY]: nextState });
+  return nextState;
+}
+
+async function reconcileDashboardPollAlarm(settings) {
+  await chrome.alarms.clear(DASHBOARD_POLL_ALARM);
+  const mins = Number(settings?.pollMinutes || 0);
+  if (mins >= 1 && settings?.endpointUrl) {
+    chrome.alarms.create(DASHBOARD_POLL_ALARM, { periodInMinutes: mins });
+  }
+}
+
+async function pollDashboardEndpoint() {
+  const current = await getDashboardSyncState();
+  const url = String(current.settings?.endpointUrl || "").trim();
+  if (!url) {
+    return { ...current, lastSyncError: "" };
+  }
+  if (!/^https?:\/\//i.test(url)) {
+    const failed = await saveDashboardSyncState({
+      ...current,
+      lastSyncError: "エンドポイント URL は http:// または https:// で指定してください。"
+    });
+    return failed;
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 5000);
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      signal: ac.signal,
+      cache: "no-store",
+      headers: { accept: "application/json" }
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const parsed = sanitizeDashboardPayload(await res.json());
+    const digest = quickDigest(JSON.stringify(parsed));
+    return await saveDashboardSyncState({
+      ...current,
+      data: parsed,
+      lastSyncAt: new Date().toISOString(),
+      lastSyncSource: "endpoint_poll",
+      lastSyncError: "",
+      lastDigest: digest
+    });
+  } catch (err) {
+    const msg = err?.name === "AbortError" ? "取得タイムアウト (5s)" : (err?.message || "取得失敗");
+    return await saveDashboardSyncState({
+      ...current,
+      lastSyncError: `自動取得エラー: ${msg}`
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm?.name === DASHBOARD_POLL_ALARM) {
+    void pollDashboardEndpoint().catch(() => {});
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id !== chrome.runtime.id) return;
+  if (message?.source !== "gemini-dashboard-sync") return;
+
+  (async () => {
+    if (message.type === "get") {
+      respond(await getDashboardSyncState());
+      return;
+    }
+    if (message.type === "save-data") {
+      const current = await getDashboardSyncState();
+      const parsed = sanitizeDashboardPayload(message.payload);
+      const digest = quickDigest(JSON.stringify(parsed));
+      if (message.fromGemini && digest === current.lastDigest) {
+        respond({ skipped: true, state: current });
+        return;
+      }
+      const saved = await saveDashboardSyncState({
+        ...current,
+        data: parsed,
+        lastSyncAt: new Date().toISOString(),
+        lastSyncSource: message.fromGemini ? "gemini_auto_extract" : "manual_import",
+        lastSyncError: "",
+        lastDigest: digest
+      });
+      respond({ saved: true, state: saved });
+      return;
+    }
+    if (message.type === "reset-data") {
+      const current = await getDashboardSyncState();
+      const reset = await saveDashboardSyncState({
+        ...current,
+        data: structuredClone(DASHBOARD_DEFAULT_DATA),
+        lastSyncAt: DASHBOARD_DEFAULT_DATA.updated_at,
+        lastSyncSource: "initial_seed",
+        lastSyncError: "",
+        lastDigest: ""
+      });
+      respond(reset);
+      return;
+    }
+    if (message.type === "save-settings") {
+      const current = await getDashboardSyncState();
+      const pollMinutes = [0, 1, 5, 15].includes(Number(message.pollMinutes)) ? Number(message.pollMinutes) : 5;
+      const endpointUrl = String(message.endpointUrl || "").trim();
+      const next = await saveDashboardSyncState({
+        ...current,
+        settings: { pollMinutes, endpointUrl },
+        lastSyncError: ""
+      });
+      await reconcileDashboardPollAlarm(next.settings);
+      respond(next);
+      return;
+    }
+    if (message.type === "poll-now") {
+      respond(await pollDashboardEndpoint());
+      return;
+    }
+    if (message.type === "open-conversation") {
+      const rawId = String(message.conversationId || "").trim().replace(/^c_/, "");
+      const targetUrl = rawId ? `https://gemini.google.com/app/${rawId}` : "https://gemini.google.com/app";
+      const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
+      const existing = rawId ? tabs.find((t) => String(t.url || "").includes(rawId)) : null;
+      if (existing) {
+        await chrome.tabs.update(existing.id, { active: true });
+        if (existing.windowId != null) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+        respond({ opened: true, reused: true });
+      } else {
+        await chrome.tabs.create({ url: targetUrl, active: true });
+        respond({ opened: true, reused: false });
+      }
+      return;
+    }
+    if (message.type === "request-gemini-sync") {
+      const promptText = [
+        "Google Drive の canban/status/cloud-status.json と現在の Spark スケジュール・セッション一覧を統合し、",
+        "最新スナップショット JSON のみを次のマーカーで囲んで出力してください（Chrome拡張が自動取り込みします）：",
+        "---CLOUD_STATUS_JSON_START---",
+        "{ ... }",
+        "---CLOUD_STATUS_JSON_END---"
+      ].join("\n");
+      const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
+      let tab = tabs.find((t) => t.active) || tabs[0];
+      if (tab) {
+        await chrome.tabs.update(tab.id, { active: true });
+        if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        try {
+          const fillRes = await chrome.tabs.sendMessage(tab.id, {
+            source: "gemini-dashboard-sync",
+            type: "fill-sync-prompt",
+            prompt: promptText
+          });
+          respond({ ok: true, filled: Boolean(fillRes?.filled), prompt: promptText });
+          return;
+        } catch {
+          respond({ ok: true, filled: false, prompt: promptText });
+          return;
+        }
+      }
+      await chrome.tabs.create({ url: "https://gemini.google.com/app", active: true });
+      respond({ ok: true, filled: false, createdTab: true, prompt: promptText });
+    }
+  })().catch((err) => respond({ error: err?.message || "Dashboard sync error" }));
+  return true;
+});
+
+void getDashboardSyncState().then((s) => reconcileDashboardPollAlarm(s.settings)).catch(() => {});

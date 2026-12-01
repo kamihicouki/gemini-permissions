@@ -2225,3 +2225,60 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   font-size: .72rem;
   font-weight: 600;
 }
+
+/* ==================== v2.8.1: Pattern A 本実装スタイル ==================== */
+.gd-countdown {
+  font-size: .66rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: .12rem .45rem;
+  border-radius: 6px;
+  background: var(--g-warn-bg);
+  color: var(--g-warn-text);
+}
+
+.gd-row.is-clickable {
+  cursor: pointer;
+  transition: background .15s;
+}
+
+.gd-row.is-clickable:hover {
+  background: var(--g-hover);
+}
+
+.gd-sync-grid {
+  display: grid;
+  gap: .45rem;
+  margin-top: .45rem;
+}
+
+.gd-field {
+  display: grid;
+  gap: .2rem;
+}
+
+.gd-field label {
+  font-size: .68rem;
+  font-weight: 600;
+  color: var(--g-muted);
+}
+
+.gd-input, .gd-select {
+  width: 100%;
+  padding: .36rem .5rem;
+  border-radius: 7px;
+  border: 1px solid var(--g-border);
+  background: var(--g-code-bg);
+  color: var(--g-text);
+  font-size: .74rem;
+}
+
+.gd-sync-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .3rem;
+  font-size: .67rem;
+  color: var(--g-muted);
+}

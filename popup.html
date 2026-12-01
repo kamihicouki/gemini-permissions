@@ -17,7 +17,7 @@
         <h1>Gemini Permissions</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" title="バージョンと自動更新設定">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v2.8.0</span>
+          <span id="dev-version-label">v2.8.1</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -48,7 +48,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.8.0</span></span>
+          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.8.1</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -93,14 +93,8 @@
   </header>
 
   <main class="g-main">
-    <!-- ==================== 0. 状態ダッシュボードタブ（3パターンモック切替） ==================== -->
+    <!-- ==================== 0. 状態ダッシュボードタブ（Pattern A: Braun 計器パネル本実装） ==================== -->
     <section id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" class="g-tab-panel" hidden>
-      <div class="gd-mock-bar" role="group" aria-label="モックデザイン切替">
-        <span class="gd-mock-label">Mock</span>
-        <button type="button" data-dash-mock="A" class="gd-mock-pill is-active">A: 計器</button>
-        <button type="button" data-dash-mock="B" class="gd-mock-pill">B: M3統合</button>
-        <button type="button" data-dash-mock="C" class="gd-mock-pill">C: コマンド</button>
-      </div>
       <div id="gd-dashboard-root" class="gd-root"></div>
       <div id="gd-import-drawer" class="g-card gd-import-drawer" hidden>
         <div class="g-card-head">
