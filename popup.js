@@ -1476,6 +1476,7 @@ function renderAutoApproval(payload) {
 
   renderUsageAndQuota(payload);
   renderSoundToggle(payload.soundEnabled);
+  renderDeleteAssist(payload.config);
   renderHistory(payload);
   renderDashboardTab();
 
@@ -2296,3 +2297,62 @@ async function initDashboardTab() {
 }
 
 void initDashboardTab();
+
+
+// ==================== v2.9.0: 会話削除アシスタント設定 ====================
+const deleteAutoConfirmSwitch = document.querySelector("#delete-auto-confirm");
+const deleteCountdownRow = document.querySelector("#delete-countdown-row");
+const deleteSecBtns = Array.from(document.querySelectorAll("[data-delete-sec]"));
+const deleteShortcutsSwitch = document.querySelector("#delete-shortcuts");
+
+function renderDeleteAssist(config) {
+  const da = config?.deleteAssist ?? { autoConfirmEnabled: true, countdownSeconds: 3, shortcutsEnabled: true };
+  if (deleteAutoConfirmSwitch) {
+    deleteAutoConfirmSwitch.setAttribute("aria-checked", String(da.autoConfirmEnabled !== false));
+  }
+  if (deleteCountdownRow) {
+    deleteCountdownRow.classList.toggle("is-muted", da.autoConfirmEnabled === false);
+  }
+  for (const btn of deleteSecBtns) {
+    const sec = Number(btn.dataset.deleteSec);
+    btn.classList.toggle("is-active", sec === da.countdownSeconds);
+  }
+  if (deleteShortcutsSwitch) {
+    deleteShortcutsSwitch.setAttribute("aria-checked", String(da.shortcutsEnabled !== false));
+  }
+}
+
+deleteAutoConfirmSwitch?.addEventListener("click", async () => {
+  const cur = uiState.lastPayload?.config?.deleteAssist?.autoConfirmEnabled !== false;
+  try {
+    renderAutoApproval(await autoApprovalAction("update-delete-assist", {
+      deleteAssist: { autoConfirmEnabled: !cur }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+for (const btn of deleteSecBtns) {
+  btn.addEventListener("click", async () => {
+    const sec = Number(btn.dataset.deleteSec);
+    try {
+      renderAutoApproval(await autoApprovalAction("update-delete-assist", {
+        deleteAssist: { countdownSeconds: sec }
+      }));
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    }
+  });
+}
+
+deleteShortcutsSwitch?.addEventListener("click", async () => {
+  const cur = uiState.lastPayload?.config?.deleteAssist?.shortcutsEnabled !== false;
+  try {
+    renderAutoApproval(await autoApprovalAction("update-delete-assist", {
+      deleteAssist: { shortcutsEnabled: !cur }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});

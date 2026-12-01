@@ -372,10 +372,30 @@ const crashReloadCooldownMs = 60_000;
 let claimQueue = Promise.resolve();
 let tabEnsureQueue = Promise.resolve();
 
+function defaultDeleteAssistConfig() {
+  return {
+    autoConfirmEnabled: true,
+    countdownSeconds: 3,
+    shortcutsEnabled: true
+  };
+}
+
+function normalizeDeleteAssistConfig(raw) {
+  const base = defaultDeleteAssistConfig();
+  if (!raw || typeof raw !== "object") return base;
+  const secs = Number(raw.countdownSeconds);
+  return {
+    autoConfirmEnabled: raw.autoConfirmEnabled !== false,
+    countdownSeconds: Number.isFinite(secs) ? Math.min(10, Math.max(1, Math.round(secs))) : base.countdownSeconds,
+    shortcutsEnabled: raw.shortcutsEnabled !== false
+  };
+}
+
 function defaultAutoApprovalConfig() {
   return {
     masterPaused: false,
     autoOpenBackgroundTab: true,
+    deleteAssist: defaultDeleteAssistConfig(),
     targets: []
   };
 }
@@ -455,6 +475,7 @@ function normalizeAutoApprovalConfig(raw) {
   return {
     masterPaused: raw.masterPaused === true,
     autoOpenBackgroundTab: raw.autoOpenBackgroundTab !== false,
+    deleteAssist: normalizeDeleteAssistConfig(raw.deleteAssist),
     targets
   };
 }
@@ -1533,6 +1554,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       }
       if (message.type === "set-sound-enabled") {
         await chrome.storage.local.set({ [soundEnabledKey]: message.enabled === true });
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "update-delete-assist") {
+        const config = await getAutoApprovalConfig();
+        config.deleteAssist = normalizeDeleteAssistConfig({
+          ...config.deleteAssist,
+          ...(message.deleteAssist || {})
+        });
+        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        await broadcastAutoApprovalConfig(config);
         return await autoApprovalPanelState();
       }
       if (message.type === "update-quota-config") {
