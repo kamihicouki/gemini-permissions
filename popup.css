@@ -3225,3 +3225,31 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   color: var(--g-text);
   flex-shrink: 0;
 }
+
+/* ==================== v2.13.1: ツールバー整列 & 固定フローティング縦ホバーメニュー ==================== */
+.g-watch-toolbar {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+}
+
+.g-floating-mode-menu {
+  position: fixed;
+  z-index: 120;
+  width: 256px;
+  padding: 6px;
+  border-radius: 18px;
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  box-shadow: var(--g-popover-shadow);
+  display: grid;
+  gap: 2px;
+}
+
+.g-floating-mode-menu[hidden] {
+  display: none;
+}
+
+.g-mode-pill.is-menu-open .g-mode-pill-chev {
+  transform: rotate(180deg);
+}

@@ -804,6 +804,173 @@ function getHoverModeOptions() {
   ];
 }
 
+const floatingModeMenuEl = document.querySelector("#floating-hover-mode-menu");
+const floatingModeState = {
+  open: false,
+  convId: "",
+  anchorEl: null,
+  closeTimer: null
+};
+
+function cancelFloatingModeClose() {
+  if (floatingModeState.closeTimer !== null) {
+    clearTimeout(floatingModeState.closeTimer);
+    floatingModeState.closeTimer = null;
+  }
+}
+
+function closeFloatingModeMenuImmediate() {
+  cancelFloatingModeClose();
+  if (floatingModeState.anchorEl) {
+    floatingModeState.anchorEl.classList.remove("is-menu-open");
+    floatingModeState.anchorEl.setAttribute("aria-expanded", "false");
+  }
+  floatingModeState.open = false;
+  floatingModeState.convId = "";
+  floatingModeState.anchorEl = null;
+  if (floatingModeMenuEl) floatingModeMenuEl.hidden = true;
+}
+
+function scheduleFloatingModeClose(delayMs = 240) {
+  cancelFloatingModeClose();
+  floatingModeState.closeTimer = setTimeout(() => {
+    closeFloatingModeMenuImmediate();
+  }, delayMs);
+}
+
+function positionFloatingModeMenu(anchorEl) {
+  if (!floatingModeMenuEl || !anchorEl) return;
+  const rect = anchorEl.getBoundingClientRect();
+  const menuRect = floatingModeMenuEl.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = document.documentElement.clientHeight || window.innerHeight;
+  const width = menuRect.width || 256;
+  const height = menuRect.height || 228;
+
+  let left = rect.right - width;
+  if (left < 10) left = 10;
+  if (left + width > vw - 10) left = Math.max(10, vw - width - 10);
+
+  // Gap is tight (2px) so pointer moves smoothly; flip up only when bottom lacks room
+  let top = rect.bottom + 2;
+  if (top + height > vh - 8 && rect.top - height - 2 >= 8) {
+    top = rect.top - height - 2;
+  }
+  floatingModeMenuEl.style.left = `${Math.round(left)}px`;
+  floatingModeMenuEl.style.top = `${Math.round(top)}px`;
+}
+
+function openFloatingModeMenu(anchorEl, conv) {
+  if (!floatingModeMenuEl || !anchorEl || !conv) return;
+  cancelFloatingModeClose();
+  setDevPopoverOpen(false);
+  closeTaskMetaPopover();
+
+  const alreadySame = floatingModeState.open && floatingModeState.convId === conv.id;
+  if (floatingModeState.anchorEl && floatingModeState.anchorEl !== anchorEl) {
+    floatingModeState.anchorEl.classList.remove("is-menu-open");
+    floatingModeState.anchorEl.setAttribute("aria-expanded", "false");
+  }
+
+  floatingModeState.open = true;
+  floatingModeState.convId = conv.id;
+  floatingModeState.anchorEl = anchorEl;
+  anchorEl.classList.add("is-menu-open");
+  anchorEl.setAttribute("aria-expanded", "true");
+
+  if (!alreadySame || floatingModeMenuEl.hidden) {
+    const mode = conv.mode || (conv.watching ? "turbo" : "review");
+    const options = getHoverModeOptions();
+    const nodes = options.map((opt) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.setAttribute("role", "menuitemradio");
+      item.dataset.permMode = opt.key;
+      item.className = "g-agy-opt" + (mode === opt.key ? " is-active" : "");
+
+      const left = document.createElement("span");
+      left.className = "g-agy-opt-left";
+
+      const iconBox = document.createElement("span");
+      iconBox.className = "g-agy-opt-icon";
+      iconBox.append(createTachometerSvg(opt.key, 15));
+
+      const textWrap = document.createElement("span");
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "g-agy-opt-title";
+      titleSpan.textContent = opt.title;
+      if (!opt.enabled) {
+        const soon = document.createElement("span");
+        soon.className = "g-soon-badge";
+        soon.textContent = t("badgeSoon", "Soon");
+        titleSpan.append(soon);
+      }
+      const descSpan = document.createElement("span");
+      descSpan.className = "g-agy-opt-desc";
+      descSpan.textContent = opt.desc;
+      textWrap.append(titleSpan, descSpan);
+
+      left.append(iconBox, textWrap);
+      item.append(left);
+
+      if (mode === opt.key) {
+        item.append(createCheckSvg());
+      } else {
+        const spacer = document.createElement("span");
+        spacer.className = "g-agy-chk";
+        item.append(spacer);
+      }
+
+      if (!opt.enabled) {
+        item.disabled = true;
+        item.setAttribute("aria-disabled", "true");
+      } else {
+        item.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          closeFloatingModeMenuImmediate();
+          if (mode === opt.key) return;
+          try {
+            const nextPayload = await autoApprovalAction("set-conversation-mode", {
+              id: conv.id,
+              url: conv.url,
+              title: conv.title,
+              mode: opt.key
+            });
+            renderAutoApproval(nextPayload);
+            showText(
+              autoFeedback,
+              opt.key === "turbo"
+                ? `「${conv.title}」を Turbo に設定しました。`
+                : `「${conv.title}」を Request Review に設定しました。`
+            );
+          } catch (error) {
+            showText(autoFeedback, error.message);
+          }
+        });
+      }
+      return item;
+    });
+    floatingModeMenuEl.replaceChildren(...nodes);
+    floatingModeMenuEl.hidden = false;
+  }
+  positionFloatingModeMenu(anchorEl);
+}
+
+floatingModeMenuEl?.addEventListener("mouseenter", () => {
+  cancelFloatingModeClose();
+});
+floatingModeMenuEl?.addEventListener("mouseleave", () => {
+  scheduleFloatingModeClose(220);
+});
+floatingModeMenuEl?.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+window.addEventListener("scroll", () => {
+  if (floatingModeState.open && floatingModeState.anchorEl && document.contains(floatingModeState.anchorEl)) {
+    positionFloatingModeMenu(floatingModeState.anchorEl);
+  }
+}, true);
+
 function createModePillButton(conv, masterPaused) {
   const mode = conv.mode || (conv.watching ? "turbo" : "review");
   const isTurbo = mode === "turbo";
@@ -813,81 +980,6 @@ function createModePillButton(conv, masterPaused) {
   const wrap = document.createElement("div");
   wrap.className = "g-hover-mode";
 
-  const tray = document.createElement("div");
-  tray.className = "g-hover-tray is-vertical";
-  tray.setAttribute("role", "menu");
-  tray.setAttribute("aria-label", "Permission モード選択");
-
-  for (const opt of options) {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.setAttribute("role", "menuitemradio");
-    item.dataset.permMode = opt.key;
-    item.className = "g-agy-opt" + (mode === opt.key ? " is-active" : "");
-
-    const left = document.createElement("span");
-    left.className = "g-agy-opt-left";
-
-    const iconBox = document.createElement("span");
-    iconBox.className = "g-agy-opt-icon";
-    iconBox.append(createTachometerSvg(opt.key, 15));
-
-    const textWrap = document.createElement("span");
-    const titleSpan = document.createElement("span");
-    titleSpan.className = "g-agy-opt-title";
-    titleSpan.textContent = opt.title;
-    if (!opt.enabled) {
-      const soon = document.createElement("span");
-      soon.className = "g-soon-badge";
-      soon.textContent = t("badgeSoon", "Soon");
-      titleSpan.append(soon);
-    }
-    const descSpan = document.createElement("span");
-    descSpan.className = "g-agy-opt-desc";
-    descSpan.textContent = opt.desc;
-    textWrap.append(titleSpan, descSpan);
-
-    left.append(iconBox, textWrap);
-    item.append(left);
-
-    if (mode === opt.key) {
-      item.append(createCheckSvg());
-    } else {
-      const spacer = document.createElement("span");
-      spacer.className = "g-agy-chk";
-      item.append(spacer);
-    }
-
-    if (!opt.enabled) {
-      item.disabled = true;
-      item.setAttribute("aria-disabled", "true");
-    } else {
-      item.addEventListener("click", async (event) => {
-        event.stopPropagation();
-        wrap.classList.remove("is-open");
-        if (mode === opt.key) return;
-        try {
-          const nextPayload = await autoApprovalAction("set-conversation-mode", {
-            id: conv.id,
-            url: conv.url,
-            title: conv.title,
-            mode: opt.key
-          });
-          renderAutoApproval(nextPayload);
-          showText(
-            autoFeedback,
-            opt.key === "turbo"
-              ? `「${conv.title}」を Turbo に設定しました。`
-              : `「${conv.title}」を Request Review に設定しました。`
-          );
-        } catch (error) {
-          showText(autoFeedback, error.message);
-        }
-      });
-    }
-    tray.append(item);
-  }
-
   const pill = document.createElement("button");
   pill.type = "button";
   pill.dataset.mode = mode;
@@ -895,8 +987,11 @@ function createModePillButton(conv, masterPaused) {
     (isTurbo ? "is-turbo" : "is-review") +
     (isTurbo && masterPaused ? " is-paused" : "");
   pill.setAttribute("aria-haspopup", "menu");
-  pill.setAttribute("aria-expanded", "false");
-  pill.title = "ホバーまたはクリックで Permission モードを選択";
+  pill.setAttribute("aria-expanded", String(floatingModeState.open && floatingModeState.convId === conv.id));
+  if (floatingModeState.open && floatingModeState.convId === conv.id) {
+    pill.classList.add("is-menu-open");
+    floatingModeState.anchorEl = pill;
+  }
 
   const pillLeft = document.createElement("span");
   pillLeft.className = "g-mode-pill-left";
@@ -918,37 +1013,27 @@ function createModePillButton(conv, masterPaused) {
 
   pill.append(pillLeft, chev);
 
-  function updateTrayDirection() {
-    const rect = pill.getBoundingClientRect();
-    const vh = document.documentElement.clientHeight || window.innerHeight;
-    const spaceBelow = vh - rect.bottom;
-    tray.classList.toggle("is-up", spaceBelow < 240 && rect.top > 240);
-  }
-
-  wrap.addEventListener("mouseenter", updateTrayDirection);
+  pill.addEventListener("mouseenter", () => {
+    openFloatingModeMenu(pill, conv);
+  });
+  pill.addEventListener("mouseleave", () => {
+    scheduleFloatingModeClose(240);
+  });
   pill.addEventListener("click", (event) => {
     event.stopPropagation();
-    updateTrayDirection();
-    const wasOpen = wrap.classList.contains("is-open");
-    for (const el of document.querySelectorAll(".g-hover-mode.is-open")) {
-      el.classList.remove("is-open");
-      el.querySelector(".g-mode-pill")?.setAttribute("aria-expanded", "false");
-    }
-    if (!wasOpen) {
-      wrap.classList.add("is-open");
-      pill.setAttribute("aria-expanded", "true");
+    if (floatingModeState.open && floatingModeState.convId === conv.id) {
+      closeFloatingModeMenuImmediate();
+    } else {
+      openFloatingModeMenu(pill, conv);
     }
   });
 
-  wrap.append(pill, tray);
+  wrap.append(pill);
   return wrap;
 }
 
 document.addEventListener("click", () => {
-  for (const el of document.querySelectorAll(".g-hover-mode.is-open")) {
-    el.classList.remove("is-open");
-    el.querySelector(".g-mode-pill")?.setAttribute("aria-expanded", "false");
-  }
+  closeFloatingModeMenuImmediate();
   if (watchViewPopover && !watchViewPopover.hidden) {
     watchViewPopover.hidden = true;
     watchViewPillBtn?.setAttribute("aria-expanded", "false");
