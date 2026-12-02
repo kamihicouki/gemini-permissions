@@ -1210,7 +1210,7 @@ const knownRepoTitleRules = [
 ];
 const popupIgnoredLocalDirs = new Set([
   "artifacts", "tmp", "temp", "node_modules", "dist", "build", "bin", "lib",
-  "usr", "var", "etc", "home", "users", "library", "cloudstorage", "local", "cache"
+  "usr", "var", "etc", "home", "users", "library", "cloudstorage", "local", "cache", "null", "undefined", "zero", "stdin", "stdout", "stderr"
 ]);
 const popupSshFlagsWithArg = new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"]);
 
