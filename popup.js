@@ -732,35 +732,132 @@ function openModeMenu(anchorEl, conv) {
   modeMenuEl.style.top = `${Math.round(top)}px`;
 }
 
-const hoverModeOptions = [
-  { key: "review", label: "Review", desc: "すべて手動確認", enabled: true },
-  { key: "default", label: "Default", desc: "準備中", enabled: false },
-  { key: "auto", label: "Auto", desc: "準備中", enabled: false },
-  { key: "turbo", label: "⚡ Turbo", desc: "有効な［許可］を自動押下", enabled: true }
-];
+function createTachometerSvg(modeKey, size = 14) {
+  const cfg = {
+    review:  { arc: "M 4.5 16.5 A 8.5 8.5 0 0 1 5.2 12.2", x2: "7.4",  y2: "14.3" },
+    default: { arc: "M 4.5 16.5 A 8.5 8.5 0 0 1 9.5 6.8",  x2: "9.2",  y2: "10.2" },
+    auto:    { arc: "M 4.5 16.5 A 8.5 8.5 0 0 1 16.8 8.2", x2: "15.6", y2: "10.4" },
+    turbo:   { arc: "M 4.5 16.5 A 8.5 8.5 0 1 1 19.5 16.5", x2: "17.5", y2: "14.0" }
+  }[modeKey] ?? { arc: "M 4.5 16.5 A 8.5 8.5 0 0 1 5.2 12.2", x2: "7.4", y2: "14.3" };
+
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const bgArc = document.createElementNS(ns, "path");
+  bgArc.setAttribute("d", "M 4.5 16.5 A 8.5 8.5 0 1 1 19.5 16.5");
+  bgArc.setAttribute("opacity", "0.26");
+
+  const fgArc = document.createElementNS(ns, "path");
+  fgArc.setAttribute("d", cfg.arc);
+  fgArc.setAttribute("stroke-width", "2.4");
+
+  const needle = document.createElementNS(ns, "line");
+  needle.setAttribute("x1", "12");
+  needle.setAttribute("y1", "16");
+  needle.setAttribute("x2", cfg.x2);
+  needle.setAttribute("y2", cfg.y2);
+  needle.setAttribute("stroke-width", "2.2");
+
+  const hub = document.createElementNS(ns, "circle");
+  hub.setAttribute("cx", "12");
+  hub.setAttribute("cy", "16");
+  hub.setAttribute("r", "1.5");
+  hub.setAttribute("fill", "currentColor");
+  hub.setAttribute("stroke", "none");
+
+  svg.append(bgArc, fgArc, needle, hub);
+  return svg;
+}
+
+function createCheckSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "g-agy-chk");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const pl = document.createElementNS(ns, "polyline");
+  pl.setAttribute("points", "4.5 10.5 8.5 14.5 15.5 6.5");
+  svg.append(pl);
+  return svg;
+}
+
+function getHoverModeOptions() {
+  return [
+    { key: "review",  title: "Request Review", pill: "Review",  desc: t("modeReviewDesc",  "Every command requires approval."),         enabled: true },
+    { key: "default", title: "Default",        pill: "Default", desc: t("modeDefaultDesc", "Ask before sensitive operations."),         enabled: false },
+    { key: "auto",    title: "Auto",           pill: "Auto",    desc: t("modeAutoDesc",    "Automatically decide if commands run."),    enabled: false },
+    { key: "turbo",   title: "Turbo",          pill: "Turbo",   desc: t("modeTurboDesc",   "Run all commands without restrictions."),   enabled: true }
+  ];
+}
 
 function createModePillButton(conv, masterPaused) {
   const mode = conv.mode || (conv.watching ? "turbo" : "review");
   const isTurbo = mode === "turbo";
+  const options = getHoverModeOptions();
+  const currentOpt = options.find((o) => o.key === mode) ?? options[0];
 
   const wrap = document.createElement("div");
   wrap.className = "g-hover-mode";
 
   const tray = document.createElement("div");
-  tray.className = "g-hover-tray";
+  tray.className = "g-hover-tray is-vertical";
   tray.setAttribute("role", "menu");
   tray.setAttribute("aria-label", "Permission モード選択");
 
-  for (const opt of hoverModeOptions) {
+  for (const opt of options) {
     const item = document.createElement("button");
     item.type = "button";
     item.setAttribute("role", "menuitemradio");
     item.dataset.permMode = opt.key;
-    item.className = "g-hover-opt" +
-      (mode === opt.key ? " is-active" : "") +
-      (opt.key === "turbo" ? " is-turbo" : "");
-    item.textContent = opt.label;
-    item.title = `${opt.label}（${opt.desc}）`;
+    item.className = "g-agy-opt" + (mode === opt.key ? " is-active" : "");
+
+    const left = document.createElement("span");
+    left.className = "g-agy-opt-left";
+
+    const iconBox = document.createElement("span");
+    iconBox.className = "g-agy-opt-icon";
+    iconBox.append(createTachometerSvg(opt.key, 15));
+
+    const textWrap = document.createElement("span");
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "g-agy-opt-title";
+    titleSpan.textContent = opt.title;
+    if (!opt.enabled) {
+      const soon = document.createElement("span");
+      soon.className = "g-soon-badge";
+      soon.textContent = t("badgeSoon", "Soon");
+      titleSpan.append(soon);
+    }
+    const descSpan = document.createElement("span");
+    descSpan.className = "g-agy-opt-desc";
+    descSpan.textContent = opt.desc;
+    textWrap.append(titleSpan, descSpan);
+
+    left.append(iconBox, textWrap);
+    item.append(left);
+
+    if (mode === opt.key) {
+      item.append(createCheckSvg());
+    } else {
+      const spacer = document.createElement("span");
+      spacer.className = "g-agy-chk";
+      item.append(spacer);
+    }
+
     if (!opt.enabled) {
       item.disabled = true;
       item.setAttribute("aria-disabled", "true");
@@ -780,8 +877,8 @@ function createModePillButton(conv, masterPaused) {
           showText(
             autoFeedback,
             opt.key === "turbo"
-              ? `「${conv.title}」を ⚡ Turbo に設定しました。`
-              : `「${conv.title}」を Request Review（手動確認）にしました。`
+              ? `「${conv.title}」を Turbo に設定しました。`
+              : `「${conv.title}」を Request Review に設定しました。`
           );
         } catch (error) {
           showText(autoFeedback, error.message);
@@ -793,19 +890,45 @@ function createModePillButton(conv, masterPaused) {
 
   const pill = document.createElement("button");
   pill.type = "button";
+  pill.dataset.mode = mode;
   pill.className = "g-mode-pill " +
     (isTurbo ? "is-turbo" : "is-review") +
     (isTurbo && masterPaused ? " is-paused" : "");
   pill.setAttribute("aria-haspopup", "menu");
   pill.setAttribute("aria-expanded", "false");
-  pill.title = "ホバーで Permission モードを選択";
+  pill.title = "ホバーまたはクリックで Permission モードを選択";
 
+  const pillLeft = document.createElement("span");
+  pillLeft.className = "g-mode-pill-left";
+  pillLeft.append(createTachometerSvg(mode, 14));
   const label = document.createElement("span");
-  label.textContent = isTurbo ? "⚡ Turbo" : "Review";
-  pill.append(label);
+  label.textContent = currentOpt.pill;
+  pillLeft.append(label);
 
+  const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  chev.setAttribute("viewBox", "0 0 20 20");
+  chev.setAttribute("fill", "currentColor");
+  chev.setAttribute("aria-hidden", "true");
+  chev.setAttribute("class", "g-mode-pill-chev");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("fill-rule", "evenodd");
+  path.setAttribute("clip-rule", "evenodd");
+  path.setAttribute("d", "M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z");
+  chev.append(path);
+
+  pill.append(pillLeft, chev);
+
+  function updateTrayDirection() {
+    const rect = pill.getBoundingClientRect();
+    const vh = document.documentElement.clientHeight || window.innerHeight;
+    const spaceBelow = vh - rect.bottom;
+    tray.classList.toggle("is-up", spaceBelow < 240 && rect.top > 240);
+  }
+
+  wrap.addEventListener("mouseenter", updateTrayDirection);
   pill.addEventListener("click", (event) => {
     event.stopPropagation();
+    updateTrayDirection();
     const wasOpen = wrap.classList.contains("is-open");
     for (const el of document.querySelectorAll(".g-hover-mode.is-open")) {
       el.classList.remove("is-open");
@@ -817,7 +940,7 @@ function createModePillButton(conv, masterPaused) {
     }
   });
 
-  wrap.append(tray, pill);
+  wrap.append(pill, tray);
   return wrap;
 }
 
@@ -1614,6 +1737,8 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     (isWatchingStack ? " is-watching" : "") +
     (isWatchingStack && masterPaused ? " is-paused" : "");
   pill.dataset.convId = conv.id;
+  pill.dataset.mode = conv.mode || (conv.watching ? "turbo" : "review");
+  pill.dataset.tabState = conv.id === activeConvId ? "active" : (conv.openInTab ? "bg" : "closed");
 
   const main = document.createElement("div");
   main.className = "g-conv-main";
@@ -1648,12 +1773,12 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   if (conv.id === activeConvId) {
     const badge = document.createElement("span");
     badge.className = "g-status-pill is-active-tab";
-    badge.textContent = "表示中";
+    badge.textContent = t("badgeActive", "Active");
     titleRow.append(badge);
   } else if (!conv.openInTab) {
     const badge = document.createElement("span");
     badge.className = "g-status-pill is-closed-tab";
-    badge.textContent = "タブ外";
+    badge.textContent = t("badgeClosed", "Closed");
     titleRow.append(badge);
   }
   btn.append(titleRow);

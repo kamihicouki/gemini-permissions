@@ -41,16 +41,16 @@
     "message": "手動確認"
   },
   "modeReviewDesc": {
-    "message": "すべてのコマンドを手動で確認（オフ）"
+    "message": "すべてのコマンド実行に承認が必要です。"
   },
   "modeDefaultDesc": {
-    "message": "センシティブな操作の前のみ確認"
+    "message": "センシティブな操作の前に確認します。"
   },
   "modeAutoDesc": {
-    "message": "Gemini Nano・ルールで自動判定"
+    "message": "コマンド実行の可否を自動で判断します。"
   },
   "modeTurboDesc": {
-    "message": "有効な［許可］を制限なく自動押下"
+    "message": "すべてのコマンドを制限なく実行します。"
   },
   "badgeSoon": {
     "message": "準備中"
@@ -168,5 +168,23 @@
   },
   "groupResource": {
     "message": "分類: Drive / 接続先別"
+  },
+  "badgeActive": {
+    "message": "表示中"
+  },
+  "badgeClosed": {
+    "message": "タブ外"
+  },
+  "effortLabel": {
+    "message": "思考レベル"
+  },
+  "effortLow": {
+    "message": "低"
+  },
+  "effortMedium": {
+    "message": "標準"
+  },
+  "effortHigh": {
+    "message": "高"
   }
 }
