@@ -2947,3 +2947,281 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   display: grid;
   gap: .65rem;
 }
+
+/* ==================== v2.13.0: 案1 Tachometer Arc ＋ 縦ホバーメニュー ＋ タブ状態識別 ==================== */
+:root {
+  --m1-card: light-dark(#ffffff, #1c1e22);
+  --m1-pill-bg: light-dark(#f6f8fa, #262930);
+  --m1-pill-fg: light-dark(#475569, #cbd5e1);
+  --m1-pill-bd: light-dark(#d5dce6, #3d434f);
+
+  --m2-card: light-dark(#f9fbfe, #16222c);
+  --m2-pill-bg: light-dark(#eef5fc, #183245);
+  --m2-pill-fg: light-dark(#0369a1, #7dd3fc);
+  --m2-pill-bd: light-dark(#bae0fd, #285270);
+
+  --m3-card: light-dark(#f1f6fe, #16253d);
+  --m3-pill-bg: light-dark(#dceafe, #1c365e);
+  --m3-pill-fg: light-dark(#1558c0, #a8c7fa);
+  --m3-pill-bd: light-dark(#a8c7fa, #345c99);
+
+  --m4-card: light-dark(#e8f0fe, #132c52);
+  --m4-pill-bg: light-dark(linear-gradient(135deg, #1a73e8 0%, #3b82f6 58%, #6366f1 100%), linear-gradient(135deg, #8ab4f8 0%, #7da4f8 58%, #a5b4fc 100%));
+  --m4-pill-fg: light-dark(#ffffff, #062e6f);
+  --m4-pill-bd: transparent;
+}
+
+.g-conv-pill {
+  position: relative;
+  border: 1px solid var(--g-border);
+  padding-left: .78rem;
+  transition: background .18s ease, border-color .18s ease, box-shadow .18s ease, opacity .18s ease;
+}
+
+.g-conv-pill[data-mode="review"] {
+  background: var(--m1-card);
+  border-color: var(--g-border);
+}
+
+.g-conv-pill[data-mode="default"] {
+  background: var(--m2-card);
+  border-color: light-dark(#d6e6f9, #21435c);
+}
+
+.g-conv-pill[data-mode="auto"] {
+  background: var(--m3-card);
+  border-color: light-dark(#c2dafc, #274a80);
+}
+
+.g-conv-pill[data-mode="turbo"] {
+  background: var(--m4-card);
+  border-color: transparent;
+}
+
+/* タブ状態1: 表示中（Active）— 左端アクセントバー＋実線リング＋軽い立体感 */
+.g-conv-pill[data-tab-state="active"] {
+  border-color: var(--g-accent);
+  box-shadow: 0 0 0 1px var(--g-accent), 0 4px 14px light-dark(rgba(26, 115, 232, 0.14), rgba(138, 180, 248, 0.18));
+}
+
+.g-conv-pill[data-tab-state="active"]::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 9999px;
+  background: var(--g-accent);
+}
+
+/* タブ状態3: タブ外（Closed）— 破線枠＋淡色ゴーストカード */
+.g-conv-pill[data-tab-state="closed"] {
+  border-style: dashed;
+  border-color: var(--g-muted);
+  background: var(--g-surface);
+  opacity: .78;
+}
+
+.g-conv-pill[data-tab-state="closed"]:hover {
+  opacity: .96;
+}
+
+/* 状態ラベル（色と形で一発識別） */
+.g-status-pill.is-active-tab {
+  border-radius: 5px;
+  padding: .18rem .4rem;
+  background: var(--g-accent);
+  color: var(--g-accent-fg);
+}
+
+.g-status-pill.is-active-tab::before {
+  display: none;
+}
+
+.g-status-pill.is-closed-tab {
+  border-radius: 5px;
+  padding: .16rem .38rem;
+  background: transparent;
+  color: var(--g-muted);
+  border: 1px dashed var(--g-muted);
+}
+
+/* 固定幅（104px）タコメーター付きピル ＋ 右端 ▾ 矢印 */
+.g-hover-mode .g-mode-pill {
+  width: 104px;
+  min-width: 104px;
+  height: 30px;
+  padding: 0 9px;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: .74rem;
+  font-weight: 700;
+  border-width: 1px;
+  border-style: solid;
+}
+
+.g-mode-pill-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.g-mode-pill[data-mode="review"] {
+  background: var(--m1-pill-bg);
+  color: var(--m1-pill-fg);
+  border-color: var(--m1-pill-bd);
+}
+
+.g-mode-pill[data-mode="default"] {
+  background: var(--m2-pill-bg);
+  color: var(--m2-pill-fg);
+  border-color: var(--m2-pill-bd);
+}
+
+.g-mode-pill[data-mode="auto"] {
+  background: var(--m3-pill-bg);
+  color: var(--m3-pill-fg);
+  border-color: var(--m3-pill-bd);
+}
+
+.g-mode-pill[data-mode="turbo"] {
+  background: var(--m4-pill-bg);
+  color: var(--m4-pill-fg);
+  border-color: var(--m4-pill-bd);
+  box-shadow: 0 2px 8px light-dark(rgba(26, 115, 232, 0.25), rgba(0, 0, 0, 0.35));
+}
+
+.g-hover-mode:hover .g-mode-pill-chev,
+.g-hover-mode.is-open .g-mode-pill-chev {
+  transform: rotate(180deg);
+}
+
+/* Antigravity × Gemini 縦ホバーメニュー */
+.g-hover-tray.is-vertical {
+  top: calc(100% + 5px);
+  bottom: auto;
+  right: 0;
+  width: 256px;
+  padding: 6px;
+  border-radius: 18px;
+  display: grid;
+  gap: 2px;
+  transform: translateY(-4px) scale(0.985);
+  transform-origin: top right;
+}
+
+.g-hover-tray.is-vertical.is-up {
+  top: auto;
+  bottom: calc(100% + 5px);
+  transform: translateY(4px) scale(0.985);
+  transform-origin: bottom right;
+}
+
+.g-hover-tray.is-vertical::after {
+  top: -10px;
+  height: 12px;
+}
+
+.g-hover-tray.is-vertical.is-up::after {
+  top: auto;
+  bottom: -10px;
+}
+
+.g-hover-mode:hover .g-hover-tray.is-vertical,
+.g-hover-mode:focus-within .g-hover-tray.is-vertical,
+.g-hover-mode.is-open .g-hover-tray.is-vertical {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0) scale(1);
+}
+
+.g-agy-opt {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  border-radius: 12px;
+  padding: 7px 9px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  text-align: left;
+  transition: background .12s ease;
+}
+
+.g-agy-opt:hover:not(:disabled) {
+  background: var(--g-hover);
+}
+
+.g-agy-opt.is-active {
+  background: var(--g-surface);
+}
+
+.g-agy-opt:disabled {
+  opacity: .44;
+  cursor: not-allowed;
+}
+
+.g-agy-opt-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.g-agy-opt-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.g-agy-opt[data-perm-mode="review"] .g-agy-opt-icon {
+  background: var(--m1-pill-bg);
+  color: var(--m1-pill-fg);
+}
+
+.g-agy-opt[data-perm-mode="default"] .g-agy-opt-icon {
+  background: var(--m2-pill-bg);
+  color: var(--m2-pill-fg);
+}
+
+.g-agy-opt[data-perm-mode="auto"] .g-agy-opt-icon {
+  background: var(--m3-pill-bg);
+  color: var(--m3-pill-fg);
+}
+
+.g-agy-opt[data-perm-mode="turbo"] .g-agy-opt-icon {
+  background: var(--m4-pill-bg);
+  color: var(--m4-pill-fg);
+}
+
+.g-agy-opt-title {
+  font-size: .76rem;
+  font-weight: 600;
+  color: var(--g-text);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.g-agy-opt-desc {
+  display: block;
+  font-size: .67rem;
+  color: var(--g-muted);
+  line-height: 1.32;
+  margin-top: 1px;
+}
+
+.g-agy-chk {
+  width: 15px;
+  height: 15px;
+  color: var(--g-text);
+  flex-shrink: 0;
+}

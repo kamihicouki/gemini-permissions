@@ -41,16 +41,16 @@
     "message": "Manual Review"
   },
   "modeReviewDesc": {
-    "message": "Review every command manually (Off)"
+    "message": "Every command requires approval."
   },
   "modeDefaultDesc": {
-    "message": "Prompt only before sensitive operations"
+    "message": "Ask before sensitive operations."
   },
   "modeAutoDesc": {
-    "message": "Auto-evaluate via rules & on-device Gemini Nano"
+    "message": "Automatically decide if commands run."
   },
   "modeTurboDesc": {
-    "message": "Automatically click valid Allow buttons"
+    "message": "Run all commands without restrictions."
   },
   "badgeSoon": {
     "message": "Soon"
@@ -168,5 +168,23 @@
   },
   "groupResource": {
     "message": "Group: Drive / Host"
+  },
+  "badgeActive": {
+    "message": "Active"
+  },
+  "badgeClosed": {
+    "message": "Closed"
+  },
+  "effortLabel": {
+    "message": "Thinking"
+  },
+  "effortLow": {
+    "message": "Low"
+  },
+  "effortMedium": {
+    "message": "Medium"
+  },
+  "effortHigh": {
+    "message": "High"
   }
 }

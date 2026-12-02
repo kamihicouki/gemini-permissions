@@ -1482,6 +1482,362 @@
     try { scanAndReportConversationResources(); } catch {}
   }, 4000);
 
+  // ==================== v2.13.0: モデルホバー時のエフォート（思考レベル）選択バー ====================
+  const effortBarId = "gp-model-effort-bar";
+  const effortStyleId = "gp-model-effort-style";
+  const effortToastId = "gp-model-effort-toast";
+  const effortStorageKey = "gp_selected_effort_level";
+
+  const effortLevels = [
+    { key: "low",    ja: "低",   en: "Low",    re: /^(?:低|low)(?:\s|$|高速|fast)/i },
+    { key: "medium", ja: "標準", en: "Medium", re: /^(?:標準|中|medium|standard|balanced)(?:\s|$|バランス)/i },
+    { key: "high",   ja: "高",   en: "High",   re: /^(?:高|high)(?:\s|$|徹底|deep|thorough)/i }
+  ];
+
+  const modelOptionHintRe = /(?:4\s*(?:neon|carbon|hydrogen)|詳細な分析|コードと複雑な作業|日々の暮らしをサポート|2\.5\s*(?:pro|flash)|thinking|reasoning|pro\b|flash\b|neon\b|carbon\b|hydrogen\b|detailed\s*analysis|complex\s*tasks)/i;
+  const effortOptionExcludeRe = /^(?:低|標準|高|思考レベル|自動モード|low|medium|standard|high|thinking\s*level|auto\s*mode)(?:\s|$)/i;
+
+  let activeEffortAnchor = null;
+  let effortHideTimer = null;
+  let effortToastTimer = null;
+
+  function isJapanesePage() {
+    const lang = (document.documentElement.lang || navigator.language || "ja").toLowerCase();
+    return lang.startsWith("ja");
+  }
+
+  function readStoredEffort() {
+    try {
+      const v = localStorage.getItem(effortStorageKey);
+      if (v === "low" || v === "medium" || v === "high") return v;
+    } catch {}
+    return "medium";
+  }
+
+  function saveStoredEffort(key) {
+    try { localStorage.setItem(effortStorageKey, key); } catch {}
+  }
+
+  function detectCurrentEffortFromPage() {
+    const candidates = document.querySelectorAll("header button, bard-mode-switcher button, [data-test-id*='model'] button, [aria-haspopup='menu']");
+    for (const btn of candidates) {
+      const txt = (btn.textContent || "").replace(/\s+/g, " ").trim();
+      if (!txt || txt.length > 48) continue;
+      if (/(?:neon|carbon|hydrogen|pro|flash|thinking)/i.test(txt)) {
+        if (/(?:\s|・)(?:低|low)(?:\s|$)/i.test(txt)) return "low";
+        if (/(?:\s|・)(?:高|high)(?:\s|$)/i.test(txt)) return "high";
+        if (/(?:\s|・)(?:標準|medium|standard)(?:\s|$)/i.test(txt)) return "medium";
+      }
+    }
+    return readStoredEffort();
+  }
+
+  function ensureEffortStyles() {
+    if (document.getElementById(effortStyleId)) return;
+    const style = document.createElement("style");
+    style.id = effortStyleId;
+    style.textContent = `
+      #${effortBarId} {
+        position: fixed;
+        z-index: 2147483640;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 6px 4px 10px;
+        border-radius: 9999px;
+        background: #ffffff;
+        color: #1f1f1f;
+        border: 1px solid #d5dde8;
+        box-shadow: 0 8px 26px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08);
+        font: 600 12px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        opacity: 0;
+        transform: translateX(-4px) scale(0.98);
+        transition: opacity 0.14s ease, transform 0.14s ease;
+        pointer-events: auto;
+      }
+      #${effortBarId}.is-visible {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+      }
+      @media (prefers-color-scheme: dark) {
+        #${effortBarId} {
+          background: #1e2024;
+          color: #e8eaed;
+          border-color: #3c4043;
+          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+        }
+      }
+      #${effortBarId} .gp-ef-label {
+        font-size: 10.5px;
+        opacity: 0.72;
+        margin-right: 2px;
+        white-space: nowrap;
+      }
+      #${effortBarId} .gp-ef-pills {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        background: rgba(15, 23, 42, 0.06);
+        border-radius: 9999px;
+        padding: 2px;
+      }
+      @media (prefers-color-scheme: dark) {
+        #${effortBarId} .gp-ef-pills {
+          background: rgba(255, 255, 255, 0.08);
+        }
+      }
+      #${effortBarId} .gp-ef-btn {
+        border: 0;
+        background: transparent;
+        color: inherit;
+        border-radius: 9999px;
+        padding: 4px 10px;
+        font: 600 11.5px/1 system-ui, -apple-system, sans-serif;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.12s ease, color 0.12s ease;
+      }
+      #${effortBarId} .gp-ef-btn:hover {
+        background: rgba(26, 115, 232, 0.12);
+      }
+      #${effortBarId} .gp-ef-btn.is-active {
+        background: #1a73e8;
+        color: #ffffff;
+      }
+      #${effortToastId} {
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        z-index: 2147483641;
+        background: #18202c;
+        color: #ffffff;
+        padding: 8px 14px;
+        border-radius: 9999px;
+        font: 600 12px/1.3 system-ui, -apple-system, sans-serif;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.18s ease;
+      }
+      #${effortToastId}.is-show {
+        opacity: 1;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function showEffortToast(text) {
+    ensureEffortStyles();
+    let el = document.getElementById(effortToastId);
+    if (!el) {
+      el = document.createElement("div");
+      el.id = effortToastId;
+      el.setAttribute("role", "status");
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    el.classList.add("is-show");
+    clearTimeout(effortToastTimer);
+    effortToastTimer = setTimeout(() => el.classList.remove("is-show"), 2000);
+  }
+
+  function findEffortMenuButtonInDom(effortKey) {
+    const def = effortLevels.find((e) => e.key === effortKey);
+    if (!def) return null;
+    const menus = document.querySelectorAll("[role='menu'], [role='listbox'], .mat-mdc-menu-panel, .cdk-overlay-pane");
+    for (const menu of menus) {
+      if (menu.id === effortBarId) continue;
+      const items = menu.querySelectorAll("button, [role='menuitem'], [role='menuitemradio'], [role='option']");
+      for (const item of items) {
+        if (item.closest(`#${effortBarId}`)) continue;
+        const rect = item.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const txt = (item.innerText || item.textContent || "").replace(/\s+/g, " ").trim();
+        if (def.re.test(txt)) {
+          return item;
+        }
+      }
+    }
+    return null;
+  }
+
+  function findHeaderModelSwitcherButton() {
+    const candidates = document.querySelectorAll("header button, top-bar-actions button, bard-mode-switcher button, [data-test-id*='model-switcher'] button");
+    for (const btn of candidates) {
+      const rect = btn.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0 || rect.top > 120) continue;
+      const txt = (btn.textContent || "").replace(/\s+/g, " ").trim();
+      if (/(?:neon|carbon|hydrogen|pro|flash|thinking|自動|標準|高速)/i.test(txt)) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  async function applyModelAndEffort(modelItem, effortKey) {
+    const ja = isJapanesePage();
+    const def = effortLevels.find((e) => e.key === effortKey) || effortLevels[1];
+    const effortLabel = ja ? def.ja : def.en;
+    const modelName = (modelItem?.innerText || modelItem?.textContent || "").split("\n")[0].trim().slice(0, 28);
+
+    saveStoredEffort(effortKey);
+    hideEffortBarImmediate();
+
+    // 1. If the hovered model is not yet selected, click it first
+    const alreadySelected = modelItem?.getAttribute("aria-checked") === "true" ||
+      modelItem?.getAttribute("aria-selected") === "true" ||
+      Boolean(modelItem?.querySelector("mat-icon[fonticon='check'], [data-mat-icon-name='check']"));
+
+    // Check if an effort button is already visible inside the currently open menu
+    let effortBtn = findEffortMenuButtonInDom(effortKey);
+    if (effortBtn) {
+      if (modelItem && !alreadySelected) {
+        modelItem.click();
+        await new Promise((r) => setTimeout(r, 120));
+        effortBtn = findEffortMenuButtonInDom(effortKey) || effortBtn;
+      }
+      effortBtn.click();
+      showEffortToast(ja ? `${modelName || "モデル"} · 思考レベル「${effortLabel}」を適用しました` : `${modelName || "Model"} · Effort set to ${effortLabel}`);
+      return;
+    }
+
+    // 2. Wide-screen fallback: select model first, then open top header switcher to pick effort
+    if (modelItem && !alreadySelected) {
+      modelItem.click();
+      await new Promise((r) => setTimeout(r, 160));
+    }
+
+    const headerSwitcher = findHeaderModelSwitcherButton();
+    if (headerSwitcher) {
+      headerSwitcher.click();
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await new Promise((r) => setTimeout(r, 80));
+        const found = findEffortMenuButtonInDom(effortKey);
+        if (found) {
+          found.click();
+          showEffortToast(ja ? `${modelName || "モデル"} · 思考レベル「${effortLabel}」を適用しました` : `${modelName || "Model"} · Effort set to ${effortLabel}`);
+          return;
+        }
+      }
+      // Close switcher if no effort option existed for this model
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    }
+
+    showEffortToast(ja ? `${modelName || "モデル"} · 希望思考レベル「${effortLabel}」を記録しました` : `${modelName || "Model"} · Preferred effort: ${effortLabel}`);
+  }
+
+  function hideEffortBarImmediate() {
+    clearTimeout(effortHideTimer);
+    effortHideTimer = null;
+    activeEffortAnchor = null;
+    const bar = document.getElementById(effortBarId);
+    if (bar) {
+      bar.classList.remove("is-visible");
+      bar.hidden = true;
+    }
+  }
+
+  function scheduleHideEffortBar(delayMs = 260) {
+    clearTimeout(effortHideTimer);
+    effortHideTimer = setTimeout(() => {
+      hideEffortBarImmediate();
+    }, delayMs);
+  }
+
+  function showEffortBarForItem(item) {
+    ensureEffortStyles();
+    clearTimeout(effortHideTimer);
+    activeEffortAnchor = item;
+
+    let bar = document.getElementById(effortBarId);
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = effortBarId;
+      bar.setAttribute("role", "toolbar");
+      bar.setAttribute("aria-label", "Thinking Effort");
+      bar.addEventListener("mouseenter", () => clearTimeout(effortHideTimer));
+      bar.addEventListener("mouseleave", () => scheduleHideEffortBar(220));
+      document.body.appendChild(bar);
+    }
+
+    const ja = isJapanesePage();
+    const currentEffort = detectCurrentEffortFromPage();
+
+    bar.replaceChildren();
+    const lbl = document.createElement("span");
+    lbl.className = "gp-ef-label";
+    lbl.textContent = ja ? "思考レベル" : "Effort";
+
+    const pills = document.createElement("div");
+    pills.className = "gp-ef-pills";
+    for (const def of effortLevels) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "gp-ef-btn" + (currentEffort === def.key ? " is-active" : "");
+      btn.dataset.effortKey = def.key;
+      btn.textContent = ja ? def.ja : def.en;
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void applyModelAndEffort(activeEffortAnchor, def.key);
+      });
+      pills.append(btn);
+    }
+    bar.append(lbl, pills);
+
+    bar.hidden = false;
+    const itemRect = item.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    // Position neatly to the right of the hovered model row (or left if near right edge)
+    let left = itemRect.right + 8;
+    if (left + barRect.width > vw - 10) {
+      left = Math.max(10, itemRect.left - barRect.width - 8);
+    }
+    let top = itemRect.top + (itemRect.height - barRect.height) / 2;
+    top = Math.max(10, Math.min(vh - barRect.height - 10, top));
+
+    bar.style.left = `${Math.round(left)}px`;
+    bar.style.top = `${Math.round(top)}px`;
+    requestAnimationFrame(() => bar.classList.add("is-visible"));
+  }
+
+  function findHoveredModelMenuItem(target) {
+    if (!(target instanceof Element)) return null;
+    if (target.closest(`#${effortBarId}`)) return null;
+    const item = target.closest("button, [role='menuitem'], [role='menuitemradio'], [role='option']");
+    if (!item) return null;
+    const menu = item.closest("[role='menu'], [role='listbox'], .mat-mdc-menu-panel, .cdk-overlay-pane");
+    if (!menu) return null;
+    const txt = (item.innerText || item.textContent || "").replace(/\s+/g, " ").trim();
+    if (!txt || txt.length > 100) return null;
+    if (effortOptionExcludeRe.test(txt)) return null;
+    if (!modelOptionHintRe.test(txt)) return null;
+    return item;
+  }
+
+  function onGlobalMouseOverForEffort(event) {
+    if (event.target instanceof Element && event.target.closest(`#${effortBarId}`)) {
+      clearTimeout(effortHideTimer);
+      return;
+    }
+    const item = findHoveredModelMenuItem(event.target);
+    if (item) {
+      showEffortBarForItem(item);
+    } else if (activeEffortAnchor) {
+      scheduleHideEffortBar(260);
+    }
+  }
+
+  function onGlobalScrollOrClickForEffort(event) {
+    if (event.target instanceof Element && event.target.closest(`#${effortBarId}`)) return;
+    if (activeEffortAnchor && !document.contains(activeEffortAnchor)) {
+      hideEffortBarImmediate();
+    }
+  }
+
   function handleMessage(message, sender, respond) {
     if (sender.id !== chrome.runtime.id) return;
     if (message?.source === "gemini-dashboard-sync" && message.type === "fill-sync-prompt") {
@@ -1553,6 +1909,9 @@
       clearActiveDeleteCountdown("");
       window.removeEventListener("popstate", onUrlChanged);
       window.removeEventListener("keydown", onGlobalKeyDown, true);
+      document.removeEventListener("mouseover", onGlobalMouseOverForEffort, true);
+      document.removeEventListener("click", onGlobalScrollOrClickForEffort, true);
+      hideEffortBarImmediate();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       globalThis.navigation?.removeEventListener("navigatesuccess", onUrlChanged);
       try {
@@ -1565,6 +1924,8 @@
   chrome.runtime.onMessage.addListener(handleMessage);
   window.addEventListener("popstate", onUrlChanged);
   window.addEventListener("keydown", onGlobalKeyDown, true);
+  document.addEventListener("mouseover", onGlobalMouseOverForEffort, true);
+  document.addEventListener("click", onGlobalScrollOrClickForEffort, true);
   document.addEventListener("visibilitychange", onVisibilityChange);
   globalThis.navigation?.addEventListener("navigatesuccess", onUrlChanged);
   void chrome.runtime.sendMessage({ source: "gemini-dashboard-content", type: "settings" })
