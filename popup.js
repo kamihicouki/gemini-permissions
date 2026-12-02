@@ -1361,18 +1361,24 @@ function mergeConversationResourcesForUi(stored, inferred) {
   const repos = Array.from(repoMap.values()).slice(0, 8);
   const drives = Array.from(driveMap.values()).slice(0, 8);
   const hosts = Array.from(hostMap.values()).slice(0, 6);
+  const desktops = Array.isArray(stored?.desktops)
+    ? stored.desktops.filter((d) => d && d.connected !== false).slice(0, 4)
+    : [];
   return {
     repos,
     drives,
     hosts,
+    desktops,
+    primaryDesktop: desktops[0] ?? null,
     primaryRepo: repos[0] ?? null,
     primaryDrive: drives[0] ?? null,
     primaryHost: hosts[0] ?? null,
-    totalCount: repos.length + drives.length + hosts.length
+    totalCount: desktops.length + repos.length + drives.length + hosts.length
   };
 }
 
 function resourceKindIcon(type, kind) {
+  if (type === "desktop") return "💻";
   if (type === "repo") return "📦";
   if (type === "drive") {
     if (kind === "doc") return "📄";
@@ -1435,6 +1441,7 @@ function renderTaskMetaPopoverContent(conv) {
   if (taskMetaLinksList) {
     const res = conv.resources ?? { repos: [], drives: [], hosts: [] };
     const entries = [
+      ...(res.desktops ?? []).map((d) => ({ type: "desktop", kind: "desktop", label: `ローカル接続: ${d.label}`, url: "", copyText: d.label })),
       ...res.repos.map((r) => ({ type: "repo", kind: r.provider, label: r.label, url: r.url, copyText: r.url || r.label })),
       ...res.drives.map((d) => ({ type: "drive", kind: d.kind, label: d.label, url: d.url, copyText: d.url || d.label })),
       ...res.hosts.map((h) => ({ type: "host", kind: h.kind, label: `${h.kind}: ${h.label}`, url: "", copyText: h.detail || h.label }))
@@ -1572,6 +1579,22 @@ function groupConversations(list, groupBy) {
       return a.label.localeCompare(b.label, "ja");
     });
   }
+  if (groupBy === "desktop") {
+    const map = new Map();
+    for (const conv of list) {
+      const desktop = conv.resources?.primaryDesktop;
+      const key = desktop ? `desktop:${desktop.key}` : "desktop:cloud";
+      const label = desktop ? `💻 ${desktop.label}` : "☁️ クラウドのみ（未接続）";
+      const bucket = map.get(key) ?? { key, label, hasMatch: Boolean(desktop), items: [] };
+      bucket.items.push(conv);
+      map.set(key, bucket);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasMatch !== b.hasMatch) return a.hasMatch ? -1 : 1;
+      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+      return a.label.localeCompare(b.label, "ja");
+    });
+  }
   if (groupBy === "resource") {
     const map = new Map();
     for (const conv of list) {
@@ -1579,7 +1602,11 @@ function groupConversations(list, groupBy) {
       let key = "res:none";
       let label = "接続先未検出";
       let hasMatch = false;
-      if (res?.primaryDrive) {
+      if (res?.primaryDesktop) {
+        key = `res:${res.primaryDesktop.key}`;
+        label = `💻 ${res.primaryDesktop.label}`;
+        hasMatch = true;
+      } else if (res?.primaryDrive) {
         key = `res:${res.primaryDrive.key}`;
         label = `${resourceKindIcon("drive", res.primaryDrive.kind)} ${res.primaryDrive.label}`;
         hasMatch = true;
@@ -1783,16 +1810,20 @@ function renderMiniDrawer(conv) {
 function createResourceChipButton(conv, currentGroupBy = "category") {
   const res = conv.resources;
   if (!res || res.totalCount === 0) return null;
+  const showDesktop = Boolean(res.primaryDesktop) && currentGroupBy !== "desktop";
   const showRepo = Boolean(res.primaryRepo) && currentGroupBy !== "repo";
   const showDrive = Boolean(res.primaryDrive) && currentGroupBy !== "resource";
   const showHost = Boolean(res.primaryHost);
-  if (!showRepo && !showDrive && !showHost) return null;
+  if (!showDesktop && !showRepo && !showDrive && !showHost) return null;
 
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "g-task-res-chip";
   let text = "";
-  if (showRepo) {
+  if (showDesktop) {
+    btn.classList.add("is-desktop");
+    text = `💻 ${res.primaryDesktop.label}`;
+  } else if (showRepo) {
     text = `📦 ${res.primaryRepo.shortName}`;
   } else if (showDrive) {
     btn.classList.add("is-drive");
@@ -3483,6 +3514,7 @@ document.addEventListener("keydown", (event) => {
 const viewGroupOptions = [
   { key: "category", label: "自動カテゴリ" },
   { key: "repo", label: "リポジトリ別" },
+  { key: "desktop", label: "接続端末別" },
   { key: "resource", label: "Drive / 接続先" },
   { key: "mode", label: "モード別" },
   { key: "tag", label: "タグ別" },

@@ -1116,7 +1116,7 @@ function defaultQuotaState() {
 
 
 const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
-const validGroupByModes = new Set(["category", "repo", "resource", "mode", "tag", "status", "none"]);
+const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "mode", "tag", "status", "none"]);
 const validSortByModes = new Set(["recent", "count", "title"]);
 
 function defaultWatchViewPrefs() {
@@ -1190,7 +1190,7 @@ function sanitizeResourceUrl(raw) {
 
 function normalizeConversationResourcesEntry(raw) {
   if (!raw || typeof raw !== "object") {
-    return { repos: [], drives: [], hosts: [], updatedAt: 0 };
+    return { repos: [], drives: [], hosts: [], desktops: [], updatedAt: 0 };
   }
   const repos = Array.isArray(raw.repos)
     ? raw.repos
@@ -1226,10 +1226,21 @@ function normalizeConversationResourcesEntry(raw) {
         }))
         .slice(0, 6)
     : [];
+  const desktops = Array.isArray(raw.desktops)
+    ? raw.desktops
+        .filter((d) => d && typeof d.key === "string" && typeof d.label === "string")
+        .map((d) => ({
+          key: d.key.slice(0, 80),
+          label: d.label.slice(0, 48),
+          connected: d.connected !== false
+        }))
+        .slice(0, 4)
+    : [];
   return {
     repos,
     drives,
     hosts,
+    desktops,
     updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
   };
 }
@@ -1277,10 +1288,15 @@ function mergeConversationResourcesEntry(existingRaw, incomingRaw) {
     if (!hostMap.has(h.key)) hostMap.set(h.key, h);
   }
 
+  // Desktop mount state is authoritative from the latest live DOM scan when incomingRaw.desktops is provided
+  const desktops = Array.isArray(incomingRaw?.desktops)
+    ? incoming.desktops
+    : existing.desktops;
   return {
     repos: Array.from(repoMap.values()).slice(0, 8),
     drives: Array.from(driveMap.values()).slice(0, 8),
     hosts: Array.from(hostMap.values()).slice(0, 6),
+    desktops,
     updatedAt: Date.now()
   };
 }

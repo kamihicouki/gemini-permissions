@@ -1420,6 +1420,86 @@
     };
   }
 
+  const desktopIconNameRe = /(?:laptop|computer|desktop|devices|mac|terminal|pc|workstation|monitor|tv|dock)/i;
+  const desktopNoiseTextRe = /^(?:追加で質問する|ask\s*gemini|tool|tools|ツール|画像|動画|canvas|deep\s*research|canvasを作成|学習|研究|search|検索|低|標準|高|neon|carbon|hydrogen|pro|flash|auto|turbo|review|閉じる|close|削除|remove)$/i;
+
+  function extractCleanChipText(el) {
+    const clone = el.cloneNode(true);
+    for (const icon of clone.querySelectorAll("mat-icon, svg, [aria-hidden='true'], .mat-icon, .google-symbols, .material-symbols-outlined")) {
+      icon.remove();
+    }
+    for (const closeBtn of clone.querySelectorAll("button[aria-label*='削除'], button[aria-label*='解除'], button[aria-label*='閉じる'], button[aria-label*='remove' i], button[aria-label*='close' i], button[aria-label*='disconnect' i], [matChipRemove]")) {
+      closeBtn.remove();
+    }
+    return (clone.textContent || "").replace(/[×✕✖]/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function detectMountedDesktopConnections() {
+    const found = new Map();
+    const inputRoot =
+      document.querySelector("input-area-v2, [class*='input-area'], [class*='bottom-container'], rich-textarea")?.closest("form, fieldset, input-area-v2, [class*='input-area'], [class*='bottom-container'], .input-area-container") ||
+      document.querySelector("input-area-v2") ||
+      document.body;
+    if (!inputRoot) return [];
+
+    const candidates = inputRoot.querySelectorAll(
+      "mat-chip-row, mat-chip, [role='option'], [class*='chip'], [class*='toolbox-drawer-item'], [class*='device'], button, span, div"
+    );
+    const seenEls = new Set();
+    for (let i = 0; i < candidates.length && found.size < 4; i++) {
+      const el = candidates[i];
+      if (seenEls.has(el)) continue;
+      if (el.closest("nav, bard-sidenav, side-navigation-content, [role='navigation']")) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 42 || rect.width > 280 || rect.height < 18 || rect.height > 48) continue;
+
+      // Must contain a desktop/laptop icon (mat-icon or inline svg)
+      const icons = Array.from(el.querySelectorAll("mat-icon, .mat-icon, .google-symbols, .material-symbols-outlined, svg"));
+      if (icons.length === 0) continue;
+
+      let hasDesktopIcon = false;
+      let hasCloseMark = false;
+      for (const ic of icons) {
+        const icText = (ic.textContent || "").trim();
+        const fontIcon = (ic.getAttribute("fonticon") || ic.getAttribute("data-mat-icon-name") || ic.getAttribute("aria-label") || "").trim();
+        const combined = `${icText} ${fontIcon}`;
+        if (desktopIconNameRe.test(combined)) hasDesktopIcon = true;
+        if (/^(?:close|cancel|clear)$/i.test(icText) || /^(?:close|cancel|clear)$/i.test(fontIcon)) hasCloseMark = true;
+      }
+
+      // Also check close button / × character
+      if (!hasCloseMark) {
+        const closeEl = el.querySelector("[matChipRemove], button[aria-label*='削除'], button[aria-label*='解除'], button[aria-label*='閉じる'], button[aria-label*='remove' i], button[aria-label*='close' i], button[aria-label*='disconnect' i]");
+        if (closeEl || /[×✕✖]/.test(el.textContent || "")) hasCloseMark = true;
+      }
+      // If it has 2 SVGs (left device icon + right × icon) or a chip container with SVG + close button
+      if (!hasDesktopIcon && hasCloseMark && icons.length >= 1) {
+        const hasSvgOrIcon = icons.some((ic) => ic.tagName.toLowerCase() === "svg" || ic.tagName.toLowerCase() === "mat-icon");
+        if (hasSvgOrIcon) {
+          const ariaHint = (el.getAttribute("aria-label") || el.getAttribute("data-test-id") || el.className || "").toString();
+          if (/device|desktop|local|computer|laptop|mount|host|machine|chip|toolbox/i.test(ariaHint) || icons.length >= 2) {
+            hasDesktopIcon = true;
+          }
+        }
+      }
+      if (!hasDesktopIcon || !hasCloseMark) continue;
+
+      // Avoid matching a big parent wrapper when a tighter child already matches
+      const label = extractCleanChipText(el);
+      if (!label || label.length < 2 || label.length > 48) continue;
+      if (desktopNoiseTextRe.test(label)) continue;
+      // Host/device names typically have no Japanese sentence punctuation
+      if (/[。、！？]/.test(label)) continue;
+
+      const key = `desktop:${label.toLowerCase()}`;
+      if (!found.has(key)) {
+        found.set(key, { key, label, connected: true });
+        seenEls.add(el);
+      }
+    }
+    return Array.from(found.values());
+  }
+
   function scanAndReportConversationResources() {
     const url = currentUrl();
     const conversationId = extractConversationId(url);
@@ -1450,8 +1530,11 @@
     }
 
     const resources = extractResourcesFromTextAndLinks(anchors, textChunks);
-    const total = resources.repos.length + resources.drives.length + resources.hosts.length;
-    if (total === 0) return;
+    const desktops = detectMountedDesktopConnections();
+    resources.desktops = desktops;
+    const total = resources.repos.length + resources.drives.length + resources.hosts.length + desktops.length;
+    const hadPrevious = lastResourceFingerprints.has(conversationId);
+    if (total === 0 && !hadPrevious) return;
 
     const fp = JSON.stringify(resources);
     if (lastResourceFingerprints.get(conversationId) === fp) return;
