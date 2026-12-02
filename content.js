@@ -231,7 +231,7 @@
       }
       reportQuotaStatusIfChanged(false);
       // 新規の承認待ちカードが出現したらサウンド通知キューを送信（同一カードは1回のみ）
-      for (const el of document.querySelectorAll("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval")) {
+      for (const el of collectPendingConfirmationCards()) {
         if (notifiedPendingCards.has(el)) continue;
         const inspected = inspectCardElement(el);
         if (!inspected) continue;
@@ -270,11 +270,85 @@
       });
   }
 
-  // センシティブ操作／ネットワーク確認カード（拒否が上・許可が下、primary/secondary 入れ替わり等）を含む全パターンでボタンを解決
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|確認|許可しますか|実行しますか|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+
+  function collectPendingConfirmationCards() {
+    const result = [];
+    const seen = new Set();
+
+    // 1. 従来の remy-confirmation-card（最優先）
+    for (const el of document.querySelectorAll("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval")) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        result.push(el);
+      }
+    }
+
+    // 2. ローカル／デスクトップ MCP ツール確認カード等の汎用検出（例: "Run git_push?" + Cancel / Allow）
+    const root = document.body;
+    if (!root) return result;
+
+    const allButtons = root.querySelectorAll("button");
+    for (const btn of allButtons) {
+      if (!isAvailable(btn)) continue;
+      if (btn.closest("nav, bard-sidenav, side-navigation-content, [role='navigation'], mat-dialog-container, [role='dialog'], #gp-model-effort-bar")) continue;
+      if (!allowLabelPattern.test(buttonLabel(btn))) continue;
+      // すでに Phase 1 で検出したカード内のボタンならスキップ
+      let alreadyCovered = false;
+      for (const existing of seen) {
+        if (existing.contains(btn)) { alreadyCovered = true; break; }
+      }
+      if (alreadyCovered) continue;
+
+      // 最大 6 階層上へ辿り、ペアとなる Cancel/Deny ボタンを含む最小の確認カードコンテナを特定
+      let container = btn.parentElement;
+      let matchedCard = null;
+      for (let depth = 0; depth < 6 && container && container !== root && container !== document.body; depth++) {
+        const innerBtns = Array.from(container.querySelectorAll("button")).filter((b) => isAvailable(b));
+        const hasReject = innerBtns.some((b) => b !== btn && rejectLabelPattern.test(buttonLabel(b)));
+        if (hasReject) {
+          // ボタン数が過剰でないコンパクトな確認カードであることを確認
+          if (innerBtns.length >= 2 && innerBtns.length <= 6) {
+            const rect = container.getBoundingClientRect();
+            const txt = (container.textContent || "").trim();
+            if (rect.height >= 48 && rect.height <= 680 && txt.length >= 12 && txt.length <= 3500) {
+              // テキストが十分にある親カード層（タイトルや引数を含む層）まで 1〜2 段だけ広げる
+              let best = container;
+              if (txt.length < 40 && container.parentElement && container.parentElement !== root) {
+                const pRect = container.parentElement.getBoundingClientRect();
+                const pBtns = Array.from(container.parentElement.querySelectorAll("button")).filter((b) => isAvailable(b));
+                if (pRect.height <= 680 && pBtns.length <= 6) {
+                  best = container.parentElement;
+                }
+              }
+              const bestTxt = (best.textContent || "").trim();
+              if (genericToolConfirmHintRe.test(bestTxt) || best.tagName.includes("-")) {
+                matchedCard = best;
+              }
+            }
+          }
+          if (matchedCard) break;
+        }
+        container = container.parentElement;
+      }
+
+      if (matchedCard && !seen.has(matchedCard)) {
+        seen.add(matchedCard);
+        result.push(matchedCard);
+      }
+    }
+    return result;
+  }
+
+  // センシティブ操作／ネットワーク確認カード・ローカル MCP ツール確認カードを含む全パターンでボタンを解決
   function resolveCardButtons(section) {
     const group = section.querySelector(".button-group") || section;
-    const candidates = Array.from(group.querySelectorAll(":scope > gem-button button, :scope > button, gem-button button"))
+    let candidates = Array.from(group.querySelectorAll(":scope > gem-button button, :scope > button, gem-button button"))
       .filter((btn, idx, arr) => arr.indexOf(btn) === idx && isAvailable(btn));
+    if (candidates.length < 2) {
+      candidates = Array.from(section.querySelectorAll("button"))
+        .filter((btn, idx, arr) => arr.indexOf(btn) === idx && isAvailable(btn));
+    }
     if (candidates.length < 2) return null;
 
     const allowMatches = candidates.filter((btn) => allowLabelPattern.test(buttonLabel(btn)));
@@ -310,7 +384,13 @@
     if (detailBody?.textContent?.trim()) {
       return detailBody.textContent.trim();
     }
-    return "";
+    // 汎用 MCP / ローカルツール確認カード用フォールバック（ボタン文字列を除いてタイトル＋引数を取得）
+    const clone = section.cloneNode(true);
+    for (const b of clone.querySelectorAll("button, mat-icon, svg")) {
+      b.remove();
+    }
+    const cleaned = (clone.textContent || "").replace(/\s+/g, " ").trim();
+    return cleaned.slice(0, 500);
   }
 
   function recordApproval(event) {
@@ -439,7 +519,7 @@
   }
 
   function* approvalCards() {
-    for (const element of document.querySelectorAll("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval")) {
+    for (const element of collectPendingConfirmationCards()) {
       const inspected = inspectCardElement(element);
       if (!inspected || !inspected.command) continue;
       if (!cardIds.has(element)) cardIds.set(element, ++lastCardId);
@@ -488,9 +568,11 @@
   }
 
   function hasCardTransitioned(element, allow) {
-    return !element.isConnected ||
-      !element.classList.contains("draft-approval") ||
-      !isAvailable(allow);
+    if (!element.isConnected || !isAvailable(allow)) return true;
+    if (element.matches("remy-confirmation-card-v2, remy-confirmation-card")) {
+      return !element.classList.contains("draft-approval");
+    }
+    return false;
   }
 
   function waitForCardTransition(element, allow, timeoutMs = 2000) {
@@ -625,9 +707,7 @@
       const conversationId = extractConversationId(url);
       if (!url || !conversationId) return;
 
-      const cards = document.querySelectorAll(
-        "remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval"
-      );
+      const cards = collectPendingConfirmationCards();
       for (const element of cards) {
         const inspected = inspectCardElement(element);
         if (!inspected) continue;
@@ -1118,9 +1198,7 @@
     }
 
     // 1. 未処理の承認待ちカードがあれば最優先で自動承認
-    const pendingCards = document.querySelectorAll(
-      "remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval"
-    );
+    const pendingCards = collectPendingConfirmationCards();
     if (pendingCards.length > 0 && isTargetConversation()) {
       await evaluateAutoApproval();
       return { status: "resumed-approval" };
@@ -1240,7 +1318,7 @@
   const ignoredLocalDirs = new Set([
     "artifacts", "tmp", "temp", "node_modules", "dist", "build", "bin", "lib",
     "usr", "var", "etc", "home", "users", "library", "cloudstorage", "local",
-    "cache", "logs", "log", "out", "output", "intermediate", "public", "assets"
+    "cache", "logs", "log", "out", "output", "intermediate", "public", "assets", "null", "undefined", "zero", "stdin", "stdout", "stderr"
   ]);
   const sshFlagsWithArg = new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"]);
 
