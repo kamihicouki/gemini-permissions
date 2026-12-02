@@ -17,7 +17,7 @@
         <h1>Gemini Permissions</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" title="バージョンと自動更新設定">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v2.13.1</span>
+          <span id="dev-version-label">v2.14.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -36,7 +36,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.13.1</span></span>
+          <span class="g-dev-pop-ver">Gemini Permissions <span id="dev-pop-version">v2.14.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -166,7 +166,7 @@
 
       <p id="auto-approval-feedback" class="g-feedback" role="status"></p>
 
-      <!-- v2.13.1: 1ピル集約タスク整理ツールバー -->
+      <!-- v2.14.0: 1ピル集約タスク整理ツールバー -->
       <div class="g-watch-toolbar" role="toolbar" aria-label="タスク表示操作">
         <button id="watch-view-pill" type="button" class="g-view-pill" aria-expanded="false" aria-controls="watch-view-popover" title="グルーピングと並び替え">
           <span id="watch-view-pill-label">自動カテゴリ · 最新順</span>
@@ -178,6 +178,7 @@
         <select id="watch-group-by" class="g-toolbar-select" aria-label="グルーピング" hidden>
           <option value="category" data-i18n="groupAuto">分類: 自動カテゴリ</option>
           <option value="repo" data-i18n="groupRepo">分類: リポジトリ別</option>
+          <option value="desktop" data-i18n="groupDesktop">分類: 接続端末別</option>
           <option value="resource" data-i18n="groupResource">分類: Drive / 接続先別</option>
           <option value="mode" data-i18n="groupMode">分類: モード別</option>
           <option value="tag" data-i18n="groupTag">分類: タグ別</option>
@@ -473,7 +474,7 @@
       <div id="task-meta-links-list" class="g-meta-links-list"></div>
     </div>
   </div>
-  <!-- v2.13.1: body直下の固定フローティング縦ホバーメニュー（再描画ちらつき・隙間消え防止） -->
+  <!-- v2.14.0: body直下の固定フローティング縦ホバーメニュー（再描画ちらつき・隙間消え防止） -->
   <div id="floating-hover-mode-menu" class="g-floating-mode-menu" role="menu" aria-label="Permission モード選択" hidden></div>
 </body>
 </html>

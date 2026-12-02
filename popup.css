@@ -3253,3 +3253,9 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
 .g-mode-pill.is-menu-open .g-mode-pill-chev {
   transform: rotate(180deg);
 }
+
+/* ==================== v2.14.0: ローカル / デスクトップ接続チップ ==================== */
+.g-task-res-chip.is-desktop {
+  background: light-dark(#f3e8ff, #2f1f45);
+  color: light-dark(#6b21a8, #d8b4fe);
+}

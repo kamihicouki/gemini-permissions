@@ -186,5 +186,8 @@
   },
   "effortHigh": {
     "message": "高"
+  },
+  "groupDesktop": {
+    "message": "分類: 接続端末別"
   }
 }

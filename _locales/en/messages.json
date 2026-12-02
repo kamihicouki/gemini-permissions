@@ -186,5 +186,8 @@
   },
   "effortHigh": {
     "message": "High"
+  },
+  "groupDesktop": {
+    "message": "Group: Local Device"
   }
 }
