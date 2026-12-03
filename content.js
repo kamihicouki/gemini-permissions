@@ -7,8 +7,8 @@
 
   const activeAttr = "data-gemini-permissions-active";
   const wakeupEventName = "gemini-permissions:wakeup";
-  const allowLabelPattern = /^(?:allow|許可|許可する|承認|承認する|実行|実行する)$/i;
-  const rejectLabelPattern = /^(?:reject|deny|cancel|拒否|拒否する|キャンセル|却下)$/i;
+  const allowLabelPattern = /^(?:allow|allow\s+once|confirm|許可|許可する|1回だけ許可|承認|承認する|実行|実行する)$/i;
+  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|don't\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|キャンセル|却下)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
 
@@ -256,6 +256,14 @@
       .trim();
   }
 
+  function matchesButtonPattern(button, pattern) {
+    if (!button) return false;
+    const text = (button.textContent || "").replace(/\s+/g, " ").trim();
+    if (text && pattern.test(text)) return true;
+    const aria = (button.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+    return Boolean(aria && pattern.test(aria));
+  }
+
   function only(root, selector) {
     const elements = root.querySelectorAll(selector);
     return elements.length === 1 ? elements[0] : null;
@@ -270,7 +278,7 @@
       });
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|確認|許可しますか|実行しますか|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|確認|許可しますか|許可を求める|続行してもよろしいですか|実行しますか|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
 
   function collectPendingConfirmationCards() {
     const result = [];
@@ -292,7 +300,7 @@
     for (const btn of allButtons) {
       if (!isAvailable(btn)) continue;
       if (btn.closest("nav, bard-sidenav, side-navigation-content, [role='navigation'], mat-dialog-container, [role='dialog'], #gp-model-effort-bar")) continue;
-      if (!allowLabelPattern.test(buttonLabel(btn))) continue;
+      if (!matchesButtonPattern(btn, allowLabelPattern)) continue;
       // すでに Phase 1 で検出したカード内のボタンならスキップ
       let alreadyCovered = false;
       for (const existing of seen) {
@@ -300,12 +308,12 @@
       }
       if (alreadyCovered) continue;
 
-      // 最大 6 階層上へ辿り、ペアとなる Cancel/Deny ボタンを含む最小の確認カードコンテナを特定
+      // 最大 8 階層上へ辿り、ペアとなる Cancel/Deny/許可しない ボタンを含む最小の確認カードコンテナを特定
       let container = btn.parentElement;
       let matchedCard = null;
-      for (let depth = 0; depth < 6 && container && container !== root && container !== document.body; depth++) {
+      for (let depth = 0; depth < 8 && container && container !== root && container !== document.body; depth++) {
         const innerBtns = Array.from(container.querySelectorAll("button")).filter((b) => isAvailable(b));
-        const hasReject = innerBtns.some((b) => b !== btn && rejectLabelPattern.test(buttonLabel(b)));
+        const hasReject = innerBtns.some((b) => b !== btn && matchesButtonPattern(b, rejectLabelPattern));
         if (hasReject) {
           // ボタン数が過剰でないコンパクトな確認カードであることを確認
           if (innerBtns.length >= 2 && innerBtns.length <= 6) {
@@ -351,8 +359,8 @@
     }
     if (candidates.length < 2) return null;
 
-    const allowMatches = candidates.filter((btn) => allowLabelPattern.test(buttonLabel(btn)));
-    const rejectMatches = candidates.filter((btn) => rejectLabelPattern.test(buttonLabel(btn)));
+    const allowMatches = candidates.filter((btn) => matchesButtonPattern(btn, allowLabelPattern));
+    const rejectMatches = candidates.filter((btn) => matchesButtonPattern(btn, rejectLabelPattern));
     if (allowMatches.length === 1 && rejectMatches.length >= 1 && !rejectMatches.includes(allowMatches[0])) {
       return {
         allow: allowMatches[0],
@@ -368,7 +376,7 @@
         return {
           allow: primary,
           reject: secondary,
-          knownLabel: allowLabelPattern.test(buttonLabel(primary))
+          knownLabel: matchesButtonPattern(primary, allowLabelPattern)
         };
       }
     }
