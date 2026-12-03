@@ -1400,6 +1400,7 @@ function closeTaskMetaPopover() {
 function renderTaskMetaPopoverContent(conv) {
   if (!conv || !taskMetaPopover) return;
   showText(taskMetaTitleEl, conv.title);
+  if (taskMetaTitleEl) taskMetaTitleEl.title = conv.title || "";
   taskMetaPinBtn?.setAttribute("aria-pressed", String(conv.pinned === true));
   if (taskMetaPinBtn) {
     taskMetaPinBtn.textContent = conv.pinned ? "📌 ピン留め中" : "📌 ピン留め";
@@ -1517,6 +1518,7 @@ function openTaskMetaPopover(anchorEl, conv) {
   if (top + popRect.height > vh - 10 && rect.top - popRect.height - 6 >= 8) {
     top = rect.top - popRect.height - 6;
   }
+  top = Math.max(8, Math.min(top, Math.max(8, vh - popRect.height - 10)));
   taskMetaPopover.style.left = `${Math.round(left)}px`;
   taskMetaPopover.style.top = `${Math.round(top)}px`;
 }
