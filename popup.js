@@ -649,6 +649,7 @@ const uiState = {
   filterConv: "all",
   filterOutcome: "all",
   filterQuery: "",
+  watchFilterQuery: "",
   expandedConvIds: new Set(),
   usagePanelOpen: false,
   lastPayload: null
@@ -1135,6 +1136,9 @@ const watchTagFilterLabel = document.querySelector("#watch-tag-filter-label");
 const watchTagBarEl = document.querySelector("#watch-tag-bar");
 const watchMissingRowEl = document.querySelector("#watch-missing-row");
 const watchGroupedContainer = document.querySelector("#watch-grouped-container");
+const watchFilterQueryInput = document.querySelector("#watch-filter-query");
+const watchFilterCountEl = document.querySelector("#watch-filter-count");
+const watchFilterClearBtn = document.querySelector("#watch-filter-clear");
 
 const taskMetaPopover = document.querySelector("#task-meta-popover");
 const taskMetaTitleEl = document.querySelector("#task-meta-title");
@@ -1654,12 +1658,167 @@ function groupConversations(list, groupBy) {
   return Array.from(buckets.values()).sort((a, b) => a.order - b.order);
 }
 
+// ==================== v2.15.0: タスク横断検索（タイトル・本文・タグ・リソース・コマンド） ====================
+function normalizeSearchText(str) {
+  return String(str || "").normalize("NFKC").toLowerCase();
+}
+
+function tokenizeSearchQuery(rawQuery) {
+  const norm = normalizeSearchText(rawQuery).trim();
+  if (!norm) return [];
+  return Array.from(new Set(norm.split(/[\s\u3000]+/).filter(Boolean))).slice(0, 8);
+}
+
+function buildNormalizedWithIndexMap(text) {
+  const str = String(text || "");
+  let norm = "";
+  const origStarts = [];
+  const origEnds = [];
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i);
+    const charLen = cp > 0xffff ? 2 : 1;
+    const ch = str.slice(i, i + charLen);
+    const piece = ch.normalize("NFKC").toLowerCase();
+    for (let j = 0; j < piece.length; j++) {
+      origStarts.push(i);
+      origEnds.push(i + charLen);
+    }
+    norm += piece;
+    i += charLen;
+  }
+  return { norm, origStarts, origEnds };
+}
+
+function findTokenRangesInOriginal(text, tokens) {
+  if (!text || !tokens.length) return [];
+  const { norm, origStarts, origEnds } = buildNormalizedWithIndexMap(text);
+  const ranges = [];
+  for (const tok of tokens) {
+    if (!tok) continue;
+    let from = 0;
+    while (from < norm.length) {
+      const idx = norm.indexOf(tok, from);
+      if (idx < 0) break;
+      const endIdx = idx + tok.length - 1;
+      if (idx < origStarts.length && endIdx < origEnds.length) {
+        ranges.push([origStarts[idx], origEnds[endIdx]]);
+      }
+      from = idx + tok.length;
+    }
+  }
+  if (!ranges.length) return [];
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const prev = merged[merged.length - 1];
+    const cur = ranges[i];
+    if (cur[0] <= prev[1]) {
+      prev[1] = Math.max(prev[1], cur[1]);
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+
+function buildHighlightedFragment(text, tokens) {
+  const frag = document.createDocumentFragment();
+  const str = String(text || "");
+  const ranges = findTokenRangesInOriginal(str, tokens);
+  if (!ranges.length) {
+    frag.append(document.createTextNode(str));
+    return frag;
+  }
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    if (start > cursor) frag.append(document.createTextNode(str.slice(cursor, start)));
+    const mark = document.createElement("mark");
+    mark.className = "g-match-hl";
+    mark.textContent = str.slice(start, end);
+    frag.append(mark);
+    cursor = end;
+  }
+  if (cursor < str.length) frag.append(document.createTextNode(str.slice(cursor)));
+  return frag;
+}
+
+function extractMatchSnippet(sourceText, tokens, maxLen = 96) {
+  const clean = String(sourceText || "").replace(/\s+/g, " ").trim();
+  if (!clean || !tokens.length) return "";
+  const ranges = findTokenRangesInOriginal(clean, tokens);
+  if (!ranges.length) return "";
+  const [matchStart, matchEnd] = ranges[0];
+  const matchLen = Math.max(1, matchEnd - matchStart);
+  const lead = Math.min(28, Math.max(0, Math.floor((maxLen - matchLen) / 3)));
+  const start = Math.max(0, matchStart - lead);
+  const end = Math.min(clean.length, Math.max(matchEnd, start + maxLen));
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < clean.length ? "…" : "";
+  return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
+}
+
+function matchConversationQuery(conv, tokens) {
+  if (!tokens.length) return null;
+  const titleNorm = normalizeSearchText(conv.title);
+  const bodyNorm = normalizeSearchText(conv.bodyText);
+  const tagsRaw = (conv.tags || []).map((tag) => `#${tag}`).join(" ");
+  const tagsNorm = normalizeSearchText(tagsRaw);
+  const res = conv.resources || {};
+  const resParts = [
+    ...(res.desktops || []).map((d) => d.label),
+    ...(res.repos || []).map((r) => `${r.label} ${r.shortName}`),
+    ...(res.drives || []).map((d) => d.label),
+    ...(res.hosts || []).map((h) => `${h.kind} ${h.label} ${h.detail || ""}`)
+  ].filter(Boolean);
+  const resRaw = resParts.join(" · ");
+  const resNorm = normalizeSearchText(resRaw);
+  const cmdList = conv.commandTexts || [];
+  const cmdNorm = normalizeSearchText(cmdList.join(" "));
+
+  const combined = `${titleNorm} ${bodyNorm} ${tagsNorm} ${resNorm} ${cmdNorm}`;
+  for (const tok of tokens) {
+    if (!combined.includes(tok)) return null;
+  }
+
+  const matchedInTitle = tokens.some((tok) => titleNorm.includes(tok));
+  const matchedInBody = Boolean(bodyNorm) && tokens.some((tok) => bodyNorm.includes(tok));
+  const matchedInCmd = Boolean(cmdNorm) && tokens.some((tok) => cmdNorm.includes(tok));
+  const matchedInRes = Boolean(resNorm) && tokens.some((tok) => resNorm.includes(tok));
+  const matchedInTag = Boolean(tagsNorm) && tokens.some((tok) => tagsNorm.includes(tok));
+
+  let sourceLabel = "";
+  let snippet = "";
+  if (matchedInBody) {
+    sourceLabel = "本文";
+    snippet = extractMatchSnippet(conv.bodyText, tokens, 96);
+  } else if (!matchedInTitle && matchedInCmd) {
+    const hitCmd = cmdList.find((c) => tokens.some((tok) => normalizeSearchText(c).includes(tok))) || cmdList[0] || "";
+    sourceLabel = "コマンド";
+    snippet = extractMatchSnippet(hitCmd, tokens, 96);
+  } else if (!matchedInTitle && matchedInRes) {
+    sourceLabel = "リソース";
+    snippet = extractMatchSnippet(resRaw, tokens, 96);
+  } else if (!matchedInTitle && matchedInTag) {
+    sourceLabel = "タグ";
+    snippet = tagsRaw;
+  }
+
+  return {
+    tokens,
+    matchedInTitle,
+    matchedInBody,
+    sourceLabel,
+    snippet
+  };
+}
+
 function buildMergedConversations(payload) {
-  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {} } = payload;
+  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {} } = payload;
   const openMap = new Map(openTabs.map((t) => [t.id, t]));
   const countMap = new Map();
   const recentMap = new Map();
   const allHistoryMap = new Map();
+  const searchHistoryMap = new Map();
   for (const item of history) {
     if (!item.conversationId) continue;
     if (item.outcome === "click-accepted" || item.outcome === "click-unconfirmed") {
@@ -1675,6 +1834,12 @@ function buildMergedConversations(payload) {
       allBucket.push(item);
       allHistoryMap.set(item.conversationId, allBucket);
     }
+    const cmdText = item.command || item.detail || "";
+    if (cmdText) {
+      const searchBucket = searchHistoryMap.get(item.conversationId) ?? [];
+      searchBucket.push(cmdText);
+      searchHistoryMap.set(item.conversationId, searchBucket);
+    }
   }
 
   function decorate(base) {
@@ -1688,10 +1853,15 @@ function buildMergedConversations(payload) {
     const convHist = allHistoryMap.get(base.id) ?? base.recentHistory;
     const inferredRes = extractResourcesFromHistoryAndTitle(base.title, convHist);
     const resources = mergeConversationResourcesForUi(conversationResources[base.id], inferredRes);
+    const bodyEntry = conversationBodies[base.id];
+    const commandTexts = searchHistoryMap.get(base.id) ?? convHist.map((h) => h.command || h.detail || "").filter(Boolean);
     return {
       ...base,
       pinned: tax.pinned === true,
       resources,
+      bodyText: bodyEntry?.text || "",
+      bodyUpdatedAt: bodyEntry?.updatedAt || 0,
+      commandTexts,
       categoryOverride: tax.category || "auto",
       autoCategory,
       effectiveCategory,
@@ -1885,7 +2055,11 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   }
   const titleEl = document.createElement("span");
   titleEl.className = "g-conv-title";
-  titleEl.textContent = conv.title;
+  if (conv.searchMatch?.matchedInTitle) {
+    titleEl.replaceChildren(buildHighlightedFragment(conv.title, conv.searchMatch.tokens));
+  } else {
+    titleEl.textContent = conv.title;
+  }
   titleRow.append(titleEl);
 
   if (conv.id === activeConvId) {
@@ -2003,6 +2177,19 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     }
     metaWrap.append(metaRow);
     main.append(metaWrap);
+  }
+
+  if (conv.searchMatch?.snippet) {
+    const snip = document.createElement("div");
+    snip.className = "g-conv-match-snippet";
+    if (conv.searchMatch.sourceLabel) {
+      const badge = document.createElement("span");
+      badge.className = "g-match-badge";
+      badge.textContent = conv.searchMatch.sourceLabel;
+      snip.append(badge);
+    }
+    snip.append(buildHighlightedFragment(conv.searchMatch.snippet, conv.searchMatch.tokens));
+    main.append(snip);
   }
 
   const modePill = createModePillButton(conv, masterPaused);
@@ -2449,17 +2636,44 @@ function renderAutoApproval(payload) {
     }
   }
 
-  const filteredConvs = activeFilterTag === "all"
+  const tagFilteredConvs = activeFilterTag === "all"
     ? merged
     : merged.filter((c) => c.tags.includes(activeFilterTag));
+
+  const queryRaw = uiState.watchFilterQuery || "";
+  const queryTokens = tokenizeSearchQuery(queryRaw);
+  const filteredConvs = queryTokens.length === 0
+    ? tagFilteredConvs.map((c) => ({ ...c, searchMatch: null }))
+    : tagFilteredConvs
+        .map((c) => {
+          const match = matchConversationQuery(c, queryTokens);
+          return match ? { ...c, searchMatch: match } : null;
+        })
+        .filter(Boolean);
+
+  if (watchFilterCountEl) {
+    if (queryTokens.length > 0) {
+      watchFilterCountEl.textContent = `${filteredConvs.length}/${tagFilteredConvs.length}`;
+      watchFilterCountEl.hidden = false;
+    } else {
+      watchFilterCountEl.hidden = true;
+    }
+  }
+  if (watchFilterClearBtn) {
+    watchFilterClearBtn.hidden = queryRaw.length === 0;
+  }
 
   if (watchGroupedContainer) {
     if (filteredConvs.length === 0) {
       const empty = document.createElement("div");
       empty.className = "g-empty-box";
-      empty.textContent = activeFilterTag === "all"
-        ? "監視対象の会話はまだありません"
-        : `#${activeFilterTag} に一致する会話はありません`;
+      if (queryTokens.length > 0) {
+        empty.textContent = `「${queryRaw.trim()}」に一致するタスクはありません（タブ外の未閲覧会話は一度開くと本文が検索対象になります）`;
+      } else {
+        empty.textContent = activeFilterTag === "all"
+          ? "監視対象の会話はまだありません"
+          : `#${activeFilterTag} に一致する会話はありません`;
+      }
       watchGroupedContainer.replaceChildren(empty);
     } else {
       const pinnedItems = sortConversations(filteredConvs.filter((c) => c.pinned), prefs.sortBy);
@@ -3599,4 +3813,28 @@ historyFilterToggleBtn?.addEventListener("click", () => {
   historyAdvancedFilters.hidden = !nextOpen;
   historyFilterToggleBtn.classList.toggle("is-active", nextOpen);
   historyFilterToggleBtn.setAttribute("aria-expanded", String(nextOpen));
+});
+
+// ==================== v2.15.0: タスク横断フィルタ入力イベント ====================
+watchFilterQueryInput?.addEventListener("input", () => {
+  uiState.watchFilterQuery = watchFilterQueryInput.value;
+  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+});
+
+watchFilterQueryInput?.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && watchFilterQueryInput.value) {
+    event.preventDefault();
+    watchFilterQueryInput.value = "";
+    uiState.watchFilterQuery = "";
+    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+  }
+});
+
+watchFilterClearBtn?.addEventListener("click", () => {
+  if (watchFilterQueryInput) {
+    watchFilterQueryInput.value = "";
+    watchFilterQueryInput.focus();
+  }
+  uiState.watchFilterQuery = "";
+  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
 });
