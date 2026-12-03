@@ -1680,10 +1680,23 @@
   }
 
   function detectCurrentEffortFromPage() {
-    const candidates = document.querySelectorAll("header button, bard-mode-switcher button, [data-test-id*='model'] button, [aria-haspopup='menu']");
+    // 1. 開いている gem-menu 内の選択済み思考レベル（role="menuitemradio".selected かつ data-test-id なし）から本物の状態を直接読む
+    const menuItems = document.querySelectorAll(".cdk-overlay-pane gem-menu gem-menu-item[role='menuitemradio'].selected, .cdk-overlay-pane [role='menuitemradio'].selected");
+    for (const item of menuItems) {
+      if (item.getAttribute("data-test-id")?.startsWith("bard-mode-option-")) continue;
+      const txt = (item.textContent || "").replace(/\s+/g, " ").trim();
+      for (const def of effortLevels) {
+        if (def.re.test(txt)) {
+          saveStoredEffort(def.key);
+          return def.key;
+        }
+      }
+    }
+    // 2. ヘッダー／スイッチャーボタンのテキストに「低 / 標準 / 高」が含まれる場合
+    const candidates = document.querySelectorAll("[data-test-id='bard-mode-menu-button'], header button, bard-mode-switcher button");
     for (const btn of candidates) {
       const txt = (btn.textContent || "").replace(/\s+/g, " ").trim();
-      if (!txt || txt.length > 48) continue;
+      if (!txt || txt.length > 64) continue;
       if (/(?:neon|carbon|hydrogen|pro|flash|thinking)/i.test(txt)) {
         if (/(?:\s|・)(?:低|low)(?:\s|$)/i.test(txt)) return "low";
         if (/(?:\s|・)(?:高|high)(?:\s|$)/i.test(txt)) return "high";
@@ -1802,37 +1815,73 @@
     effortToastTimer = setTimeout(() => el.classList.remove("is-show"), 2000);
   }
 
-  function findEffortMenuButtonInDom(effortKey) {
+  function findThinkingLevelTriggerInOpenMenu() {
+    const direct = document.querySelector(".cdk-overlay-pane gem-menu-item[value='thinking_level']");
+    if (direct) return direct;
+    const candidates = document.querySelectorAll(".cdk-overlay-pane gem-menu-item[role='menuitem'], .cdk-overlay-pane [role='menuitem'][aria-haspopup='true']");
+    for (const el of candidates) {
+      if (el.closest(`#${effortBarId}`)) continue;
+      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+      if (/^(?:思考レベル|thinking\s*level|reasoning\s*effort)/i.test(txt)) return el;
+    }
+    return null;
+  }
+
+  function findEffortRadioInOpenMenu(effortKey) {
     const def = effortLevels.find((e) => e.key === effortKey);
     if (!def) return null;
-    const menus = document.querySelectorAll("[role='menu'], [role='listbox'], .mat-mdc-menu-panel, .cdk-overlay-pane");
-    for (const menu of menus) {
-      if (menu.id === effortBarId) continue;
-      const items = menu.querySelectorAll("button, [role='menuitem'], [role='menuitemradio'], [role='option']");
+    const tlTrigger = findThinkingLevelTriggerInOpenMenu();
+    const subId = tlTrigger?.getAttribute("aria-controls");
+    const roots = [];
+    if (subId) {
+      const sub = document.getElementById(subId);
+      if (sub) roots.push(sub);
+    }
+    roots.push(...document.querySelectorAll(".cdk-overlay-pane gem-menu, .cdk-overlay-pane [role='menu'], .cdk-overlay-pane"));
+    for (const root of roots) {
+      if (root.id === effortBarId) continue;
+      const items = root.querySelectorAll("gem-menu-item[role='menuitemradio'], [role='menuitemradio'], [role='menuitem'], button");
       for (const item of items) {
         if (item.closest(`#${effortBarId}`)) continue;
-        const rect = item.getBoundingClientRect();
-        if (rect.width === 0 || rect.height === 0) continue;
-        const txt = (item.innerText || item.textContent || "").replace(/\s+/g, " ").trim();
-        if (def.re.test(txt)) {
-          return item;
-        }
+        if (item.getAttribute("data-test-id")?.startsWith("bard-mode-option-")) continue;
+        const txt = (item.textContent || "").replace(/\s+/g, " ").trim();
+        if (def.re.test(txt)) return item;
       }
     }
     return null;
   }
 
-  function findHeaderModelSwitcherButton() {
-    const candidates = document.querySelectorAll("header button, top-bar-actions button, bard-mode-switcher button, [data-test-id*='model-switcher'] button");
-    for (const btn of candidates) {
-      const rect = btn.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0 || rect.top > 120) continue;
-      const txt = (btn.textContent || "").replace(/\s+/g, " ").trim();
-      if (/(?:neon|carbon|hydrogen|pro|flash|thinking|自動|標準|高速)/i.test(txt)) {
-        return btn;
-      }
+  function isModelMenuOpen() {
+    return Boolean(document.querySelector(".cdk-overlay-pane gem-menu"));
+  }
+
+  function findModeSwitcherButton() {
+    const candidates = Array.from(document.querySelectorAll(
+      "[data-test-id='bard-mode-menu-button'], bard-mode-switcher button"
+    ));
+    return candidates.find((b) => isAvailable(b) && b.getBoundingClientRect().width > 0) || candidates[0] || null;
+  }
+
+  async function waitForModelMenuClosed(timeoutMs = 800) {
+    const start = Date.now();
+    while (isModelMenuOpen() && Date.now() - start < timeoutMs) {
+      await new Promise((r) => setTimeout(r, 40));
     }
-    return null;
+  }
+
+  async function ensureModelMenuOpen() {
+    if (isModelMenuOpen()) return true;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const switcher = findModeSwitcherButton();
+      if (!switcher) return false;
+      switcher.click();
+      for (let i = 0; i < 6; i++) {
+        await new Promise((r) => setTimeout(r, 60));
+        if (isModelMenuOpen()) return true;
+      }
+      await new Promise((r) => setTimeout(r, 140));
+    }
+    return false;
   }
 
   async function applyModelAndEffort(modelItem, effortKey) {
@@ -1844,47 +1893,40 @@
     saveStoredEffort(effortKey);
     hideEffortBarImmediate();
 
-    // 1. If the hovered model is not yet selected, click it first
-    const alreadySelected = modelItem?.getAttribute("aria-checked") === "true" ||
-      modelItem?.getAttribute("aria-selected") === "true" ||
-      Boolean(modelItem?.querySelector("mat-icon[fonticon='check'], [data-mat-icon-name='check']"));
+    // 1. ホバーしたモデルが未選択（.selected なし）なら先にモデルを切り替えてメニューを再オープン
+    const alreadySelected = Boolean(
+      modelItem?.classList?.contains("selected") ||
+      modelItem?.getAttribute("aria-checked") === "true" ||
+      modelItem?.getAttribute("aria-selected") === "true"
+    );
 
-    // Check if an effort button is already visible inside the currently open menu
-    let effortBtn = findEffortMenuButtonInDom(effortKey);
-    if (effortBtn) {
-      if (modelItem && !alreadySelected) {
-        modelItem.click();
-        await new Promise((r) => setTimeout(r, 120));
-        effortBtn = findEffortMenuButtonInDom(effortKey) || effortBtn;
+    if (modelItem && !alreadySelected) {
+      modelItem.click();
+      await waitForModelMenuClosed(800);
+      await new Promise((r) => setTimeout(r, 160));
+      const reopened = await ensureModelMenuOpen();
+      if (!reopened) {
+        showEffortToast(ja ? `${modelName || "モデル"} に切り替えましたがメニュー再表示に失敗しました` : `Switched to ${modelName || "model"}, but failed to reopen menu`);
+        return;
       }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+
+    // 2. 広い画面幅では gem-menu-item[value="thinking_level"] が折りたたまれているため展開してから選択
+    const tlTrigger = findThinkingLevelTriggerInOpenMenu();
+    if (tlTrigger && tlTrigger.getAttribute("aria-expanded") !== "true") {
+      tlTrigger.click();
+      await new Promise((r) => setTimeout(r, 180));
+    }
+
+    const effortBtn = findEffortRadioInOpenMenu(effortKey);
+    if (effortBtn) {
       effortBtn.click();
       showEffortToast(ja ? `${modelName || "モデル"} · 思考レベル「${effortLabel}」を適用しました` : `${modelName || "Model"} · Effort set to ${effortLabel}`);
       return;
     }
 
-    // 2. Wide-screen fallback: select model first, then open top header switcher to pick effort
-    if (modelItem && !alreadySelected) {
-      modelItem.click();
-      await new Promise((r) => setTimeout(r, 160));
-    }
-
-    const headerSwitcher = findHeaderModelSwitcherButton();
-    if (headerSwitcher) {
-      headerSwitcher.click();
-      for (let attempt = 0; attempt < 8; attempt++) {
-        await new Promise((r) => setTimeout(r, 80));
-        const found = findEffortMenuButtonInDom(effortKey);
-        if (found) {
-          found.click();
-          showEffortToast(ja ? `${modelName || "モデル"} · 思考レベル「${effortLabel}」を適用しました` : `${modelName || "Model"} · Effort set to ${effortLabel}`);
-          return;
-        }
-      }
-      // Close switcher if no effort option existed for this model
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    }
-
-    showEffortToast(ja ? `${modelName || "モデル"} · 希望思考レベル「${effortLabel}」を記録しました` : `${modelName || "Model"} · Preferred effort: ${effortLabel}`);
+    showEffortToast(ja ? `${modelName || "モデル"} は思考レベル切替に対応していません` : `${modelName || "Model"} does not support effort levels`);
   }
 
   function hideEffortBarImmediate() {
@@ -1968,9 +2010,9 @@
   function findHoveredModelMenuItem(target) {
     if (!(target instanceof Element)) return null;
     if (target.closest(`#${effortBarId}`)) return null;
-    const item = target.closest("button, [role='menuitem'], [role='menuitemradio'], [role='option']");
+    const item = target.closest("gem-menu-item[role='menuitemradio'], button, [role='menuitem'], [role='menuitemradio'], [role='option']");
     if (!item) return null;
-    const menu = item.closest("[role='menu'], [role='listbox'], .mat-mdc-menu-panel, .cdk-overlay-pane");
+    const menu = item.closest("gem-menu, [role='menu'], [role='listbox'], .mat-mdc-menu-panel, .cdk-overlay-pane");
     if (!menu) return null;
     const txt = (item.innerText || item.textContent || "").replace(/\s+/g, " ").trim();
     if (!txt || txt.length > 100) return null;
