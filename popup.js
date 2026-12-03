@@ -1669,31 +1669,41 @@ function tokenizeSearchQuery(rawQuery) {
   return Array.from(new Set(norm.split(/[\s\u3000]+/).filter(Boolean))).slice(0, 8);
 }
 
+function buildNormalizedWithIndexMap(text) {
+  const str = String(text || "");
+  let norm = "";
+  const origStarts = [];
+  const origEnds = [];
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i);
+    const charLen = cp > 0xffff ? 2 : 1;
+    const ch = str.slice(i, i + charLen);
+    const piece = ch.normalize("NFKC").toLowerCase();
+    for (let j = 0; j < piece.length; j++) {
+      origStarts.push(i);
+      origEnds.push(i + charLen);
+    }
+    norm += piece;
+    i += charLen;
+  }
+  return { norm, origStarts, origEnds };
+}
+
 function findTokenRangesInOriginal(text, tokens) {
   if (!text || !tokens.length) return [];
-  const normText = normalizeSearchText(text);
-  // NFKCで長さが大きく変わらないケースでは直接インデックス対応、変わる場合はフォールバック検索
-  const directMap = normText.length === text.length;
+  const { norm, origStarts, origEnds } = buildNormalizedWithIndexMap(text);
   const ranges = [];
   for (const tok of tokens) {
     if (!tok) continue;
-    if (directMap) {
-      let from = 0;
-      while (from < normText.length) {
-        const idx = normText.indexOf(tok, from);
-        if (idx < 0) break;
-        ranges.push([idx, idx + tok.length]);
-        from = idx + tok.length;
+    let from = 0;
+    while (from < norm.length) {
+      const idx = norm.indexOf(tok, from);
+      if (idx < 0) break;
+      const endIdx = idx + tok.length - 1;
+      if (idx < origStarts.length && endIdx < origEnds.length) {
+        ranges.push([origStarts[idx], origEnds[endIdx]]);
       }
-    } else {
-      const lower = text.toLowerCase();
-      let from = 0;
-      while (from < lower.length) {
-        const idx = lower.indexOf(tok, from);
-        if (idx < 0) break;
-        ranges.push([idx, idx + tok.length]);
-        from = idx + tok.length;
-      }
+      from = idx + tok.length;
     }
   }
   if (!ranges.length) return [];
@@ -1735,22 +1745,13 @@ function buildHighlightedFragment(text, tokens) {
 function extractMatchSnippet(sourceText, tokens, maxLen = 96) {
   const clean = String(sourceText || "").replace(/\s+/g, " ").trim();
   if (!clean || !tokens.length) return "";
-  const norm = normalizeSearchText(clean);
-  let bestIdx = -1;
-  let bestTokLen = 0;
-  for (const tok of tokens) {
-    const idx = norm.indexOf(tok);
-    if (idx >= 0 && (bestIdx < 0 || idx < bestIdx)) {
-      bestIdx = idx;
-      bestTokLen = tok.length;
-    }
-  }
-  if (bestIdx < 0) return "";
-  // NFKCで長さが変わった場合の安全クランプ
-  const approxIdx = Math.min(clean.length - 1, Math.max(0, Math.round((bestIdx / Math.max(1, norm.length)) * clean.length)));
-  const lead = Math.min(28, Math.floor((maxLen - bestTokLen) / 3));
-  const start = Math.max(0, approxIdx - lead);
-  const end = Math.min(clean.length, start + maxLen);
+  const ranges = findTokenRangesInOriginal(clean, tokens);
+  if (!ranges.length) return "";
+  const [matchStart, matchEnd] = ranges[0];
+  const matchLen = Math.max(1, matchEnd - matchStart);
+  const lead = Math.min(28, Math.max(0, Math.floor((maxLen - matchLen) / 3)));
+  const start = Math.max(0, matchStart - lead);
+  const end = Math.min(clean.length, Math.max(matchEnd, start + maxLen));
   const prefix = start > 0 ? "…" : "";
   const suffix = end < clean.length ? "…" : "";
   return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
@@ -1817,6 +1818,7 @@ function buildMergedConversations(payload) {
   const countMap = new Map();
   const recentMap = new Map();
   const allHistoryMap = new Map();
+  const searchHistoryMap = new Map();
   for (const item of history) {
     if (!item.conversationId) continue;
     if (item.outcome === "click-accepted" || item.outcome === "click-unconfirmed") {
@@ -1832,6 +1834,12 @@ function buildMergedConversations(payload) {
       allBucket.push(item);
       allHistoryMap.set(item.conversationId, allBucket);
     }
+    const cmdText = item.command || item.detail || "";
+    if (cmdText) {
+      const searchBucket = searchHistoryMap.get(item.conversationId) ?? [];
+      searchBucket.push(cmdText);
+      searchHistoryMap.set(item.conversationId, searchBucket);
+    }
   }
 
   function decorate(base) {
@@ -1846,7 +1854,7 @@ function buildMergedConversations(payload) {
     const inferredRes = extractResourcesFromHistoryAndTitle(base.title, convHist);
     const resources = mergeConversationResourcesForUi(conversationResources[base.id], inferredRes);
     const bodyEntry = conversationBodies[base.id];
-    const commandTexts = convHist.map((h) => h.command || h.detail || "").filter(Boolean);
+    const commandTexts = searchHistoryMap.get(base.id) ?? convHist.map((h) => h.command || h.detail || "").filter(Boolean);
     return {
       ...base,
       pinned: tax.pinned === true,

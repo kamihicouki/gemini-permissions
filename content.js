@@ -1722,7 +1722,15 @@
       conversationId,
       text,
       charCount
-    }).catch(() => {});
+    }).then((res) => {
+      if (!res?.ok && lastBodyFingerprints.get(conversationId) === fp) {
+        lastBodyFingerprints.delete(conversationId);
+      }
+    }).catch(() => {
+      if (lastBodyFingerprints.get(conversationId) === fp) {
+        lastBodyFingerprints.delete(conversationId);
+      }
+    });
   }
 
   function scheduleResourceScan(delayMs = 1200) {

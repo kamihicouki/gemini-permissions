@@ -1357,31 +1357,41 @@ async function getConversationBodies() {
   return out;
 }
 
-async function upsertConversationBody(conversationId, incomingText, incomingCharCount = 0) {
-  const cid = extractConversationId(conversationId) || (typeof conversationId === "string" ? conversationId.trim() : "");
-  if (!cid || typeof incomingText !== "string") return { ok: false };
-  const nextEntry = normalizeConversationBodyEntry({
-    text: incomingText,
-    charCount: incomingCharCount,
-    updatedAt: Date.now()
-  });
-  if (nextEntry.text.length < 4) return { ok: false };
+let conversationBodyUpsertQueue = Promise.resolve();
 
-  const all = await getConversationBodies();
-  const prev = all[cid];
-  // ページハイドレーション途中などの極端に短い断片で既存キャッシュを上書きしない
-  if (prev && prev.text.length > 200 && nextEntry.text.length < 40) {
-    return { ok: true, skipped: true };
-  }
-  if (prev && prev.text === nextEntry.text) {
-    return { ok: true, unchanged: true };
-  }
-  all[cid] = nextEntry;
-  const entries = Object.entries(all)
-    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
-    .slice(0, maxConversationBodies);
-  await chrome.storage.local.set({ [conversationBodiesKey]: Object.fromEntries(entries) });
-  return { ok: true, length: nextEntry.text.length };
+function enqueueConversationBodyUpsert(fn) {
+  const next = conversationBodyUpsertQueue.then(fn, fn);
+  conversationBodyUpsertQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+function upsertConversationBody(conversationId, incomingText, incomingCharCount = 0) {
+  return enqueueConversationBodyUpsert(async () => {
+    const cid = extractConversationId(conversationId) || (typeof conversationId === "string" ? conversationId.trim() : "");
+    if (!cid || typeof incomingText !== "string") return { ok: false };
+    const nextEntry = normalizeConversationBodyEntry({
+      text: incomingText,
+      charCount: incomingCharCount,
+      updatedAt: Date.now()
+    });
+    if (nextEntry.text.length < 4) return { ok: false };
+
+    const all = await getConversationBodies();
+    const prev = all[cid];
+    // ページハイドレーション途中などの極端に短い断片で既存キャッシュを上書きしない
+    if (prev && prev.text.length > 200 && nextEntry.text.length < 40) {
+      return { ok: true, skipped: true };
+    }
+    if (prev && prev.text === nextEntry.text) {
+      return { ok: true, unchanged: true };
+    }
+    all[cid] = nextEntry;
+    const entries = Object.entries(all)
+      .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
+      .slice(0, maxConversationBodies);
+    await chrome.storage.local.set({ [conversationBodiesKey]: Object.fromEntries(entries) });
+    return { ok: true, length: nextEntry.text.length };
+  });
 }
 
 async function getSoundEnabled() {
