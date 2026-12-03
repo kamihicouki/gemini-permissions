@@ -1851,19 +1851,35 @@
     return null;
   }
 
+  function isModelMenuOpen() {
+    return Boolean(document.querySelector(".cdk-overlay-pane gem-menu"));
+  }
+
   function findModeSwitcherButton() {
-    return document.querySelector("[data-test-id='bard-mode-menu-button']") ||
-      document.querySelector("bard-mode-switcher button");
+    const candidates = Array.from(document.querySelectorAll(
+      "[data-test-id='bard-mode-menu-button'], bard-mode-switcher button"
+    ));
+    return candidates.find((b) => isAvailable(b) && b.getBoundingClientRect().width > 0) || candidates[0] || null;
+  }
+
+  async function waitForModelMenuClosed(timeoutMs = 800) {
+    const start = Date.now();
+    while (isModelMenuOpen() && Date.now() - start < timeoutMs) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
   }
 
   async function ensureModelMenuOpen() {
-    if (document.querySelector(".cdk-overlay-pane gem-menu")) return true;
-    const switcher = findModeSwitcherButton();
-    if (!switcher) return false;
-    switcher.click();
-    for (let i = 0; i < 8; i++) {
-      await new Promise((r) => setTimeout(r, 70));
-      if (document.querySelector(".cdk-overlay-pane gem-menu")) return true;
+    if (isModelMenuOpen()) return true;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const switcher = findModeSwitcherButton();
+      if (!switcher) return false;
+      switcher.click();
+      for (let i = 0; i < 6; i++) {
+        await new Promise((r) => setTimeout(r, 60));
+        if (isModelMenuOpen()) return true;
+      }
+      await new Promise((r) => setTimeout(r, 140));
     }
     return false;
   }
@@ -1886,9 +1902,14 @@
 
     if (modelItem && !alreadySelected) {
       modelItem.click();
-      await new Promise((r) => setTimeout(r, 200));
-      await ensureModelMenuOpen();
-      await new Promise((r) => setTimeout(r, 120));
+      await waitForModelMenuClosed(800);
+      await new Promise((r) => setTimeout(r, 160));
+      const reopened = await ensureModelMenuOpen();
+      if (!reopened) {
+        showEffortToast(ja ? `${modelName || "モデル"} に切り替えましたがメニュー再表示に失敗しました` : `Switched to ${modelName || "model"}, but failed to reopen menu`);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 80));
     }
 
     // 2. 広い画面幅では gem-menu-item[value="thinking_level"] が折りたたまれているため展開してから選択
