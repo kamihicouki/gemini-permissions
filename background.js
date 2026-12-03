@@ -7,6 +7,9 @@ const soundEnabledKey = "geminiSoundEnabled";
 const taskTaxonomyKey = "geminiTaskTaxonomy";
 const watchViewPrefsKey = "geminiWatchViewPrefs";
 const conversationResourcesKey = "geminiConversationResources";
+const conversationBodiesKey = "geminiConversationBodies";
+const maxConversationBodyChars = 16_000;
+const maxConversationBodies = 100;
 const mainBridgeScriptId = "gemini-main-page-bridge";
 const scriptChannel = "command-approval-reloader";
 const panelChannel = "command-approval-dev-panel";
@@ -1324,6 +1327,63 @@ async function upsertConversationResources(conversationId, incomingResources) {
   return { ok: true, count: all[cid].repos.length + all[cid].drives.length + all[cid].hosts.length };
 }
 
+function normalizeConversationBodyEntry(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { text: "", charCount: 0, updatedAt: 0 };
+  }
+  const text = typeof raw.text === "string"
+    ? raw.text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, " ").trim().slice(0, maxConversationBodyChars + 8)
+    : "";
+  const charCount = Number.isFinite(raw.charCount) && raw.charCount >= text.length
+    ? Math.floor(raw.charCount)
+    : text.length;
+  return {
+    text,
+    charCount,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
+  };
+}
+
+async function getConversationBodies() {
+  const data = await chrome.storage.local.get(conversationBodiesKey);
+  const raw = data[conversationBodiesKey];
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [cid, entry] of Object.entries(raw)) {
+    if (typeof cid !== "string" || !cid) continue;
+    const norm = normalizeConversationBodyEntry(entry);
+    if (norm.text) out[cid] = norm;
+  }
+  return out;
+}
+
+async function upsertConversationBody(conversationId, incomingText, incomingCharCount = 0) {
+  const cid = extractConversationId(conversationId) || (typeof conversationId === "string" ? conversationId.trim() : "");
+  if (!cid || typeof incomingText !== "string") return { ok: false };
+  const nextEntry = normalizeConversationBodyEntry({
+    text: incomingText,
+    charCount: incomingCharCount,
+    updatedAt: Date.now()
+  });
+  if (nextEntry.text.length < 4) return { ok: false };
+
+  const all = await getConversationBodies();
+  const prev = all[cid];
+  // ページハイドレーション途中などの極端に短い断片で既存キャッシュを上書きしない
+  if (prev && prev.text.length > 200 && nextEntry.text.length < 40) {
+    return { ok: true, skipped: true };
+  }
+  if (prev && prev.text === nextEntry.text) {
+    return { ok: true, unchanged: true };
+  }
+  all[cid] = nextEntry;
+  const entries = Object.entries(all)
+    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
+    .slice(0, maxConversationBodies);
+  await chrome.storage.local.set({ [conversationBodiesKey]: Object.fromEntries(entries) });
+  return { ok: true, length: nextEntry.text.length };
+}
+
 async function getSoundEnabled() {
   const data = await chrome.storage.local.get(soundEnabledKey);
   return data[soundEnabledKey] !== false;
@@ -1590,7 +1650,7 @@ function computeUsageStats(history, config) {
 }
 
 async function autoApprovalPanelState() {
-  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources] = await Promise.all([
+  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
@@ -1600,7 +1660,8 @@ async function autoApprovalPanelState() {
     getSoundEnabled(),
     getTaskTaxonomy(),
     getWatchViewPrefs(),
-    getConversationResources()
+    getConversationResources(),
+    getConversationBodies()
   ]);
 
   const openByConv = new Map();
@@ -1656,7 +1717,8 @@ async function autoApprovalPanelState() {
     soundEnabled,
     taskTaxonomy,
     watchViewPrefs,
-    conversationResources
+    conversationResources,
+    conversationBodies
   };
 }
 
@@ -1675,6 +1737,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (message.type === "conversation-links") {
         const cid = extractConversationId(message.conversationId || message.url || sender.tab?.url || "");
         return await upsertConversationResources(cid, message.resources);
+      }
+      if (message.type === "conversation-body") {
+        const cid = extractConversationId(message.conversationId || message.url || sender.tab?.url || "");
+        return await upsertConversationBody(cid, message.text, message.charCount);
       }
       if (message.type === "pending-detected") {
         if (!message.isTurbo) {

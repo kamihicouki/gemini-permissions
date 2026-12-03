@@ -45,6 +45,7 @@
   let lastStatus;
   let resourceScanTimer;
   const lastResourceFingerprints = new Map();
+  const lastBodyFingerprints = new Map();
   let evaluating = false;
   let pendingEvaluate = false;
   const observer = new MutationObserver(onDomMutation);
@@ -1638,17 +1639,105 @@
     }).catch(() => {});
   }
 
+  const MAX_BODY_CHARS = 16_000;
+  const BODY_HEAD_CHARS = 6_000;
+  const BODY_TAIL_CHARS = 10_000;
+  const bodyExcludedAncestorSel = "nav, bard-sidenav, side-navigation-content, [role='navigation'], input-area-v2, [class*='input-area'], rich-textarea, form, .cdk-overlay-container, #gp-model-effort-bar, #gp-model-effort-toast";
+  const bodyTurnSel = "user-query, .user-query-container, [data-test-id*='user-query'], model-response, .model-response-text, [data-turn-id]";
+
+  function quickBodyHash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `${str.length}:${(h >>> 0).toString(16)}`;
+  }
+
+  function cleanElementTextForIndex(el) {
+    const clone = el.cloneNode(true);
+    for (const junk of clone.querySelectorAll("style, script, svg, mat-icon, .mat-icon, .google-symbols, .material-symbols-outlined, button[aria-label], [aria-hidden='true']")) {
+      junk.remove();
+    }
+    return (clone.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function extractConversationBodyText(root) {
+    if (!root) return { text: "", charCount: 0 };
+    const chunks = [];
+    const turnEls = Array.from(root.querySelectorAll(bodyTurnSel));
+    const topTurns = turnEls.filter((el) => {
+      if (el.closest(bodyExcludedAncestorSel)) return false;
+      const parentTurn = el.parentElement?.closest(bodyTurnSel);
+      return !parentTurn || !root.contains(parentTurn);
+    });
+
+    if (topTurns.length > 0) {
+      for (const el of topTurns) {
+        const txt = cleanElementTextForIndex(el);
+        if (txt.length >= 2) chunks.push(txt);
+      }
+    } else {
+      const clone = root.cloneNode(true);
+      for (const junk of clone.querySelectorAll(`${bodyExcludedAncestorSel}, style, script, svg, mat-icon, .mat-icon, .google-symbols, .material-symbols-outlined, [aria-hidden='true']`)) {
+        junk.remove();
+      }
+      const fallbackTxt = (clone.textContent || "").replace(/\s+/g, " ").trim();
+      if (fallbackTxt.length >= 2) chunks.push(fallbackTxt);
+    }
+
+    const joined = chunks.join(" \n ").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+    const charCount = joined.length;
+    if (charCount === 0) return { text: "", charCount: 0 };
+    if (charCount <= MAX_BODY_CHARS) {
+      return { text: joined, charCount };
+    }
+    const head = joined.slice(0, BODY_HEAD_CHARS).trimEnd();
+    const tail = joined.slice(charCount - BODY_TAIL_CHARS).trimStart();
+    return { text: `${head} … ${tail}`, charCount };
+  }
+
+  function scanAndReportConversationBody() {
+    const url = currentUrl();
+    const conversationId = extractConversationId(url);
+    if (!url || !conversationId) return;
+
+    const root = document.querySelector("main, [role='main'], chat-window") || document.body;
+    if (!root) return;
+
+    const { text, charCount } = extractConversationBodyText(root);
+    if (text.length < 4) return;
+
+    const fp = quickBodyHash(text);
+    if (lastBodyFingerprints.get(conversationId) === fp) return;
+    lastBodyFingerprints.set(conversationId, fp);
+    if (lastBodyFingerprints.size > 40) {
+      lastBodyFingerprints.delete(lastBodyFingerprints.keys().next().value);
+    }
+
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "conversation-body",
+      url,
+      conversationId,
+      text,
+      charCount
+    }).catch(() => {});
+  }
+
   function scheduleResourceScan(delayMs = 1200) {
     if (resourceScanTimer !== undefined) return;
     resourceScanTimer = setTimeout(() => {
       resourceScanTimer = undefined;
       try { scanAndReportConversationResources(); } catch {}
+      try { scanAndReportConversationBody(); } catch {}
     }, delayMs);
   }
 
   const dashboardExtractTimer = setInterval(() => {
     try { extractDashboardJsonFromPage(); } catch {}
     try { scanAndReportConversationResources(); } catch {}
+    try { scanAndReportConversationBody(); } catch {}
   }, 4000);
 
   // ==================== v2.13.0: モデルホバー時のエフォート（思考レベル）選択バー ====================
