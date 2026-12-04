@@ -175,18 +175,6 @@
   "badgeClosed": {
     "message": "Closed"
   },
-  "effortLabel": {
-    "message": "Thinking"
-  },
-  "effortLow": {
-    "message": "Low"
-  },
-  "effortMedium": {
-    "message": "Medium"
-  },
-  "effortHigh": {
-    "message": "High"
-  },
   "groupDesktop": {
     "message": "Group: Local Device"
   }
