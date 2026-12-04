@@ -175,18 +175,6 @@
   "badgeClosed": {
     "message": "タブ外"
   },
-  "effortLabel": {
-    "message": "思考レベル"
-  },
-  "effortLow": {
-    "message": "低"
-  },
-  "effortMedium": {
-    "message": "標準"
-  },
-  "effortHigh": {
-    "message": "高"
-  },
   "groupDesktop": {
     "message": "分類: 接続端末別"
   }
