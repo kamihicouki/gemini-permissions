@@ -1,5 +1,15 @@
 const reloadAlarm = "gemini-check-local-build";
 const watchHeartbeatAlarm = "gemini-watch-heartbeat";
+const quotaResumeAlarm = "gemini-quota-resume";
+const quotaConfigKey = "geminiQuotaConfig";
+const quotaStateKey = "geminiQuotaState";
+const soundEnabledKey = "geminiSoundEnabled";
+const taskTaxonomyKey = "geminiTaskTaxonomy";
+const watchViewPrefsKey = "geminiWatchViewPrefs";
+const conversationResourcesKey = "geminiConversationResources";
+const conversationBodiesKey = "geminiConversationBodies";
+const maxConversationBodyChars = 16_000;
+const maxConversationBodies = 100;
 const mainBridgeScriptId = "gemini-main-page-bridge";
 const scriptChannel = "command-approval-reloader";
 const panelChannel = "command-approval-dev-panel";
@@ -245,6 +255,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
   if (alarm.name === watchHeartbeatAlarm) {
     void runWatchHeartbeat().catch(console.error);
+    return;
+  }
+  if (alarm.name === quotaResumeAlarm) {
+    void runQuotaResumeCycle().catch(console.error);
   }
 });
 
@@ -364,10 +378,30 @@ const crashReloadCooldownMs = 60_000;
 let claimQueue = Promise.resolve();
 let tabEnsureQueue = Promise.resolve();
 
+function defaultDeleteAssistConfig() {
+  return {
+    autoConfirmEnabled: false,
+    countdownSeconds: 3,
+    shortcutsEnabled: true
+  };
+}
+
+function normalizeDeleteAssistConfig(raw) {
+  const base = defaultDeleteAssistConfig();
+  if (!raw || typeof raw !== "object") return base;
+  const secs = Number(raw.countdownSeconds);
+  return {
+    autoConfirmEnabled: raw.autoConfirmEnabled === true,
+    countdownSeconds: Number.isFinite(secs) ? Math.min(10, Math.max(1, Math.round(secs))) : base.countdownSeconds,
+    shortcutsEnabled: raw.shortcutsEnabled !== false
+  };
+}
+
 function defaultAutoApprovalConfig() {
   return {
     masterPaused: false,
     autoOpenBackgroundTab: true,
+    deleteAssist: defaultDeleteAssistConfig(),
     targets: []
   };
 }
@@ -447,6 +481,7 @@ function normalizeAutoApprovalConfig(raw) {
   return {
     masterPaused: raw.masterPaused === true,
     autoOpenBackgroundTab: raw.autoOpenBackgroundTab !== false,
+    deleteAssist: normalizeDeleteAssistConfig(raw.deleteAssist),
     targets
   };
 }
@@ -975,6 +1010,9 @@ async function handleReportDecision(message, senderTab) {
       }
     }
     await chrome.storage.local.set(updates);
+    if (decision.outcome === "click-accepted") {
+      broadcastSoundCue("approved");
+    }
 
     if ((decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed") &&
         senderTab?.id !== undefined && decision.url && decision.command) {
@@ -1038,12 +1076,602 @@ async function applyConversationModeChange(message) {
   return await autoApprovalPanelState();
 }
 
+
+// ==================== 上限検知・自動再開・使用状況集計 ====================
+function defaultQuotaConfig() {
+  return {
+    autoResumeEnabled: true,
+    resumeMode: "safe", // "safe" = ①承認カード再押下＋下書き送信（既定） | "continue-prompt" = ②継続プロンプトも自動送信
+    resumePrompt: "続けてください"
+  };
+}
+
+function normalizeQuotaConfig(raw) {
+  const base = defaultQuotaConfig();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    autoResumeEnabled: raw.autoResumeEnabled !== false,
+    resumeMode: raw.resumeMode === "continue-prompt" ? "continue-prompt" : "safe",
+    resumePrompt: typeof raw.resumePrompt === "string" && raw.resumePrompt.trim()
+      ? raw.resumePrompt.trim().slice(0, 200)
+      : base.resumePrompt
+  };
+}
+
+function defaultQuotaState() {
+  return {
+    limited: false,
+    resetAt: null,
+    resetLabel: "",
+    detectedAt: null,
+    rawText: "",
+    modelLabel: "",
+    hasUsageButton: false,
+    lastClearedAt: null,
+    retryCount: 0,
+    resumedForResetAt: {},
+    draftConversations: {},
+    lastResumedAt: null,
+    lastResumeOutcome: ""
+  };
+}
+
+
+
+const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
+const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "mode", "tag", "status", "none"]);
+const validSortByModes = new Set(["recent", "count", "title"]);
+
+function defaultWatchViewPrefs() {
+  return {
+    groupBy: "category",
+    sortBy: "recent",
+    filterTag: "all",
+    collapsedGroups: []
+  };
+}
+
+function normalizeWatchViewPrefs(raw) {
+  const base = defaultWatchViewPrefs();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    groupBy: validGroupByModes.has(raw.groupBy) ? raw.groupBy : base.groupBy,
+    sortBy: validSortByModes.has(raw.sortBy) ? raw.sortBy : base.sortBy,
+    filterTag: typeof raw.filterTag === "string" && raw.filterTag.trim() ? raw.filterTag.trim() : "all",
+    collapsedGroups: Array.isArray(raw.collapsedGroups)
+      ? Array.from(new Set(raw.collapsedGroups.filter((k) => typeof k === "string" && k.length <= 80))).slice(0, 60)
+      : []
+  };
+}
+
+function normalizeTagName(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase().slice(0, 24);
+}
+
+function normalizeTaskTaxonomyEntry(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { pinned: false, category: "auto", tags: [] };
+  }
+  const tags = Array.isArray(raw.tags)
+    ? Array.from(new Set(raw.tags.map(normalizeTagName).filter(Boolean))).slice(0, 8)
+    : [];
+  return {
+    pinned: raw.pinned === true,
+    category: validTaskCategories.has(raw.category) ? raw.category : "auto",
+    tags
+  };
+}
+
+async function getTaskTaxonomy() {
+  const data = await chrome.storage.local.get(taskTaxonomyKey);
+  const raw = data[taskTaxonomyKey];
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [cid, entry] of Object.entries(raw)) {
+    if (typeof cid !== "string" || !cid) continue;
+    out[cid] = normalizeTaskTaxonomyEntry(entry);
+  }
+  return out;
+}
+
+async function getWatchViewPrefs() {
+  const data = await chrome.storage.local.get(watchViewPrefsKey);
+  return normalizeWatchViewPrefs(data[watchViewPrefsKey]);
+}
+
+function sanitizeResourceUrl(raw) {
+  if (typeof raw !== "string" || !raw.startsWith("https://")) return "";
+  try {
+    const u = new URL(raw);
+    const allowed = new Set(["github.com", "gitlab.com", "drive.google.com", "docs.google.com"]);
+    return allowed.has(u.hostname.toLowerCase()) ? u.href.slice(0, 300) : "";
+  } catch {
+    return "";
+  }
+}
+
+function normalizeConversationResourcesEntry(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { repos: [], drives: [], hosts: [], desktops: [], updatedAt: 0 };
+  }
+  const repos = Array.isArray(raw.repos)
+    ? raw.repos
+        .filter((r) => r && typeof r.key === "string" && typeof r.label === "string")
+        .map((r) => ({
+          key: r.key.slice(0, 120),
+          label: r.label.slice(0, 100),
+          shortName: String(r.shortName || r.label.split("/").pop() || r.label).slice(0, 64),
+          provider: ["github", "gitlab", "local"].includes(r.provider) ? r.provider : "local",
+          url: sanitizeResourceUrl(r.url)
+        }))
+        .slice(0, 8)
+    : [];
+  const drives = Array.isArray(raw.drives)
+    ? raw.drives
+        .filter((d) => d && typeof d.key === "string" && typeof d.label === "string")
+        .map((d) => ({
+          key: d.key.slice(0, 120),
+          kind: ["folder", "file", "doc", "sheet", "slide", "local-drive"].includes(d.kind) ? d.kind : "file",
+          label: d.label.slice(0, 80),
+          url: sanitizeResourceUrl(d.url)
+        }))
+        .slice(0, 8)
+    : [];
+  const hosts = Array.isArray(raw.hosts)
+    ? raw.hosts
+        .filter((h) => h && typeof h.key === "string" && typeof h.label === "string")
+        .map((h) => ({
+          key: h.key.slice(0, 80),
+          kind: ["ssh", "adb", "remote"].includes(h.kind) ? h.kind : "ssh",
+          label: h.label.slice(0, 64),
+          detail: typeof h.detail === "string" ? h.detail.slice(0, 80) : ""
+        }))
+        .slice(0, 6)
+    : [];
+  const desktops = Array.isArray(raw.desktops)
+    ? raw.desktops
+        .filter((d) => d && typeof d.key === "string" && typeof d.label === "string")
+        .map((d) => ({
+          key: d.key.slice(0, 80),
+          label: d.label.slice(0, 48),
+          connected: d.connected !== false
+        }))
+        .slice(0, 4)
+    : [];
+  return {
+    repos,
+    drives,
+    hosts,
+    desktops,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
+  };
+}
+
+function mergeConversationResourcesEntry(existingRaw, incomingRaw) {
+  const existing = normalizeConversationResourcesEntry(existingRaw);
+  const incoming = normalizeConversationResourcesEntry(incomingRaw);
+
+  const repoMap = new Map();
+  for (const r of [...existing.repos, ...incoming.repos]) {
+    const prev = repoMap.get(r.key);
+    if (!prev || (!prev.url && r.url)) repoMap.set(r.key, r);
+  }
+  // Drop local:<name> if github/gitlab has same shortName
+  const remoteShortNames = new Set(
+    Array.from(repoMap.values())
+      .filter((r) => r.provider !== "local")
+      .map((r) => r.shortName.toLowerCase())
+  );
+  for (const [k, r] of Array.from(repoMap.entries())) {
+    if (r.provider === "local" && remoteShortNames.has(r.shortName.toLowerCase())) {
+      repoMap.delete(k);
+    }
+  }
+
+  const driveMap = new Map();
+  for (const d of [...existing.drives, ...incoming.drives]) {
+    const prev = driveMap.get(d.key);
+    const prevGeneric = !prev || /\(.+…\)$/.test(prev.label);
+    const nextGeneric = /\(.+…\)$/.test(d.label);
+    if (!prev) {
+      driveMap.set(d.key, d);
+    } else {
+      driveMap.set(d.key, {
+        ...prev,
+        ...d,
+        label: !nextGeneric ? d.label : (prevGeneric ? d.label : prev.label),
+        url: d.url || prev.url
+      });
+    }
+  }
+
+  const hostMap = new Map();
+  for (const h of [...existing.hosts, ...incoming.hosts]) {
+    if (!hostMap.has(h.key)) hostMap.set(h.key, h);
+  }
+
+  // Desktop mount state is authoritative from the latest live DOM scan when incomingRaw.desktops is provided
+  const desktops = Array.isArray(incomingRaw?.desktops)
+    ? incoming.desktops
+    : existing.desktops;
+  return {
+    repos: Array.from(repoMap.values()).slice(0, 8),
+    drives: Array.from(driveMap.values()).slice(0, 8),
+    hosts: Array.from(hostMap.values()).slice(0, 6),
+    desktops,
+    updatedAt: Date.now()
+  };
+}
+
+async function getConversationResources() {
+  const data = await chrome.storage.local.get(conversationResourcesKey);
+  const raw = data[conversationResourcesKey];
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [cid, entry] of Object.entries(raw)) {
+    if (typeof cid !== "string" || !cid) continue;
+    out[cid] = normalizeConversationResourcesEntry(entry);
+  }
+  return out;
+}
+
+async function upsertConversationResources(conversationId, incomingResources) {
+  const cid = extractConversationId(conversationId) || (typeof conversationId === "string" ? conversationId.trim() : "");
+  if (!cid || !incomingResources || typeof incomingResources !== "object") return { ok: false };
+  const all = await getConversationResources();
+  all[cid] = mergeConversationResourcesEntry(all[cid], incomingResources);
+  // Keep latest 150 conversations
+  const entries = Object.entries(all).sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0)).slice(0, 150);
+  await chrome.storage.local.set({ [conversationResourcesKey]: Object.fromEntries(entries) });
+  return { ok: true, count: all[cid].repos.length + all[cid].drives.length + all[cid].hosts.length };
+}
+
+function normalizeConversationBodyEntry(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { text: "", charCount: 0, updatedAt: 0 };
+  }
+  const text = typeof raw.text === "string"
+    ? raw.text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, " ").trim().slice(0, maxConversationBodyChars + 8)
+    : "";
+  const charCount = Number.isFinite(raw.charCount) && raw.charCount >= text.length
+    ? Math.floor(raw.charCount)
+    : text.length;
+  return {
+    text,
+    charCount,
+    updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
+  };
+}
+
+async function getConversationBodies() {
+  const data = await chrome.storage.local.get(conversationBodiesKey);
+  const raw = data[conversationBodiesKey];
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [cid, entry] of Object.entries(raw)) {
+    if (typeof cid !== "string" || !cid) continue;
+    const norm = normalizeConversationBodyEntry(entry);
+    if (norm.text) out[cid] = norm;
+  }
+  return out;
+}
+
+let conversationBodyUpsertQueue = Promise.resolve();
+
+function enqueueConversationBodyUpsert(fn) {
+  const next = conversationBodyUpsertQueue.then(fn, fn);
+  conversationBodyUpsertQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+function upsertConversationBody(conversationId, incomingText, incomingCharCount = 0) {
+  return enqueueConversationBodyUpsert(async () => {
+    const cid = extractConversationId(conversationId) || (typeof conversationId === "string" ? conversationId.trim() : "");
+    if (!cid || typeof incomingText !== "string") return { ok: false };
+    const nextEntry = normalizeConversationBodyEntry({
+      text: incomingText,
+      charCount: incomingCharCount,
+      updatedAt: Date.now()
+    });
+    if (nextEntry.text.length < 4) return { ok: false };
+
+    const all = await getConversationBodies();
+    const prev = all[cid];
+    // ページハイドレーション途中などの極端に短い断片で既存キャッシュを上書きしない
+    if (prev && prev.text.length > 200 && nextEntry.text.length < 40) {
+      return { ok: true, skipped: true };
+    }
+    if (prev && prev.text === nextEntry.text) {
+      return { ok: true, unchanged: true };
+    }
+    all[cid] = nextEntry;
+    const entries = Object.entries(all)
+      .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
+      .slice(0, maxConversationBodies);
+    await chrome.storage.local.set({ [conversationBodiesKey]: Object.fromEntries(entries) });
+    return { ok: true, length: nextEntry.text.length };
+  });
+}
+
+async function getSoundEnabled() {
+  const data = await chrome.storage.local.get(soundEnabledKey);
+  return data[soundEnabledKey] !== false;
+}
+
+function broadcastSoundCue(kind) {
+  void getSoundEnabled().then((enabled) => {
+    if (!enabled) return;
+    chrome.runtime.sendMessage({
+      source: "gemini-sound-cue",
+      kind,
+      at: Date.now()
+    }).catch(() => {});
+  }).catch(() => {});
+}
+
+async function getQuotaConfig() {
+  const data = await chrome.storage.local.get(quotaConfigKey);
+  return normalizeQuotaConfig(data[quotaConfigKey]);
+}
+
+async function getQuotaState() {
+  const data = await chrome.storage.local.get(quotaStateKey);
+  const raw = data[quotaStateKey];
+  return raw && typeof raw === "object" ? { ...defaultQuotaState(), ...raw } : defaultQuotaState();
+}
+
+async function reconcileQuotaResumeAlarm(quotaStateArg, quotaConfigArg) {
+  const [state, qcfg] = await Promise.all([
+    quotaStateArg ? Promise.resolve(quotaStateArg) : getQuotaState(),
+    quotaConfigArg ? Promise.resolve(quotaConfigArg) : getQuotaConfig()
+  ]);
+  if (state.limited && qcfg.autoResumeEnabled && Number.isFinite(state.resetAt)) {
+    const targetWhen = Math.max(Date.now() + 5_000, state.resetAt + 15_000);
+    await chrome.alarms.create(quotaResumeAlarm, { when: targetWhen });
+  } else {
+    await chrome.alarms.clear(quotaResumeAlarm);
+  }
+}
+
+async function recordQuotaResumeHistory(tab, outcomeText, detail) {
+  const at = Date.now();
+  const url = tab?.url || "";
+  const conversationId = extractConversationId(url);
+  const [config, history] = await Promise.all([
+    getAutoApprovalConfig(),
+    getAutoApprovalHistory()
+  ]);
+  const targetEntry = config.targets.find((t) => t.id === conversationId);
+  const decision = {
+    id: crypto.randomUUID(),
+    at,
+    conversationId,
+    title: cleanGeminiTitle(tab?.title) || targetEntry?.title || (conversationId ? `会話 ${conversationId.slice(0, 8)}` : "Gemini"),
+    outcome: "quota-resumed",
+    reason: outcomeText,
+    detail,
+    url,
+    command: detail,
+    cardKey: null
+  };
+  await chrome.storage.local.set({
+    [autoApprovalLastDecisionKey]: decision,
+    [autoApprovalHistoryKey]: [decision, ...history].slice(0, maxHistoryRecords)
+  });
+}
+
+async function handleQuotaStatusUpdate(message) {
+  const [state, qcfg] = await Promise.all([getQuotaState(), getQuotaConfig()]);
+  const now = Date.now();
+  const cid = extractConversationId(message.conversationId || message.url);
+
+  const nextDrafts = { ...(state.draftConversations || {}) };
+  if (cid) {
+    if (message.hasDraft && message.draftPreview) {
+      nextDrafts[cid] = { hasDraft: true, draftPreview: String(message.draftPreview).slice(0, 60), at: now };
+    } else {
+      delete nextDrafts[cid];
+    }
+  }
+
+  let nextState = {
+    ...state,
+    draftConversations: nextDrafts,
+    hasUsageButton: Boolean(message.hasUsageButton) || state.hasUsageButton,
+    modelLabel: message.modelLabel || state.modelLabel
+  };
+
+  if (message.limited === true) {
+    const newResetAt = Number.isFinite(message.resetAt) ? message.resetAt : state.resetAt;
+    const isNewCycle = !state.limited || (newResetAt && state.resetAt && Math.abs(newResetAt - state.resetAt) > 120_000);
+    nextState = {
+      ...nextState,
+      limited: true,
+      resetAt: newResetAt,
+      resetLabel: message.resetLabel || state.resetLabel,
+      detectedAt: isNewCycle ? now : (state.detectedAt || now),
+      rawText: message.rawText || state.rawText,
+      retryCount: isNewCycle ? 0 : state.retryCount
+    };
+  } else if (state.limited) {
+    // リセット時刻を過ぎてバナーが消えた場合、上限解除へ遷移
+    const pastReset = !Number.isFinite(state.resetAt) || now >= state.resetAt - 60_000;
+    if (pastReset) {
+      nextState = {
+        ...nextState,
+        limited: false,
+        lastClearedAt: now,
+        retryCount: 0
+      };
+    }
+  }
+
+  await chrome.storage.local.set({ [quotaStateKey]: nextState });
+  await reconcileQuotaResumeAlarm(nextState, qcfg);
+  return nextState;
+}
+
+async function runQuotaResumeCycle(forceManual = false) {
+  const [config, qcfg, state, history] = await Promise.all([
+    getAutoApprovalConfig(),
+    getQuotaConfig(),
+    getQuotaState(),
+    getAutoApprovalHistory()
+  ]);
+  if (config.masterPaused) return state;
+  if (!forceManual && !qcfg.autoResumeEnabled) return state;
+
+  const tabs = await queryGeminiTasks();
+  const watchedTabs = tabs.filter((tab) => {
+    if (tab.id === undefined || tab.discarded) return false;
+    return isTargetWatching(config, extractConversationId(tab.url || tab.pendingUrl));
+  });
+
+  if (watchedTabs.length === 0) {
+    const cleared = { ...state, limited: false, lastClearedAt: Date.now(), retryCount: 0 };
+    await chrome.storage.local.set({ [quotaStateKey]: cleared });
+    await chrome.alarms.clear(quotaResumeAlarm);
+    return cleared;
+  }
+
+  const cycleKey = String(state.resetAt || state.detectedAt || "manual");
+  const resumedMap = { ...(state.resumedForResetAt || {}) };
+  const now = Date.now();
+  let anyStillLimited = false;
+  let anyResumed = false;
+  let lastOutcome = state.lastResumeOutcome || "";
+
+  // ② continue-prompt モード時の安全条件: 直近 15 分以内に承認活動があった会話、または下書きがある会話のみ対象
+  const recentlyActiveConvs = new Set(
+    history
+      .filter((item) => item.conversationId && (now - (item.at || 0)) <= 15 * 60_000)
+      .map((item) => item.conversationId)
+  );
+
+  for (const tab of watchedTabs) {
+    const cid = extractConversationId(tab.url || tab.pendingUrl);
+    if (!cid) continue;
+    if (!forceManual && resumedMap[cid] === cycleKey) continue;
+
+    const allowPromptMode = qcfg.resumeMode === "continue-prompt" &&
+      (recentlyActiveConvs.has(cid) || Boolean(state.draftConversations?.[cid]?.hasDraft));
+
+    try {
+      await injectPageBridgeIntoTab(tab.id);
+      const res = await chrome.tabs.sendMessage(tab.id, {
+        source: "gemini-auto-approval",
+        type: "quota-resume",
+        mode: allowPromptMode ? "continue-prompt" : "safe",
+        resumePrompt: qcfg.resumePrompt
+      });
+
+      if (res?.status === "still-limited") {
+        anyStillLimited = true;
+      } else if (res?.status === "resumed-approval" || res?.status === "resumed-draft" || res?.status === "resumed-prompt") {
+        resumedMap[cid] = cycleKey;
+        anyResumed = true;
+        lastOutcome = res.status;
+        const detail = res.status === "resumed-approval"
+          ? "上限リセット後に承認カードを再開しました"
+          : (res.status === "resumed-draft"
+            ? `下書きを自動送信して再開: ${res.text || ""}`
+            : `継続プロンプトを自動送信して再開: ${res.text || ""}`);
+        await recordQuotaResumeHistory(tab, res.status, detail);
+      }
+    } catch {
+      // タブ通信エラー時はスキップ
+    }
+  }
+
+  let nextState = {
+    ...state,
+    resumedForResetAt: resumedMap,
+    lastResumeOutcome: lastOutcome,
+    lastResumedAt: anyResumed ? now : state.lastResumedAt
+  };
+
+  if (anyStillLimited) {
+    const nextRetry = (state.retryCount || 0) + 1;
+    nextState.retryCount = nextRetry;
+    await chrome.storage.local.set({ [quotaStateKey]: nextState });
+    if (nextRetry <= 3 && qcfg.autoResumeEnabled) {
+      await chrome.alarms.create(quotaResumeAlarm, { when: Date.now() + 30_000 });
+    }
+  } else {
+    nextState.limited = false;
+    nextState.lastClearedAt = now;
+    nextState.retryCount = 0;
+    await chrome.storage.local.set({ [quotaStateKey]: nextState });
+    await chrome.alarms.clear(quotaResumeAlarm);
+  }
+  return nextState;
+}
+
+function computeUsageStats(history, config) {
+  const now = Date.now();
+  const oneHourAgo = now - 3_600_000;
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayMs = startOfToday.getTime();
+
+  let lastHourCount = 0;
+  let todayCount = 0;
+  let earliestTodayAt = now;
+  const todayByConv = new Map();
+  const titleMap = new Map((config?.targets ?? []).map((t) => [t.id, t.title]));
+
+  for (const item of history ?? []) {
+    if (item.outcome !== "click-accepted" && item.outcome !== "click-unconfirmed") continue;
+    const ts = item.at || 0;
+    if (ts >= oneHourAgo) lastHourCount += 1;
+    if (ts >= todayMs) {
+      todayCount += 1;
+      if (ts < earliestTodayAt) earliestTodayAt = ts;
+      if (item.conversationId) {
+        const prev = todayByConv.get(item.conversationId) ?? {
+          id: item.conversationId,
+          title: titleMap.get(item.conversationId) || item.title || item.conversationId.slice(0, 8),
+          count: 0
+        };
+        prev.count += 1;
+        todayByConv.set(item.conversationId, prev);
+      }
+    }
+  }
+
+  const elapsedHours = Math.max(1, (now - earliestTodayAt) / 3_600_000);
+  const pacePerHour = todayCount === 0 ? 0 : Math.max(lastHourCount, Math.round(todayCount / elapsedHours));
+
+  const byConversation = Array.from(todayByConv.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 4)
+    .map((entry) => ({
+      ...entry,
+      ratio: todayCount > 0 ? Math.round((entry.count / todayCount) * 100) : 0
+    }));
+
+  return {
+    lastHourCount,
+    todayCount,
+    pacePerHour,
+    byConversation
+  };
+}
+
 async function autoApprovalPanelState() {
-  const [config, history, tabs, activeTabs] = await Promise.all([
+  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
-    chrome.tabs.query({ active: true, lastFocusedWindow: true })
+    chrome.tabs.query({ active: true, lastFocusedWindow: true }),
+    getQuotaConfig(),
+    getQuotaState(),
+    getSoundEnabled(),
+    getTaskTaxonomy(),
+    getWatchViewPrefs(),
+    getConversationResources(),
+    getConversationBodies()
   ]);
 
   const openByConv = new Map();
@@ -1092,7 +1720,15 @@ async function autoApprovalPanelState() {
     config,
     history,
     openTabs: Array.from(openByConv.values()),
-    activeTab
+    activeTab,
+    quotaConfig,
+    quotaState,
+    usageStats: computeUsageStats(history, config),
+    soundEnabled,
+    taskTaxonomy,
+    watchViewPrefs,
+    conversationResources,
+    conversationBodies
   };
 }
 
@@ -1105,6 +1741,23 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (message.type === "get-config") return await getAutoApprovalConfig();
       if (message.type === "claim") return await handleClaim(message);
       if (message.type === "report-decision") return await handleReportDecision(message, sender.tab);
+      if (message.type === "quota-status") {
+        return await handleQuotaStatusUpdate(message);
+      }
+      if (message.type === "conversation-links") {
+        const cid = extractConversationId(message.conversationId || message.url || sender.tab?.url || "");
+        return await upsertConversationResources(cid, message.resources);
+      }
+      if (message.type === "conversation-body") {
+        const cid = extractConversationId(message.conversationId || message.url || sender.tab?.url || "");
+        return await upsertConversationBody(cid, message.text, message.charCount);
+      }
+      if (message.type === "pending-detected") {
+        if (!message.isTurbo) {
+          broadcastSoundCue("pending");
+        }
+        return { ok: true };
+      }
       if (message.type === "wake-watched-tabs") {
         const now = Date.now();
         if (now - lastWakePulseAt >= 250) {
@@ -1198,6 +1851,59 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         await chrome.storage.local.set({ [autoApprovalHistoryKey]: [] });
         return await autoApprovalPanelState();
       }
+      if (message.type === "set-sound-enabled") {
+        await chrome.storage.local.set({ [soundEnabledKey]: message.enabled === true });
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "update-task-taxonomy") {
+        const cid = extractConversationId(message.id || "");
+        if (!cid) throw new Error("会話 ID が不正です。");
+        const taxonomy = await getTaskTaxonomy();
+        const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
+        const patch = message.patch && typeof message.patch === "object" ? message.patch : {};
+        taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, ...patch });
+        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "update-watch-view-prefs") {
+        const current = await getWatchViewPrefs();
+        const next = normalizeWatchViewPrefs({ ...current, ...(message.prefs || {}) });
+        await chrome.storage.local.set({ [watchViewPrefsKey]: next });
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "update-delete-assist") {
+        const config = await getAutoApprovalConfig();
+        config.deleteAssist = normalizeDeleteAssistConfig({
+          ...config.deleteAssist,
+          ...(message.deleteAssist || {})
+        });
+        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        await broadcastAutoApprovalConfig(config);
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "update-quota-config") {
+        const current = await getQuotaConfig();
+        const next = normalizeQuotaConfig({ ...current, ...(message.quotaConfig || {}) });
+        await chrome.storage.local.set({ [quotaConfigKey]: next });
+        await reconcileQuotaResumeAlarm(null, next);
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "check-quota-now") {
+        await runQuotaResumeCycle(true);
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "open-gemini-usage") {
+        const tabs = await queryGeminiTasks();
+        const target = tabs.find((t) => t.active && !t.discarded) || tabs.find((t) => !t.discarded);
+        if (!target) throw new Error("開いている Gemini タブがありません。");
+        await chrome.tabs.update(target.id, { active: true });
+        await chrome.windows.update(target.windowId, { focused: true }).catch(() => {});
+        const res = await chrome.tabs.sendMessage(target.id, {
+          source: "gemini-auto-approval",
+          type: "open-usage-modal"
+        }).catch(() => ({ opened: false }));
+        return { ...(await autoApprovalPanelState()), usageModalOpened: Boolean(res?.opened) };
+      }
       throw new Error("未対応の操作です。");
     };
     void run().then(respond, (error) => respond({ error: error.message }));
@@ -1274,3 +1980,390 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 void getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config)).catch(console.error);
+
+
+// ==================== v2.8.2: Pattern A Dashboard Sync Engine ====================
+const DASHBOARD_SYNC_STORAGE_KEY = "geminiPermissionsDashboardV2";
+const DASHBOARD_POLL_ALARM = "gemini-dashboard-poll";
+let dashboardPollEpoch = 0;
+
+const DASHBOARD_DEFAULT_DATA = {
+  schema_version: "1.0.0",
+  updated_at: "2026-12-01T08:15:04+09:00",
+  collector: "gemini-drive-bridge/1.0",
+  spark_snapshot: {
+    captured_at: "2026-12-01T08:15:04+09:00",
+    schedules: [
+      {
+        id: "4168c70b-4ebc-4c59-abe2-a3eba329f835",
+        title: "ディーター・ラムスの人となりを報告",
+        trigger_description: "毎日 9:00 頃",
+        cron_hint: "0 9 * * *",
+        status: "STATUS_ACTIVE",
+        channel: "CHANNEL_GEMINI_APP",
+        channel_conversation_id: "c_9da1dfa060ae83e1"
+      }
+    ],
+    session_summary: {
+      total: 36,
+      active: 3,
+      blocked: 1,
+      completed: 32,
+      blocked_items: [
+        {
+          id: "c_cab6edf2fa15aa54",
+          title: "Gemini Permissionsの開発引き継ぎと機能拡張",
+          description: "監視タブの重複制御および処理遅延の改善"
+        }
+      ]
+    }
+  },
+  cloud_nodes: [
+    {
+      id: "hermes-worker-v3",
+      name: "Hermes (worker-v3)",
+      category: "SSH / ADB c2",
+      status: "unpolled",
+      conversation_id: "c_e33aeda581aac639",
+      jobs: [
+        { name: "paypay-c2 (15m)", schedule: "*/15 * * * *", conversation_id: "c_e33aeda581aac639" },
+        { name: "povo-c2 (00:05)", schedule: "5 0 * * *", conversation_id: "c_86c192eaeb44dd40" }
+      ]
+    },
+    {
+      id: "dokploy-migrated",
+      name: "Dokploy (migrated)",
+      category: "PPB Sheets 5m",
+      status: "unpolled",
+      conversation_id: "c_608016cbe0386265",
+      jobs: [{ name: "ppb-reconcile (5m)", schedule: "*/5 * * * *", conversation_id: "c_608016cbe0386265" }]
+    },
+    {
+      id: "cloudflare-field-finder",
+      name: "CF Workers (field-finder)",
+      category: "Gru / Minion / F3",
+      status: "unpolled",
+      conversation_id: "c_233d41d424ff8a01",
+      jobs: [{ name: "ajisai-net", schedule: "event/cron", conversation_id: "c_233d41d424ff8a01" }]
+    },
+    {
+      id: "local-canban-queue",
+      name: "Local Canban",
+      category: "Gmail [SiteMon]",
+      status: "unpolled",
+      conversation_id: "c_bbffd021ef7709f3",
+      jobs: [{ name: "sitemon-sync", schedule: "polling", conversation_id: "c_bbffd021ef7709f3" }]
+    }
+  ]
+};
+
+const DASHBOARD_DEFAULT_SETTINGS = {
+  pollMinutes: 5,
+  endpointUrl: ""
+};
+
+function normalizeScheduleItem(item, idx) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  return {
+    id: String(item.id || `sched-${idx + 1}`),
+    title: String(item.title || "無題のスケジュール"),
+    trigger_description: String(item.trigger_description || item.schedule || "未設定"),
+    cron_hint: item.cron_hint ? String(item.cron_hint) : null,
+    status: String(item.status || "STATUS_ACTIVE"),
+    channel: String(item.channel || "CHANNEL_GEMINI_APP"),
+    channel_conversation_id: item.channel_conversation_id ? String(item.channel_conversation_id) : null
+  };
+}
+
+function normalizeJobItem(item, idx) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  return {
+    name: String(item.name || `job-${idx + 1}`),
+    schedule: String(item.schedule || ""),
+    status: item.status ? String(item.status) : "unpolled",
+    conversation_id: item.conversation_id ? String(item.conversation_id) : null
+  };
+}
+
+function normalizeCloudNodeItem(item, idx) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const fallback = DASHBOARD_DEFAULT_DATA.cloud_nodes.find((d) => d.id === item.id);
+  return {
+    id: String(item.id || `node-${idx + 1}`),
+    name: String(item.name || item.id || `Node ${idx + 1}`),
+    category: String(item.category || "Cloud / Agent"),
+    status: String(item.status || "unpolled"),
+    error: item.error ? String(item.error) : null,
+    conversation_id: item.conversation_id ? String(item.conversation_id) : (fallback?.conversation_id || null),
+    url: typeof item.url === "string" && /^https?:\/\//i.test(item.url) ? item.url : null,
+    jobs: Array.isArray(item.jobs) ? item.jobs.map(normalizeJobItem).filter(Boolean) : []
+  };
+}
+
+function sanitizeDashboardPayload(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("cloud-status JSON はオブジェクトである必要があります。");
+  }
+  if (JSON.stringify(raw).length > 512 * 1024) {
+    throw new Error("JSON サイズが上限（512KB）を超えています。");
+  }
+  const spark = raw.spark_snapshot && typeof raw.spark_snapshot === "object" && !Array.isArray(raw.spark_snapshot) ? raw.spark_snapshot : {};
+  const rawSchedules = Array.isArray(spark.schedules) ? spark.schedules : (Array.isArray(raw.schedules) ? raw.schedules : []);
+  const schedules = rawSchedules.map(normalizeScheduleItem).filter(Boolean);
+  const cloudNodes = (Array.isArray(raw.cloud_nodes) ? raw.cloud_nodes : []).map(normalizeCloudNodeItem).filter(Boolean);
+
+  let sessionSummary = null;
+  if (spark.session_summary && typeof spark.session_summary === "object" && !Array.isArray(spark.session_summary)) {
+    const rawBlocked = Array.isArray(spark.session_summary.blocked_items) ? spark.session_summary.blocked_items : [];
+    sessionSummary = {
+      total: Number(spark.session_summary.total || 0),
+      active: Number(spark.session_summary.active || 0),
+      blocked: Number(spark.session_summary.blocked || 0),
+      completed: Number(spark.session_summary.completed || 0),
+      blocked_items: rawBlocked
+        .filter((b) => b && typeof b === "object" && !Array.isArray(b))
+        .map((b) => ({
+          id: String(b.id || ""),
+          title: String(b.title || b.id || "要確認タスク"),
+          description: b.description ? String(b.description) : ""
+        }))
+    };
+  }
+
+  const normalized = {
+    schema_version: String(raw.schema_version || "1.0.0"),
+    updated_at: String(raw.updated_at || new Date().toISOString()),
+    collector: String(raw.collector || "gemini-permissions-sync"),
+    spark_snapshot: {
+      captured_at: String(spark.captured_at || raw.updated_at || new Date().toISOString()),
+      schedules,
+      session_summary: sessionSummary
+    },
+    cloud_nodes: cloudNodes
+  };
+  if (JSON.stringify(normalized).length > 512 * 1024) {
+    throw new Error("正規化後の JSON サイズが上限（512KB）を超えています。");
+  }
+  return normalized;
+}
+
+function quickDigest(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+async function getDashboardSyncState() {
+  const stored = (await chrome.storage.local.get(DASHBOARD_SYNC_STORAGE_KEY))[DASHBOARD_SYNC_STORAGE_KEY];
+  if (!stored || typeof stored !== "object") {
+    return {
+      data: structuredClone(DASHBOARD_DEFAULT_DATA),
+      settings: { ...DASHBOARD_DEFAULT_SETTINGS },
+      lastSyncAt: DASHBOARD_DEFAULT_DATA.updated_at,
+      lastSyncSource: "initial_seed",
+      lastSyncError: "",
+      lastDigest: ""
+    };
+  }
+  const safeData = stored.data ? sanitizeDashboardPayload(stored.data) : structuredClone(DASHBOARD_DEFAULT_DATA);
+  return {
+    data: safeData,
+    settings: { ...DASHBOARD_DEFAULT_SETTINGS, ...(stored.settings || {}) },
+    lastSyncAt: stored.lastSyncAt || safeData.updated_at || "",
+    lastSyncSource: stored.lastSyncSource || "saved",
+    lastSyncError: stored.lastSyncError || "",
+    lastDigest: stored.lastDigest || ""
+  };
+}
+
+async function saveDashboardSyncState(nextState) {
+  await chrome.storage.local.set({ [DASHBOARD_SYNC_STORAGE_KEY]: nextState });
+  return nextState;
+}
+
+async function reconcileDashboardPollAlarm(settings) {
+  await chrome.alarms.clear(DASHBOARD_POLL_ALARM);
+  const mins = Number(settings?.pollMinutes || 0);
+  if (mins >= 1 && settings?.endpointUrl) {
+    chrome.alarms.create(DASHBOARD_POLL_ALARM, { periodInMinutes: mins });
+  }
+}
+
+async function pollDashboardEndpoint() {
+  const epoch = ++dashboardPollEpoch;
+  const initial = await getDashboardSyncState();
+  const url = String(initial.settings?.endpointUrl || "").trim();
+  if (!url) return { ...initial, lastSyncError: "" };
+  if (!/^https?:\/\//i.test(url)) {
+    const latest = await getDashboardSyncState();
+    return await saveDashboardSyncState({ ...latest, lastSyncError: "エンドポイント URL は http:// または https:// で指定してください。" });
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 5000);
+  try {
+    const res = await fetch(url, { method: "GET", signal: ac.signal, cache: "no-store", headers: { accept: "application/json" } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const parsed = sanitizeDashboardPayload(await res.json());
+    const latest = await getDashboardSyncState();
+    if (epoch !== dashboardPollEpoch || String(latest.settings?.endpointUrl || "").trim() !== url) {
+      return latest;
+    }
+    const digest = quickDigest(JSON.stringify(parsed));
+    return await saveDashboardSyncState({
+      ...latest,
+      data: parsed,
+      lastSyncAt: new Date().toISOString(),
+      lastSyncSource: "endpoint_poll",
+      lastSyncError: "",
+      lastDigest: digest
+    });
+  } catch (err) {
+    const latest = await getDashboardSyncState();
+    if (epoch !== dashboardPollEpoch) return latest;
+    const msg = err?.name === "AbortError" ? "取得タイムアウト (5s)" : (err?.message || "取得失敗");
+    return await saveDashboardSyncState({ ...latest, lastSyncError: `自動取得エラー: ${msg}` });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm?.name === DASHBOARD_POLL_ALARM) {
+    void pollDashboardEndpoint().catch(() => {});
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id !== chrome.runtime.id) return;
+  if (message?.source !== "gemini-dashboard-sync") return;
+
+  (async () => {
+    if (message.type === "get") {
+      respond(await getDashboardSyncState());
+      return;
+    }
+    if (message.type === "save-data") {
+      dashboardPollEpoch++;
+      const current = await getDashboardSyncState();
+      const parsed = sanitizeDashboardPayload(message.payload);
+      const digest = quickDigest(JSON.stringify(parsed));
+      if (message.fromGemini && digest === current.lastDigest) {
+        respond({ skipped: true, state: current });
+        return;
+      }
+      const saved = await saveDashboardSyncState({
+        ...current,
+        data: parsed,
+        lastSyncAt: new Date().toISOString(),
+        lastSyncSource: message.fromGemini ? "gemini_auto_extract" : "manual_import",
+        lastSyncError: "",
+        lastDigest: digest
+      });
+      respond({ saved: true, state: saved });
+      return;
+    }
+    if (message.type === "reset-data") {
+      dashboardPollEpoch++;
+      const current = await getDashboardSyncState();
+      const reset = await saveDashboardSyncState({
+        ...current,
+        data: structuredClone(DASHBOARD_DEFAULT_DATA),
+        lastSyncAt: DASHBOARD_DEFAULT_DATA.updated_at,
+        lastSyncSource: "initial_seed",
+        lastSyncError: "",
+        lastDigest: ""
+      });
+      respond(reset);
+      return;
+    }
+    if (message.type === "save-settings") {
+      dashboardPollEpoch++;
+      const current = await getDashboardSyncState();
+      const pollMinutes = [0, 1, 5, 15].includes(Number(message.pollMinutes)) ? Number(message.pollMinutes) : 5;
+      const endpointUrl = String(message.endpointUrl || "").trim();
+      const next = await saveDashboardSyncState({
+        ...current,
+        settings: { pollMinutes, endpointUrl },
+        lastSyncError: ""
+      });
+      await reconcileDashboardPollAlarm(next.settings);
+      respond(next);
+      return;
+    }
+    if (message.type === "poll-now") {
+      respond(await pollDashboardEndpoint());
+      return;
+    }
+    if (message.type === "open-conversation") {
+      if (typeof message.tabId === "number") {
+        try {
+          const tab = await chrome.tabs.update(message.tabId, { active: true });
+          if (tab?.windowId != null) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+          respond({ opened: true, reused: true });
+          return;
+        } catch {}
+      }
+      if (typeof message.url === "string" && /^https?:\/\//i.test(message.url)) {
+        const tabs = await chrome.tabs.query({});
+        const existingUrl = tabs.find((t) => t.url === message.url);
+        if (existingUrl) {
+          await chrome.tabs.update(existingUrl.id, { active: true });
+          if (existingUrl.windowId != null) await chrome.windows.update(existingUrl.windowId, { focused: true }).catch(() => {});
+          respond({ opened: true, reused: true });
+        } else {
+          await chrome.tabs.create({ url: message.url, active: true });
+          respond({ opened: true, reused: false });
+        }
+        return;
+      }
+      const rawId = String(message.conversationId || "").trim().replace(/^c_/, "");
+      const targetUrl = rawId ? `https://gemini.google.com/app/${rawId}` : "https://gemini.google.com/app";
+      const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
+      const existing = rawId ? tabs.find((t) => String(t.url || "").includes(rawId)) : null;
+      if (existing) {
+        await chrome.tabs.update(existing.id, { active: true });
+        if (existing.windowId != null) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+        respond({ opened: true, reused: true });
+      } else {
+        await chrome.tabs.create({ url: targetUrl, active: true });
+        respond({ opened: true, reused: false });
+      }
+      return;
+    }
+    if (message.type === "request-gemini-sync") {
+      const promptText = [
+        "Google Drive の canban/status/cloud-status.json と現在の Spark スケジュール・セッション一覧を統合し、",
+        "最新スナップショット JSON のみを次のマーカーで囲んで出力してください（Chrome拡張が自動取り込みします）：",
+        "---CLOUD_STATUS_JSON_START---",
+        "{ ... }",
+        "---CLOUD_STATUS_JSON_END---"
+      ].join("\n");
+      const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
+      let tab = tabs.find((t) => t.active) || tabs[0];
+      if (tab) {
+        await chrome.tabs.update(tab.id, { active: true });
+        if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        try {
+          const fillRes = await chrome.tabs.sendMessage(tab.id, {
+            source: "gemini-dashboard-sync",
+            type: "fill-sync-prompt",
+            prompt: promptText
+          });
+          respond({ ok: true, filled: Boolean(fillRes?.filled), prompt: promptText });
+          return;
+        } catch {
+          respond({ ok: true, filled: false, prompt: promptText });
+          return;
+        }
+      }
+      await chrome.tabs.create({ url: "https://gemini.google.com/app", active: true });
+      respond({ ok: true, filled: false, createdTab: true, prompt: promptText });
+    }
+  })().catch((err) => respond({ error: err?.message || "Dashboard sync error" }));
+  return true;
+});
+
+void getDashboardSyncState().then((s) => reconcileDashboardPollAlarm(s.settings)).catch(() => {});

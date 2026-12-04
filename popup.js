@@ -553,7 +553,7 @@ function queueDashboardRefresh() {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && "dashboardEnabled" in changes) queueDashboardRefresh();
-  if (area === "local" && ("autoApprovalConfig" in changes || "autoApprovalHistory" in changes)) {
+  if (area === "local" && ("autoApprovalConfig" in changes || "autoApprovalHistory" in changes || "geminiConversationResources" in changes)) {
     void refreshAutoApproval();
   }
   if (area === "local" && ("devReloadEnabled" in changes || "lastActivated" in changes || "lastReload" in changes)) {
@@ -585,7 +585,35 @@ const masterBtn = document.querySelector("#auto-approval-master");
 const masterIcon = document.querySelector("#auto-approval-master-icon");
 const masterLabel = document.querySelector("#auto-approval-master-label");
 const tabWatchBtn = document.querySelector("#tab-watch");
+const usageStripBtn = document.querySelector("#usage-strip");
+const usageStripDot = document.querySelector("#usage-strip-dot");
+const usageStripText = document.querySelector("#usage-strip-text");
+const usageStripSub = document.querySelector("#usage-strip-sub");
+const usageStripActLabel = document.querySelector("#usage-strip-act-label");
+const usagePanelEl = document.querySelector("#usage-panel");
+const openGeminiUsageBtn = document.querySelector("#open-gemini-usage");
+const usageLimitBannerEl = document.querySelector("#usage-limit-banner");
+const usageLimitTitleEl = document.querySelector("#usage-limit-title");
+const usageLimitCountdownEl = document.querySelector("#usage-limit-countdown");
+const usageLimitProgressEl = document.querySelector("#usage-limit-progress");
+const quotaCheckNowBtn = document.querySelector("#quota-check-now");
+const kpiLastHourEl = document.querySelector("#kpi-last-hour");
+const kpiTodayEl = document.querySelector("#kpi-today");
+const kpiPaceEl = document.querySelector("#kpi-pace");
+const usageBreakdownBox = document.querySelector("#usage-breakdown-box");
+const usageBreakdownList = document.querySelector("#usage-breakdown-list");
+const quotaAutoResumeSwitch = document.querySelector("#quota-auto-resume");
+const resumeModeBtns = Array.from(document.querySelectorAll("[data-resume-mode]"));
+const resumePromptWrap = document.querySelector("#resume-prompt-wrap");
+const quotaResumePromptInput = document.querySelector("#quota-resume-prompt");
+const tabDashboardBtn = document.querySelector("#tab-dashboard");
+const tabDashboardBadge = document.querySelector("#tab-dashboard-badge");
+const panelDashboard = document.querySelector("#panel-dashboard");
 const tabLogsBtn = document.querySelector("#tab-logs");
+const tabSettingsBtn = document.querySelector("#tab-settings");
+const panelSettings = document.querySelector("#panel-settings");
+const addCardEl = document.querySelector("#auto-approval-add-card");
+const watchAddToggleBtn = document.querySelector("#watch-add-toggle");
 const tabWatchBadge = document.querySelector("#tab-watch-badge");
 const tabLogsBadge = document.querySelector("#tab-logs-badge");
 const panelWatch = document.querySelector("#panel-watch");
@@ -621,7 +649,9 @@ const uiState = {
   filterConv: "all",
   filterOutcome: "all",
   filterQuery: "",
+  watchFilterQuery: "",
   expandedConvIds: new Set(),
+  usagePanelOpen: false,
   lastPayload: null
 };
 
@@ -703,20 +733,273 @@ function openModeMenu(anchorEl, conv) {
   modeMenuEl.style.top = `${Math.round(top)}px`;
 }
 
+function createTachometerSvg(modeKey, size = 14) {
+  const cfg = {
+    review:  { arc: "M 4.5 16.5 A 8.5 8.5 0 0 1 5.2 12.2", x2: "7.4",  y2: "14.3" },
+    default: { arc: "M 4.5 16.5 A 8.5 8.5 0 0 1 9.5 6.8",  x2: "9.2",  y2: "10.2" },
+    auto:    { arc: "M 4.5 16.5 A 8.5 8.5 0 0 1 16.8 8.2", x2: "15.6", y2: "10.4" },
+    turbo:   { arc: "M 4.5 16.5 A 8.5 8.5 0 1 1 19.5 16.5", x2: "17.5", y2: "14.0" }
+  }[modeKey] ?? { arc: "M 4.5 16.5 A 8.5 8.5 0 0 1 5.2 12.2", x2: "7.4", y2: "14.3" };
+
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const bgArc = document.createElementNS(ns, "path");
+  bgArc.setAttribute("d", "M 4.5 16.5 A 8.5 8.5 0 1 1 19.5 16.5");
+  bgArc.setAttribute("opacity", "0.26");
+
+  const fgArc = document.createElementNS(ns, "path");
+  fgArc.setAttribute("d", cfg.arc);
+  fgArc.setAttribute("stroke-width", "2.4");
+
+  const needle = document.createElementNS(ns, "line");
+  needle.setAttribute("x1", "12");
+  needle.setAttribute("y1", "16");
+  needle.setAttribute("x2", cfg.x2);
+  needle.setAttribute("y2", cfg.y2);
+  needle.setAttribute("stroke-width", "2.2");
+
+  const hub = document.createElementNS(ns, "circle");
+  hub.setAttribute("cx", "12");
+  hub.setAttribute("cy", "16");
+  hub.setAttribute("r", "1.5");
+  hub.setAttribute("fill", "currentColor");
+  hub.setAttribute("stroke", "none");
+
+  svg.append(bgArc, fgArc, needle, hub);
+  return svg;
+}
+
+function createCheckSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "g-agy-chk");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const pl = document.createElementNS(ns, "polyline");
+  pl.setAttribute("points", "4.5 10.5 8.5 14.5 15.5 6.5");
+  svg.append(pl);
+  return svg;
+}
+
+function getHoverModeOptions() {
+  return [
+    { key: "review",  title: "Request Review", pill: "Review",  desc: t("modeReviewDesc",  "Every command requires approval."),         enabled: true },
+    { key: "default", title: "Default",        pill: "Default", desc: t("modeDefaultDesc", "Ask before sensitive operations."),         enabled: false },
+    { key: "auto",    title: "Auto",           pill: "Auto",    desc: t("modeAutoDesc",    "Automatically decide if commands run."),    enabled: false },
+    { key: "turbo",   title: "Turbo",          pill: "Turbo",   desc: t("modeTurboDesc",   "Run all commands without restrictions."),   enabled: true }
+  ];
+}
+
+const floatingModeMenuEl = document.querySelector("#floating-hover-mode-menu");
+const floatingModeState = {
+  open: false,
+  convId: "",
+  anchorEl: null,
+  closeTimer: null
+};
+
+function cancelFloatingModeClose() {
+  if (floatingModeState.closeTimer !== null) {
+    clearTimeout(floatingModeState.closeTimer);
+    floatingModeState.closeTimer = null;
+  }
+}
+
+function closeFloatingModeMenuImmediate() {
+  cancelFloatingModeClose();
+  if (floatingModeState.anchorEl) {
+    floatingModeState.anchorEl.classList.remove("is-menu-open");
+    floatingModeState.anchorEl.setAttribute("aria-expanded", "false");
+  }
+  floatingModeState.open = false;
+  floatingModeState.convId = "";
+  floatingModeState.anchorEl = null;
+  if (floatingModeMenuEl) floatingModeMenuEl.hidden = true;
+}
+
+function scheduleFloatingModeClose(delayMs = 240) {
+  cancelFloatingModeClose();
+  floatingModeState.closeTimer = setTimeout(() => {
+    closeFloatingModeMenuImmediate();
+  }, delayMs);
+}
+
+function positionFloatingModeMenu(anchorEl) {
+  if (!floatingModeMenuEl || !anchorEl) return;
+  const rect = anchorEl.getBoundingClientRect();
+  const menuRect = floatingModeMenuEl.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = document.documentElement.clientHeight || window.innerHeight;
+  const width = menuRect.width || 256;
+  const height = menuRect.height || 228;
+
+  let left = rect.right - width;
+  if (left < 10) left = 10;
+  if (left + width > vw - 10) left = Math.max(10, vw - width - 10);
+
+  // Gap is tight (2px) so pointer moves smoothly; flip up only when bottom lacks room
+  let top = rect.bottom + 2;
+  if (top + height > vh - 8 && rect.top - height - 2 >= 8) {
+    top = rect.top - height - 2;
+  }
+  floatingModeMenuEl.style.left = `${Math.round(left)}px`;
+  floatingModeMenuEl.style.top = `${Math.round(top)}px`;
+}
+
+function openFloatingModeMenu(anchorEl, conv) {
+  if (!floatingModeMenuEl || !anchorEl || !conv) return;
+  cancelFloatingModeClose();
+  setDevPopoverOpen(false);
+  closeTaskMetaPopover();
+
+  const alreadySame = floatingModeState.open && floatingModeState.convId === conv.id;
+  if (floatingModeState.anchorEl && floatingModeState.anchorEl !== anchorEl) {
+    floatingModeState.anchorEl.classList.remove("is-menu-open");
+    floatingModeState.anchorEl.setAttribute("aria-expanded", "false");
+  }
+
+  floatingModeState.open = true;
+  floatingModeState.convId = conv.id;
+  floatingModeState.anchorEl = anchorEl;
+  anchorEl.classList.add("is-menu-open");
+  anchorEl.setAttribute("aria-expanded", "true");
+
+  if (!alreadySame || floatingModeMenuEl.hidden) {
+    const mode = conv.mode || (conv.watching ? "turbo" : "review");
+    const options = getHoverModeOptions();
+    const nodes = options.map((opt) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.setAttribute("role", "menuitemradio");
+      item.dataset.permMode = opt.key;
+      item.className = "g-agy-opt" + (mode === opt.key ? " is-active" : "");
+
+      const left = document.createElement("span");
+      left.className = "g-agy-opt-left";
+
+      const iconBox = document.createElement("span");
+      iconBox.className = "g-agy-opt-icon";
+      iconBox.append(createTachometerSvg(opt.key, 15));
+
+      const textWrap = document.createElement("span");
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "g-agy-opt-title";
+      titleSpan.textContent = opt.title;
+      if (!opt.enabled) {
+        const soon = document.createElement("span");
+        soon.className = "g-soon-badge";
+        soon.textContent = t("badgeSoon", "Soon");
+        titleSpan.append(soon);
+      }
+      const descSpan = document.createElement("span");
+      descSpan.className = "g-agy-opt-desc";
+      descSpan.textContent = opt.desc;
+      textWrap.append(titleSpan, descSpan);
+
+      left.append(iconBox, textWrap);
+      item.append(left);
+
+      if (mode === opt.key) {
+        item.append(createCheckSvg());
+      } else {
+        const spacer = document.createElement("span");
+        spacer.className = "g-agy-chk";
+        item.append(spacer);
+      }
+
+      if (!opt.enabled) {
+        item.disabled = true;
+        item.setAttribute("aria-disabled", "true");
+      } else {
+        item.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          closeFloatingModeMenuImmediate();
+          if (mode === opt.key) return;
+          try {
+            const nextPayload = await autoApprovalAction("set-conversation-mode", {
+              id: conv.id,
+              url: conv.url,
+              title: conv.title,
+              mode: opt.key
+            });
+            renderAutoApproval(nextPayload);
+            showText(
+              autoFeedback,
+              opt.key === "turbo"
+                ? `「${conv.title}」を Turbo に設定しました。`
+                : `「${conv.title}」を Request Review に設定しました。`
+            );
+          } catch (error) {
+            showText(autoFeedback, error.message);
+          }
+        });
+      }
+      return item;
+    });
+    floatingModeMenuEl.replaceChildren(...nodes);
+    floatingModeMenuEl.hidden = false;
+  }
+  positionFloatingModeMenu(anchorEl);
+}
+
+floatingModeMenuEl?.addEventListener("mouseenter", () => {
+  cancelFloatingModeClose();
+});
+floatingModeMenuEl?.addEventListener("mouseleave", () => {
+  scheduleFloatingModeClose(220);
+});
+floatingModeMenuEl?.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+window.addEventListener("scroll", () => {
+  if (floatingModeState.open && floatingModeState.anchorEl && document.contains(floatingModeState.anchorEl)) {
+    positionFloatingModeMenu(floatingModeState.anchorEl);
+  }
+}, true);
+
 function createModePillButton(conv, masterPaused) {
   const mode = conv.mode || (conv.watching ? "turbo" : "review");
   const isTurbo = mode === "turbo";
+  const options = getHoverModeOptions();
+  const currentOpt = options.find((o) => o.key === mode) ?? options[0];
+
+  const wrap = document.createElement("div");
+  wrap.className = "g-hover-mode";
+
   const pill = document.createElement("button");
   pill.type = "button";
+  pill.dataset.mode = mode;
   pill.className = "g-mode-pill " +
     (isTurbo ? "is-turbo" : "is-review") +
     (isTurbo && masterPaused ? " is-paused" : "");
   pill.setAttribute("aria-haspopup", "menu");
-  pill.setAttribute("aria-expanded", "false");
-  pill.title = "Permission モードを選択";
+  pill.setAttribute("aria-expanded", String(floatingModeState.open && floatingModeState.convId === conv.id));
+  if (floatingModeState.open && floatingModeState.convId === conv.id) {
+    pill.classList.add("is-menu-open");
+    floatingModeState.anchorEl = pill;
+  }
 
+  const pillLeft = document.createElement("span");
+  pillLeft.className = "g-mode-pill-left";
+  pillLeft.append(createTachometerSvg(mode, 14));
   const label = document.createElement("span");
-  label.textContent = isTurbo ? "⚡ Turbo" : "Review";
+  label.textContent = currentOpt.pill;
+  pillLeft.append(label);
 
   const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   chev.setAttribute("viewBox", "0 0 20 20");
@@ -729,13 +1012,34 @@ function createModePillButton(conv, masterPaused) {
   path.setAttribute("d", "M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z");
   chev.append(path);
 
-  pill.append(label, chev);
+  pill.append(pillLeft, chev);
+
+  pill.addEventListener("mouseenter", () => {
+    openFloatingModeMenu(pill, conv);
+  });
+  pill.addEventListener("mouseleave", () => {
+    scheduleFloatingModeClose(240);
+  });
   pill.addEventListener("click", (event) => {
     event.stopPropagation();
-    openModeMenu(pill, conv);
+    if (floatingModeState.open && floatingModeState.convId === conv.id) {
+      closeFloatingModeMenuImmediate();
+    } else {
+      openFloatingModeMenu(pill, conv);
+    }
   });
-  return pill;
+
+  wrap.append(pill);
+  return wrap;
 }
+
+document.addEventListener("click", () => {
+  closeFloatingModeMenuImmediate();
+  if (watchViewPopover && !watchViewPopover.hidden) {
+    watchViewPopover.hidden = true;
+    watchViewPillBtn?.setAttribute("aria-expanded", "false");
+  }
+});
 
 modeMenuEl?.addEventListener("click", (event) => {
   event.stopPropagation();
@@ -797,19 +1101,724 @@ function setUiTab(tab) {
   closeModeMenu();
   uiState.activeTab = tab;
   const isWatch = tab === "watch";
+  const isDashboard = tab === "dashboard";
+  const isLogs = tab === "logs";
+  const isSettings = tab === "settings";
   panelWatch.hidden = !isWatch;
-  panelLogs.hidden = isWatch;
+  if (panelDashboard) panelDashboard.hidden = !isDashboard;
+  panelLogs.hidden = !isLogs;
+  if (panelSettings) panelSettings.hidden = !isSettings;
   tabWatchBtn.classList.toggle("is-active", isWatch);
-  tabLogsBtn.classList.toggle("is-active", !isWatch);
+  tabDashboardBtn?.classList.toggle("is-active", isDashboard);
+  tabLogsBtn.classList.toggle("is-active", isLogs);
+  tabSettingsBtn?.classList.toggle("is-active", isSettings);
   tabWatchBtn.setAttribute("aria-selected", String(isWatch));
-  tabLogsBtn.setAttribute("aria-selected", String(!isWatch));
+  tabDashboardBtn?.setAttribute("aria-selected", String(isDashboard));
+  tabLogsBtn.setAttribute("aria-selected", String(isLogs));
+  tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
+  if (isDashboard) renderDashboardTab();
+}
+
+
+// ==================== v2.10.0: 案C 自動タクソノミー・ソート・グルーピングエンジン ====================
+const watchGroupBySelect = document.querySelector("#watch-group-by");
+const watchViewPillBtn = document.querySelector("#watch-view-pill");
+const watchViewPillLabel = document.querySelector("#watch-view-pill-label");
+const watchViewPopover = document.querySelector("#watch-view-popover");
+const watchViewGroupChips = document.querySelector("#watch-view-group-chips");
+const watchViewSortChips = document.querySelector("#watch-view-sort-chips");
+const historyFilterToggleBtn = document.querySelector("#history-filter-toggle");
+const historyAdvancedFilters = document.querySelector("#history-advanced-filters");
+const resumeModesWrap = document.querySelector("#resume-modes-wrap");
+const watchSortBySelect = document.querySelector("#watch-sort-by");
+const watchTagFilterToggle = document.querySelector("#watch-tag-filter-toggle");
+const watchTagFilterLabel = document.querySelector("#watch-tag-filter-label");
+const watchTagBarEl = document.querySelector("#watch-tag-bar");
+const watchMissingRowEl = document.querySelector("#watch-missing-row");
+const watchGroupedContainer = document.querySelector("#watch-grouped-container");
+const watchFilterQueryInput = document.querySelector("#watch-filter-query");
+const watchFilterCountEl = document.querySelector("#watch-filter-count");
+const watchFilterClearBtn = document.querySelector("#watch-filter-clear");
+
+const taskMetaPopover = document.querySelector("#task-meta-popover");
+const taskMetaTitleEl = document.querySelector("#task-meta-title");
+const taskMetaPinBtn = document.querySelector("#task-meta-pin");
+const taskMetaCatBtns = Array.from(document.querySelectorAll("[data-meta-cat]"));
+const taskMetaTagsList = document.querySelector("#task-meta-tags-list");
+const taskMetaTagForm = document.querySelector("#task-meta-tag-form");
+const taskMetaTagInput = document.querySelector("#task-meta-tag-input");
+const taskMetaLinksList = document.querySelector("#task-meta-links-list");
+
+const taskMetaState = {
+  open: false,
+  anchorEl: null,
+  targetConv: null,
+  tagBarOpen: false
+};
+
+const categoryMetaMap = {
+  dev: { label: "開発 · Dev", order: 1 },
+  ops: { label: "運用・自動化 · Ops", order: 2 },
+  research: { label: "リサーチ · Research", order: 3 },
+  other: { label: "その他 · Other", order: 4 }
+};
+
+const autoTagRules = [
+  { tag: "hermes", pattern: /hermes|エルメス/i },
+  { tag: "field-finder", pattern: /field[\s-]?finder|あじさい/i },
+  { tag: "gemini-ext", pattern: /gemini\s*permissions|拡張機能/i },
+  { tag: "android", pattern: /adb|android|c2\s*android/i },
+  { tag: "povo", pattern: /povo/i },
+  { tag: "spark", pattern: /spark|タスク可視化/i },
+  { tag: "sdw", pattern: /super\s*doubles/i },
+  { tag: "wordpress", pattern: /wordpress/i },
+  { tag: "design", pattern: /dieter\s*rams|ラムス|braun|ui/i }
+];
+
+function inferAutoCategory(title, recentHistory = []) {
+  const cmdSample = recentHistory.map((h) => h.command || "").join(" ");
+  const hay = `${title || ""} ${cmdSample}`;
+  if (/(adb|ssh|docker|hermes|povo|cron|deploy|server|worker|backup|relay)|プラグイン|端末|接続|自動化|運用|サーバー|バックアップ/i.test(hay)) {
+    return "ops";
+  }
+  if (/(git|pr|build|repo|flag|api|bug|fix|css|html|js|ts|chrome|extension|permissions|field.?finder|doubles|kanban|canban|sdk|mcp)|開発|実装|最適化|リポジトリ|フラグ|拡張|リリース|修正|引き継ぎ|可視化/i.test(hay)) {
+    return "dev";
+  }
+  if (/(research|analysis|survey|doc|spec|architecture|design|compare|wordpress)|調査|比較|可能性|互換|人物|設計|検討|まとめ|整理|構成|分析/i.test(hay)) {
+    return "research";
+  }
+  return "other";
+}
+
+function inferAutoTags(title, recentHistory = [], category = "other") {
+  const cmdSample = recentHistory.map((h) => h.command || "").join(" ");
+  const hay = `${title || ""} ${cmdSample}`;
+  const tags = [];
+  for (const rule of autoTagRules) {
+    if (rule.pattern.test(hay)) {
+      tags.push(rule.tag);
+      if (tags.length >= 2) break;
+    }
+  }
+  if (tags.length === 0 && category !== "other") {
+    tags.push(category);
+  }
+  return tags;
+}
+
+// ==================== v2.11.0: リポジトリ・Google Drive・接続先解析エンジン ====================
+const knownRepoTitleRules = [
+  { pattern: /gemini\s*permissions/i, key: "github:kamihicouki/gemini-permissions", label: "kamihicouki/gemini-permissions", shortName: "gemini-permissions", provider: "github", url: "https://github.com/kamihicouki/gemini-permissions" },
+  { pattern: /field[\s-]?finder/i, key: "github:kamihicouki/field-finder", label: "kamihicouki/field-finder", shortName: "field-finder", provider: "github", url: "https://github.com/kamihicouki/field-finder" },
+  { pattern: /super\s*doubles/i, key: "gitlab:solutus/super-doubles-world", label: "solutus/super-doubles-world", shortName: "super-doubles-world", provider: "gitlab", url: "https://gitlab.com/solutus/super-doubles-world" }
+];
+const popupIgnoredLocalDirs = new Set([
+  "artifacts", "tmp", "temp", "node_modules", "dist", "build", "bin", "lib",
+  "usr", "var", "etc", "home", "users", "library", "cloudstorage", "local", "cache", "null", "undefined", "zero", "stdin", "stdout", "stderr"
+]);
+const popupSshFlagsWithArg = new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"]);
+
+function extractResourcesFromHistoryAndTitle(title, historyItems = []) {
+  const repoMap = new Map();
+  const driveMap = new Map();
+  const hostMap = new Map();
+
+  function addRepo(provider, owner, repo, url) {
+    if (provider === "local") {
+      const clean = String(repo || "").trim().replace(/\.git$/i, "");
+      if (!clean || clean.length < 2 || popupIgnoredLocalDirs.has(clean.toLowerCase())) return;
+      for (const existing of repoMap.values()) {
+        if (existing.shortName.toLowerCase() === clean.toLowerCase()) return;
+      }
+      const key = `local:${clean.toLowerCase()}`;
+      if (!repoMap.has(key)) repoMap.set(key, { key, label: clean, shortName: clean, provider: "local", url: "" });
+      return;
+    }
+    const o = String(owner || "").trim();
+    const r = String(repo || "").trim().replace(/\.git$/i, "").replace(/[),.;:`'"\]}]+$/g, "");
+    if (!o || !r) return;
+    const key = `${provider}:${o.toLowerCase()}/${r.toLowerCase()}`;
+    repoMap.set(key, { key, label: `${o}/${r}`, shortName: r, provider, url: url || `https://${provider}.com/${o}/${r}` });
+    repoMap.delete(`local:${r.toLowerCase()}`);
+  }
+
+  function addDrive(kind, idOrPath, label, url) {
+    if (!idOrPath) return;
+    const key = `${kind}:${idOrPath}`;
+    if (!driveMap.has(key)) driveMap.set(key, { key, kind, label, url: url || "" });
+  }
+
+  function addHost(kind, host, detail) {
+    const h = String(host || "").trim().replace(/^['"`]+|['"`,.;:)\]}]+$/g, "");
+    if (!h || h.length < 2 || /^(localhost|127\.0\.0\.1|0\.0\.0\.0|-.*)$/i.test(h)) return;
+    const key = `${kind}:${h.toLowerCase()}`;
+    if (!hostMap.has(key)) hostMap.set(key, { key, kind, label: h, detail: detail || "" });
+  }
+
+  const texts = historyItems.map((h) => h.command || h.detail || "").filter(Boolean);
+  for (const text of texts) {
+    let m;
+    const ghRe = /https?:\/\/(github|gitlab)\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?=$|[\/\s"'`<>)\],;])/gi;
+    while ((m = ghRe.exec(text)) !== null) {
+      addRepo(m[1].toLowerCase(), m[2], m[3], `https://${m[1].toLowerCase()}.com/${m[2]}/${m[3]}`);
+    }
+    const gitSshRe = /git@(github|gitlab)\.com:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?=$|[\s"'`<>)\],;])/gi;
+    while ((m = gitSshRe.exec(text)) !== null) {
+      addRepo(m[1].toLowerCase(), m[2], m[3], `https://${m[1].toLowerCase()}.com/${m[2]}/${m[3]}`);
+    }
+    const localRepoRe = /(?:\/(?:repo|repos|projects|workspace|dev)|\/working_dir\/[A-Za-z0-9._-]+)\/([A-Za-z0-9._-]{2,50})(?=$|[\/\s"'`<>)\],;])/g;
+    while ((m = localRepoRe.exec(text)) !== null) {
+      addRepo("local", "", m[1], "");
+    }
+    const driveUrlRe = /https?:\/\/drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?folders\/|file\/d\/)([A-Za-z0-9_-]{10,})/gi;
+    while ((m = driveUrlRe.exec(text)) !== null) {
+      const isFolder = m[0].includes("/folders/");
+      const id = m[1];
+      addDrive(
+        isFolder ? "folder" : "file",
+        id,
+        isFolder ? `Drive フォルダ (${id.slice(0, 6)}…)` : `Drive ファイル (${id.slice(0, 6)}…)`,
+        isFolder ? `https://drive.google.com/drive/folders/${id}` : `https://drive.google.com/file/d/${id}/view`
+      );
+    }
+    const docsUrlRe = /https?:\/\/docs\.google\.com\/(document|spreadsheets|presentation)\/d\/([A-Za-z0-9_-]{10,})/gi;
+    while ((m = docsUrlRe.exec(text)) !== null) {
+      const kindMap = { document: ["doc", "Google Docs"], spreadsheets: ["sheet", "Google Sheets"], presentation: ["slide", "Google Slides"] };
+      const [kind, prefix] = kindMap[m[1]];
+      addDrive(kind, m[2], `${prefix} (${m[2].slice(0, 6)}…)`, `https://docs.google.com/${m[1]}/d/${m[2]}/edit`);
+    }
+    const localDriveRe = /(?:GoogleDrive-[^\/\s"'`]+|マイドライブ|My Drive)\/(?:(?:マイドライブ|My Drive)\/)?([^\s"'`|;&<>)\]]{2,80})/g;
+    while ((m = localDriveRe.exec(text)) !== null) {
+      const segs = m[1].replace(/[.,;:]+$/, "").split("/").filter(Boolean).slice(0, 3);
+      if (segs.length > 0) {
+        const norm = segs.join("/");
+        addDrive("local-drive", norm.toLowerCase(), `Drive/${norm}`, "");
+      }
+    }
+    const sshRe = /(?:^|[\s;&|(])ssh\s+([^\n;&|]+)/gm;
+    while ((m = sshRe.exec(text)) !== null) {
+      const tokens = m[1].trim().split(/\s+/);
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (!tok) continue;
+        if (popupSshFlagsWithArg.has(tok)) { i += 1; continue; }
+        if (tok.startsWith("-")) continue;
+        const target = tok.includes("@") ? tok.split("@").pop() : tok;
+        if (/^[A-Za-z0-9._-]{2,64}$/.test(target) && !/^\d+$/.test(target)) {
+          addHost("ssh", target, `ssh ${tok}`);
+        }
+        break;
+      }
+    }
+    const adbRe = /\badb\s+(?:-s\s+|connect\s+)([A-Za-z0-9._:-]{3,48})/g;
+    while ((m = adbRe.exec(text)) !== null) {
+      addHost("adb", m[1], `adb ${m[1]}`);
+    }
+  }
+
+  // Fallback title heuristic only if no explicit repo found yet
+  if (repoMap.size === 0 && typeof title === "string") {
+    for (const rule of knownRepoTitleRules) {
+      if (rule.pattern.test(title)) {
+        repoMap.set(rule.key, {
+          key: rule.key,
+          label: rule.label,
+          shortName: rule.shortName,
+          provider: rule.provider,
+          url: rule.url
+        });
+        break;
+      }
+    }
+  }
+
+  return {
+    repos: Array.from(repoMap.values()),
+    drives: Array.from(driveMap.values()),
+    hosts: Array.from(hostMap.values())
+  };
+}
+
+function mergeConversationResourcesForUi(stored, inferred) {
+  const repoMap = new Map();
+  for (const r of [...(stored?.repos ?? []), ...(inferred?.repos ?? [])]) {
+    const prev = repoMap.get(r.key);
+    if (!prev || (!prev.url && r.url)) repoMap.set(r.key, r);
+  }
+  const remoteShorts = new Set(
+    Array.from(repoMap.values()).filter((r) => r.provider !== "local").map((r) => r.shortName.toLowerCase())
+  );
+  for (const [k, r] of Array.from(repoMap.entries())) {
+    if (r.provider === "local" && remoteShorts.has(r.shortName.toLowerCase())) repoMap.delete(k);
+  }
+
+  const driveMap = new Map();
+  for (const d of [...(stored?.drives ?? []), ...(inferred?.drives ?? [])]) {
+    if (!driveMap.has(d.key)) driveMap.set(d.key, d);
+  }
+
+  const hostMap = new Map();
+  for (const h of [...(stored?.hosts ?? []), ...(inferred?.hosts ?? [])]) {
+    if (!hostMap.has(h.key)) hostMap.set(h.key, h);
+  }
+
+  const repos = Array.from(repoMap.values()).slice(0, 8);
+  const drives = Array.from(driveMap.values()).slice(0, 8);
+  const hosts = Array.from(hostMap.values()).slice(0, 6);
+  const desktops = Array.isArray(stored?.desktops)
+    ? stored.desktops.filter((d) => d && d.connected !== false).slice(0, 4)
+    : [];
+  return {
+    repos,
+    drives,
+    hosts,
+    desktops,
+    primaryDesktop: desktops[0] ?? null,
+    primaryRepo: repos[0] ?? null,
+    primaryDrive: drives[0] ?? null,
+    primaryHost: hosts[0] ?? null,
+    totalCount: desktops.length + repos.length + drives.length + hosts.length
+  };
+}
+
+function resourceKindIcon(type, kind) {
+  if (type === "desktop") return "💻";
+  if (type === "repo") return "📦";
+  if (type === "drive") {
+    if (kind === "doc") return "📄";
+    if (kind === "sheet") return "📊";
+    if (kind === "slide") return "🎞";
+    return "📁";
+  }
+  if (kind === "adb") return "📱";
+  return "🖥";
+}
+
+function closeTaskMetaPopover() {
+  taskMetaState.open = false;
+  taskMetaState.anchorEl = null;
+  taskMetaState.targetConv = null;
+  if (taskMetaPopover) taskMetaPopover.hidden = true;
+}
+
+function renderTaskMetaPopoverContent(conv) {
+  if (!conv || !taskMetaPopover) return;
+  showText(taskMetaTitleEl, conv.title);
+  if (taskMetaTitleEl) taskMetaTitleEl.title = conv.title || "";
+  taskMetaPinBtn?.setAttribute("aria-pressed", String(conv.pinned === true));
+  if (taskMetaPinBtn) {
+    taskMetaPinBtn.textContent = conv.pinned ? "📌 ピン留め中" : "📌 ピン留め";
+  }
+  for (const btn of taskMetaCatBtns) {
+    btn.classList.toggle("is-active", btn.dataset.metaCat === conv.categoryOverride);
+  }
+  if (taskMetaTagsList) {
+    if (conv.customTags.length > 0) {
+      taskMetaTagsList.replaceChildren(...conv.customTags.map((tag) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "g-meta-tag-remove";
+        chip.textContent = `#${tag} ×`;
+        chip.title = "クリックでタグを削除";
+        chip.addEventListener("click", async () => {
+          const nextTags = conv.customTags.filter((t) => t !== tag);
+          try {
+            const nextPayload = await autoApprovalAction("update-task-taxonomy", {
+              id: conv.id,
+              patch: { tags: nextTags }
+            });
+            renderAutoApproval(nextPayload);
+          } catch (error) {
+            showText(autoFeedback, error.message);
+          }
+        });
+        return chip;
+      }));
+    } else {
+      const hint = document.createElement("span");
+      hint.className = "g-muted";
+      hint.textContent = conv.autoTags.length
+        ? `自動タグ: ${conv.autoTags.map((t) => "#" + t).join(" ")}`
+        : "手動タグはまだありません";
+      taskMetaTagsList.replaceChildren(hint);
+    }
+  }
+  if (taskMetaLinksList) {
+    const res = conv.resources ?? { repos: [], drives: [], hosts: [] };
+    const entries = [
+      ...(res.desktops ?? []).map((d) => ({ type: "desktop", kind: "desktop", label: `ローカル接続: ${d.label}`, url: "", copyText: d.label })),
+      ...res.repos.map((r) => ({ type: "repo", kind: r.provider, label: r.label, url: r.url, copyText: r.url || r.label })),
+      ...res.drives.map((d) => ({ type: "drive", kind: d.kind, label: d.label, url: d.url, copyText: d.url || d.label })),
+      ...res.hosts.map((h) => ({ type: "host", kind: h.kind, label: `${h.kind}: ${h.label}`, url: "", copyText: h.detail || h.label }))
+    ];
+    if (entries.length === 0) {
+      const empty = document.createElement("span");
+      empty.className = "g-muted";
+      empty.textContent = "会話内の GitHub / Drive / SSH を自動検出します";
+      taskMetaLinksList.replaceChildren(empty);
+    } else {
+      taskMetaLinksList.replaceChildren(...entries.map((entry) => {
+        const icon = document.createElement("span");
+        icon.className = "g-meta-link-icon";
+        icon.textContent = resourceKindIcon(entry.type, entry.kind);
+        const lbl = document.createElement("span");
+        lbl.className = "g-meta-link-label";
+        lbl.textContent = entry.label;
+        const left = document.createElement("span");
+        left.className = "g-meta-link-left";
+        left.append(icon, lbl);
+        const ext = document.createElement("span");
+        ext.className = "g-meta-link-ext";
+
+        if (entry.url) {
+          const a = document.createElement("a");
+          a.className = "g-meta-link-item";
+          a.href = entry.url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.title = entry.url;
+          ext.textContent = "↗";
+          a.append(left, ext);
+          return a;
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "g-meta-link-item";
+        btn.title = "クリックでコピー";
+        ext.textContent = "コピー";
+        btn.addEventListener("click", () => {
+          void navigator.clipboard?.writeText(entry.copyText).then(() => {
+            ext.textContent = "済 ✓";
+            setTimeout(() => { ext.textContent = "コピー"; }, 1200);
+          }).catch(() => {});
+        });
+        btn.append(left, ext);
+        return btn;
+      }));
+    }
+  }
+}
+
+function openTaskMetaPopover(anchorEl, conv) {
+  setDevPopoverOpen(false);
+  closeModeMenu();
+  if (taskMetaState.open && taskMetaState.anchorEl === anchorEl) {
+    closeTaskMetaPopover();
+    return;
+  }
+  taskMetaState.open = true;
+  taskMetaState.anchorEl = anchorEl;
+  taskMetaState.targetConv = conv;
+  renderTaskMetaPopoverContent(conv);
+
+  taskMetaPopover.hidden = false;
+  const rect = anchorEl.getBoundingClientRect();
+  const popRect = taskMetaPopover.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = document.documentElement.clientHeight || window.innerHeight;
+  let left = Math.min(rect.left, vw - popRect.width - 10);
+  if (left < 10) left = 10;
+  let top = rect.bottom + 6;
+  if (top + popRect.height > vh - 10 && rect.top - popRect.height - 6 >= 8) {
+    top = rect.top - popRect.height - 6;
+  }
+  top = Math.max(8, Math.min(top, Math.max(8, vh - popRect.height - 10)));
+  taskMetaPopover.style.left = `${Math.round(left)}px`;
+  taskMetaPopover.style.top = `${Math.round(top)}px`;
+}
+
+function sortConversations(list, sortBy) {
+  const copy = [...list];
+  copy.sort((a, b) => {
+    if (sortBy === "count") {
+      if (b.approvedCount !== a.approvedCount) return b.approvedCount - a.approvedCount;
+      return b.lastActivityAt - a.lastActivityAt;
+    }
+    if (sortBy === "title") {
+      return a.title.localeCompare(b.title, "ja");
+    }
+    // default "recent": active recent approval first, then watching, then title
+    if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
+    if (Number(b.watching) !== Number(a.watching)) return Number(b.watching) - Number(a.watching);
+    return a.title.localeCompare(b.title, "ja");
+  });
+  return copy;
+}
+
+function groupConversations(list, groupBy) {
+  if (groupBy === "none") {
+    return [{ key: "all", label: "すべてのタスク", items: list }];
+  }
+  if (groupBy === "mode") {
+    const watching = list.filter((c) => c.watching);
+    const review = list.filter((c) => !c.watching);
+    const groups = [];
+    if (watching.length) groups.push({ key: "mode:turbo", label: t("sectionWatching", "監視中"), items: watching });
+    if (review.length) groups.push({ key: "mode:review", label: t("sectionReview", "手動確認"), items: review });
+    return groups;
+  }
+  if (groupBy === "status") {
+    const active = list.filter((c) => c.watching && c.openInTab && c.approvedCount > 0);
+    const idle = list.filter((c) => c.watching && c.openInTab && c.approvedCount === 0);
+    const closed = list.filter((c) => !c.openInTab);
+    const review = list.filter((c) => !c.watching && c.openInTab);
+    const groups = [];
+    if (active.length) groups.push({ key: "status:active", label: "稼働中（承認実績あり）", items: active });
+    if (idle.length) groups.push({ key: "status:idle", label: "監視待機中", items: idle });
+    if (closed.length) groups.push({ key: "status:closed", label: "タブ外", items: closed });
+    if (review.length) groups.push({ key: "status:review", label: "手動確認", items: review });
+    return groups;
+  }
+  if (groupBy === "repo") {
+    const map = new Map();
+    for (const conv of list) {
+      const primary = conv.resources?.primaryRepo;
+      const key = primary ? `repo:${primary.key}` : "repo:none";
+      const label = primary ? `📦 ${primary.label}` : "リポジトリ未検出";
+      const bucket = map.get(key) ?? { key, label, hasMatch: Boolean(primary), items: [] };
+      bucket.items.push(conv);
+      map.set(key, bucket);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasMatch !== b.hasMatch) return a.hasMatch ? -1 : 1;
+      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+      return a.label.localeCompare(b.label, "ja");
+    });
+  }
+  if (groupBy === "desktop") {
+    const map = new Map();
+    for (const conv of list) {
+      const desktop = conv.resources?.primaryDesktop;
+      const key = desktop ? `desktop:${desktop.key}` : "desktop:cloud";
+      const label = desktop ? `💻 ${desktop.label}` : "☁️ クラウドのみ（未接続）";
+      const bucket = map.get(key) ?? { key, label, hasMatch: Boolean(desktop), items: [] };
+      bucket.items.push(conv);
+      map.set(key, bucket);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasMatch !== b.hasMatch) return a.hasMatch ? -1 : 1;
+      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+      return a.label.localeCompare(b.label, "ja");
+    });
+  }
+  if (groupBy === "resource") {
+    const map = new Map();
+    for (const conv of list) {
+      const res = conv.resources;
+      let key = "res:none";
+      let label = "接続先未検出";
+      let hasMatch = false;
+      if (res?.primaryDesktop) {
+        key = `res:${res.primaryDesktop.key}`;
+        label = `💻 ${res.primaryDesktop.label}`;
+        hasMatch = true;
+      } else if (res?.primaryDrive) {
+        key = `res:${res.primaryDrive.key}`;
+        label = `${resourceKindIcon("drive", res.primaryDrive.kind)} ${res.primaryDrive.label}`;
+        hasMatch = true;
+      } else if (res?.primaryHost) {
+        key = `res:${res.primaryHost.key}`;
+        label = `${resourceKindIcon("host", res.primaryHost.kind)} ${res.primaryHost.kind}: ${res.primaryHost.label}`;
+        hasMatch = true;
+      } else if (res?.primaryRepo) {
+        key = `res:${res.primaryRepo.key}`;
+        label = `📦 ${res.primaryRepo.label}`;
+        hasMatch = true;
+      }
+      const bucket = map.get(key) ?? { key, label, hasMatch, items: [] };
+      bucket.items.push(conv);
+      map.set(key, bucket);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.hasMatch !== b.hasMatch) return a.hasMatch ? -1 : 1;
+      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+      return a.label.localeCompare(b.label, "ja");
+    });
+  }
+  if (groupBy === "tag") {
+    const map = new Map();
+    for (const conv of list) {
+      const primaryTag = conv.tags[0] || "untagged";
+      const label = primaryTag === "untagged" ? "タグなし" : `#${primaryTag}`;
+      const bucket = map.get(primaryTag) ?? { key: `tag:${primaryTag}`, label, items: [] };
+      bucket.items.push(conv);
+      map.set(primaryTag, bucket);
+    }
+    return Array.from(map.values()).sort((a, b) => b.items.length - a.items.length);
+  }
+  // default: "category"
+  const buckets = new Map();
+  for (const conv of list) {
+    const cat = conv.effectiveCategory || "other";
+    const meta = categoryMetaMap[cat] ?? categoryMetaMap.other;
+    const bucket = buckets.get(cat) ?? { key: `cat:${cat}`, label: meta.label, order: meta.order, items: [] };
+    bucket.items.push(conv);
+    buckets.set(cat, bucket);
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.order - b.order);
+}
+
+// ==================== v2.15.0: タスク横断検索（タイトル・本文・タグ・リソース・コマンド） ====================
+function normalizeSearchText(str) {
+  return String(str || "").normalize("NFKC").toLowerCase();
+}
+
+function tokenizeSearchQuery(rawQuery) {
+  const norm = normalizeSearchText(rawQuery).trim();
+  if (!norm) return [];
+  return Array.from(new Set(norm.split(/[\s\u3000]+/).filter(Boolean))).slice(0, 8);
+}
+
+function buildNormalizedWithIndexMap(text) {
+  const str = String(text || "");
+  let norm = "";
+  const origStarts = [];
+  const origEnds = [];
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i);
+    const charLen = cp > 0xffff ? 2 : 1;
+    const ch = str.slice(i, i + charLen);
+    const piece = ch.normalize("NFKC").toLowerCase();
+    for (let j = 0; j < piece.length; j++) {
+      origStarts.push(i);
+      origEnds.push(i + charLen);
+    }
+    norm += piece;
+    i += charLen;
+  }
+  return { norm, origStarts, origEnds };
+}
+
+function findTokenRangesInOriginal(text, tokens) {
+  if (!text || !tokens.length) return [];
+  const { norm, origStarts, origEnds } = buildNormalizedWithIndexMap(text);
+  const ranges = [];
+  for (const tok of tokens) {
+    if (!tok) continue;
+    let from = 0;
+    while (from < norm.length) {
+      const idx = norm.indexOf(tok, from);
+      if (idx < 0) break;
+      const endIdx = idx + tok.length - 1;
+      if (idx < origStarts.length && endIdx < origEnds.length) {
+        ranges.push([origStarts[idx], origEnds[endIdx]]);
+      }
+      from = idx + tok.length;
+    }
+  }
+  if (!ranges.length) return [];
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const prev = merged[merged.length - 1];
+    const cur = ranges[i];
+    if (cur[0] <= prev[1]) {
+      prev[1] = Math.max(prev[1], cur[1]);
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+
+function buildHighlightedFragment(text, tokens) {
+  const frag = document.createDocumentFragment();
+  const str = String(text || "");
+  const ranges = findTokenRangesInOriginal(str, tokens);
+  if (!ranges.length) {
+    frag.append(document.createTextNode(str));
+    return frag;
+  }
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    if (start > cursor) frag.append(document.createTextNode(str.slice(cursor, start)));
+    const mark = document.createElement("mark");
+    mark.className = "g-match-hl";
+    mark.textContent = str.slice(start, end);
+    frag.append(mark);
+    cursor = end;
+  }
+  if (cursor < str.length) frag.append(document.createTextNode(str.slice(cursor)));
+  return frag;
+}
+
+function extractMatchSnippet(sourceText, tokens, maxLen = 96) {
+  const clean = String(sourceText || "").replace(/\s+/g, " ").trim();
+  if (!clean || !tokens.length) return "";
+  const ranges = findTokenRangesInOriginal(clean, tokens);
+  if (!ranges.length) return "";
+  const [matchStart, matchEnd] = ranges[0];
+  const matchLen = Math.max(1, matchEnd - matchStart);
+  const lead = Math.min(28, Math.max(0, Math.floor((maxLen - matchLen) / 3)));
+  const start = Math.max(0, matchStart - lead);
+  const end = Math.min(clean.length, Math.max(matchEnd, start + maxLen));
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < clean.length ? "…" : "";
+  return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
+}
+
+function matchConversationQuery(conv, tokens) {
+  if (!tokens.length) return null;
+  const titleNorm = normalizeSearchText(conv.title);
+  const bodyNorm = normalizeSearchText(conv.bodyText);
+  const tagsRaw = (conv.tags || []).map((tag) => `#${tag}`).join(" ");
+  const tagsNorm = normalizeSearchText(tagsRaw);
+  const res = conv.resources || {};
+  const resParts = [
+    ...(res.desktops || []).map((d) => d.label),
+    ...(res.repos || []).map((r) => `${r.label} ${r.shortName}`),
+    ...(res.drives || []).map((d) => d.label),
+    ...(res.hosts || []).map((h) => `${h.kind} ${h.label} ${h.detail || ""}`)
+  ].filter(Boolean);
+  const resRaw = resParts.join(" · ");
+  const resNorm = normalizeSearchText(resRaw);
+  const cmdList = conv.commandTexts || [];
+  const cmdNorm = normalizeSearchText(cmdList.join(" "));
+
+  const combined = `${titleNorm} ${bodyNorm} ${tagsNorm} ${resNorm} ${cmdNorm}`;
+  for (const tok of tokens) {
+    if (!combined.includes(tok)) return null;
+  }
+
+  const matchedInTitle = tokens.some((tok) => titleNorm.includes(tok));
+  const matchedInBody = Boolean(bodyNorm) && tokens.some((tok) => bodyNorm.includes(tok));
+  const matchedInCmd = Boolean(cmdNorm) && tokens.some((tok) => cmdNorm.includes(tok));
+  const matchedInRes = Boolean(resNorm) && tokens.some((tok) => resNorm.includes(tok));
+  const matchedInTag = Boolean(tagsNorm) && tokens.some((tok) => tagsNorm.includes(tok));
+
+  let sourceLabel = "";
+  let snippet = "";
+  if (matchedInBody) {
+    sourceLabel = "本文";
+    snippet = extractMatchSnippet(conv.bodyText, tokens, 96);
+  } else if (!matchedInTitle && matchedInCmd) {
+    const hitCmd = cmdList.find((c) => tokens.some((tok) => normalizeSearchText(c).includes(tok))) || cmdList[0] || "";
+    sourceLabel = "コマンド";
+    snippet = extractMatchSnippet(hitCmd, tokens, 96);
+  } else if (!matchedInTitle && matchedInRes) {
+    sourceLabel = "リソース";
+    snippet = extractMatchSnippet(resRaw, tokens, 96);
+  } else if (!matchedInTitle && matchedInTag) {
+    sourceLabel = "タグ";
+    snippet = tagsRaw;
+  }
+
+  return {
+    tokens,
+    matchedInTitle,
+    matchedInBody,
+    sourceLabel,
+    snippet
+  };
 }
 
 function buildMergedConversations(payload) {
-  const { config, openTabs = [], history = [] } = payload;
+  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {} } = payload;
   const openMap = new Map(openTabs.map((t) => [t.id, t]));
   const countMap = new Map();
   const recentMap = new Map();
+  const allHistoryMap = new Map();
+  const searchHistoryMap = new Map();
   for (const item of history) {
     if (!item.conversationId) continue;
     if (item.outcome === "click-accepted" || item.outcome === "click-unconfirmed") {
@@ -820,6 +1829,48 @@ function buildMergedConversations(payload) {
       bucket.push(item);
       recentMap.set(item.conversationId, bucket);
     }
+    const allBucket = allHistoryMap.get(item.conversationId) ?? [];
+    if (allBucket.length < 25) {
+      allBucket.push(item);
+      allHistoryMap.set(item.conversationId, allBucket);
+    }
+    const cmdText = item.command || item.detail || "";
+    if (cmdText) {
+      const searchBucket = searchHistoryMap.get(item.conversationId) ?? [];
+      searchBucket.push(cmdText);
+      searchHistoryMap.set(item.conversationId, searchBucket);
+    }
+  }
+
+  function decorate(base) {
+    const tax = taskTaxonomy[base.id] ?? { pinned: false, category: "auto", tags: [] };
+    const autoCategory = inferAutoCategory(base.title, base.recentHistory);
+    const effectiveCategory = tax.category && tax.category !== "auto" ? tax.category : autoCategory;
+    const customTags = Array.isArray(tax.tags) ? tax.tags : [];
+    const autoTags = inferAutoTags(base.title, base.recentHistory, effectiveCategory);
+    const mergedTags = customTags.length > 0 ? customTags : autoTags;
+    const lastActivityAt = base.recentHistory[0]?.at ?? base.addedAt ?? 0;
+    const convHist = allHistoryMap.get(base.id) ?? base.recentHistory;
+    const inferredRes = extractResourcesFromHistoryAndTitle(base.title, convHist);
+    const resources = mergeConversationResourcesForUi(conversationResources[base.id], inferredRes);
+    const bodyEntry = conversationBodies[base.id];
+    const commandTexts = searchHistoryMap.get(base.id) ?? convHist.map((h) => h.command || h.detail || "").filter(Boolean);
+    return {
+      ...base,
+      pinned: tax.pinned === true,
+      resources,
+      bodyText: bodyEntry?.text || "",
+      bodyUpdatedAt: bodyEntry?.updatedAt || 0,
+      commandTexts,
+      categoryOverride: tax.category || "auto",
+      autoCategory,
+      effectiveCategory,
+      customTags,
+      autoTags,
+      tags: mergedTags,
+      hasCustomTags: customTags.length > 0,
+      lastActivityAt
+    };
   }
 
   const seen = new Set();
@@ -828,7 +1879,7 @@ function buildMergedConversations(payload) {
     seen.add(target.id);
     const open = openMap.get(target.id);
     const mode = target.mode || (target.watching === true ? "turbo" : "review");
-    merged.push({
+    merged.push(decorate({
       id: target.id,
       url: open?.url ?? target.url,
       title: open?.title || target.title,
@@ -838,13 +1889,14 @@ function buildMergedConversations(payload) {
       tabId: open?.tabId ?? null,
       grouped: Boolean(open?.grouped),
       autoDiscardable: open?.autoDiscardable ?? true,
+      addedAt: target.addedAt ?? 0,
       approvedCount: countMap.get(target.id) ?? 0,
       recentHistory: recentMap.get(target.id) ?? []
-    });
+    }));
   }
   for (const open of openTabs) {
     if (seen.has(open.id)) continue;
-    merged.push({
+    merged.push(decorate({
       id: open.id,
       url: open.url,
       title: open.title,
@@ -854,9 +1906,10 @@ function buildMergedConversations(payload) {
       tabId: open.tabId,
       grouped: Boolean(open.grouped),
       autoDiscardable: open.autoDiscardable ?? true,
+      addedAt: 0,
       approvedCount: countMap.get(open.id) ?? 0,
       recentHistory: recentMap.get(open.id) ?? []
-    });
+    }));
   }
   return merged;
 }
@@ -926,7 +1979,44 @@ function renderMiniDrawer(conv) {
   return drawer;
 }
 
-function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
+function createResourceChipButton(conv, currentGroupBy = "category") {
+  const res = conv.resources;
+  if (!res || res.totalCount === 0) return null;
+  const showDesktop = Boolean(res.primaryDesktop) && currentGroupBy !== "desktop";
+  const showRepo = Boolean(res.primaryRepo) && currentGroupBy !== "repo";
+  const showDrive = Boolean(res.primaryDrive) && currentGroupBy !== "resource";
+  const showHost = Boolean(res.primaryHost);
+  if (!showDesktop && !showRepo && !showDrive && !showHost) return null;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "g-task-res-chip";
+  let text = "";
+  if (showDesktop) {
+    btn.classList.add("is-desktop");
+    text = `💻 ${res.primaryDesktop.label}`;
+  } else if (showRepo) {
+    text = `📦 ${res.primaryRepo.shortName}`;
+  } else if (showDrive) {
+    btn.classList.add("is-drive");
+    text = `${resourceKindIcon("drive", res.primaryDrive.kind)} ${res.primaryDrive.label}`;
+  } else if (showHost) {
+    btn.classList.add("is-host");
+    text = `${resourceKindIcon("host", res.primaryHost.kind)} ${res.primaryHost.label}`;
+  }
+  if (res.totalCount > 1) {
+    text += ` +${res.totalCount - 1}`;
+  }
+  btn.textContent = text;
+  btn.title = "検出された接続先リンクを表示";
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openTaskMetaPopover(btn, conv);
+  });
+  return btn;
+}
+
+function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, currentGroupBy = "category") {
   const wrapper = document.createElement("div");
   wrapper.className = "g-conv-item";
 
@@ -935,6 +2025,8 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
     (isWatchingStack ? " is-watching" : "") +
     (isWatchingStack && masterPaused ? " is-paused" : "");
   pill.dataset.convId = conv.id;
+  pill.dataset.mode = conv.mode || (conv.watching ? "turbo" : "review");
+  pill.dataset.tabState = conv.id === activeConvId ? "active" : (conv.openInTab ? "bg" : "closed");
 
   const main = document.createElement("div");
   main.className = "g-conv-main";
@@ -954,21 +2046,31 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
 
   const titleRow = document.createElement("div");
   titleRow.className = "g-conv-title-row";
+  if (conv.pinned) {
+    const pinMark = document.createElement("span");
+    pinMark.className = "g-pin-mark";
+    pinMark.textContent = "📌";
+    pinMark.title = "ピン留め中";
+    titleRow.append(pinMark);
+  }
   const titleEl = document.createElement("span");
   titleEl.className = "g-conv-title";
-  titleEl.textContent = conv.title;
+  if (conv.searchMatch?.matchedInTitle) {
+    titleEl.replaceChildren(buildHighlightedFragment(conv.title, conv.searchMatch.tokens));
+  } else {
+    titleEl.textContent = conv.title;
+  }
   titleRow.append(titleEl);
 
   if (conv.id === activeConvId) {
     const badge = document.createElement("span");
-    badge.className = "g-mini-badge";
-    badge.textContent = "表示中";
+    badge.className = "g-status-pill is-active-tab";
+    badge.textContent = t("badgeActive", "Active");
     titleRow.append(badge);
-  }
-  if (!conv.openInTab) {
+  } else if (!conv.openInTab) {
     const badge = document.createElement("span");
-    badge.className = "g-mini-badge is-muted";
-    badge.textContent = "タブ外";
+    badge.className = "g-status-pill is-closed-tab";
+    badge.textContent = t("badgeClosed", "Closed");
     titleRow.append(badge);
   }
   btn.append(titleRow);
@@ -978,9 +2080,24 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
   const latestItem = recent[0] ?? null;
   const isExpanded = recent.length > 0 && uiState.expandedConvIds.has(conv.id);
 
-  if (latestItem) {
+  const quotaState = uiState.lastPayload?.quotaState;
+  const draftInfo = quotaState?.limited ? quotaState.draftConversations?.[conv.id] : null;
+  if (conv.watching && quotaState?.limited && draftInfo?.hasDraft) {
     const metaRow = document.createElement("div");
     metaRow.className = "g-conv-meta-row";
+    const waitChip = document.createElement("span");
+    waitChip.className = "g-wait-chip";
+    waitChip.textContent = "⏳ 再開待機";
+    const preview = document.createElement("span");
+    preview.className = "g-conv-cmd-preview";
+    preview.textContent = `下書き「${draftInfo.draftPreview}」待機中`;
+    metaRow.append(waitChip, preview);
+    main.append(metaRow);
+  } else if (latestItem) {
+    const metaWrap = document.createElement("div");
+    metaWrap.className = "g-meta-scroll-wrap";
+    const metaRow = document.createElement("div");
+    metaRow.className = "g-conv-meta-row g-meta-scroll";
 
     const countChip = document.createElement("button");
     countChip.type = "button";
@@ -1015,22 +2132,64 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
     timeEl.textContent = formatShortTime(latestItem.at);
     timeEl.title = formatFullTime(latestItem.at);
 
-    const cmdPreview = document.createElement("span");
-    cmdPreview.className = "g-conv-cmd-preview";
-    cmdPreview.textContent = (latestItem.command || latestItem.detail || "").replace(/\s+/g, " ").trim();
-    cmdPreview.title = latestItem.command || latestItem.detail || "";
+    const tagBtn = document.createElement("button");
+    tagBtn.type = "button";
+    tagBtn.className = "g-task-tag-chip" + (conv.hasCustomTags ? "" : " is-auto");
+    tagBtn.textContent = conv.tags[0] ? `#${conv.tags[0]}` : "🏷 分類";
+    tagBtn.title = "カテゴリ・タグ・ピン留めを編集";
+    tagBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openTaskMetaPopover(tagBtn, conv);
+    });
 
-    metaRow.append(countChip, timeEl, cmdPreview);
-    main.append(metaRow);
+    const resChip = createResourceChipButton(conv, currentGroupBy);
+    if (resChip) {
+      metaRow.append(countChip, timeEl, tagBtn, resChip);
+    } else {
+      metaRow.append(countChip, timeEl, tagBtn);
+    }
+    metaWrap.append(metaRow);
+    main.append(metaWrap);
   } else {
-    const sub = document.createElement("div");
+    const metaWrap = document.createElement("div");
+    metaWrap.className = "g-meta-scroll-wrap";
+    const metaRow = document.createElement("div");
+    metaRow.className = "g-conv-meta-row g-meta-scroll";
+    const sub = document.createElement("span");
     sub.className = "g-conv-sub";
-    const stateText = conv.watching
-      ? (masterPaused ? "一時停止中" : "自動承認 0 回")
-      : "Request Review";
-    const protectHint = conv.watching && conv.openInTab ? " · グループ保護中" : "";
-    sub.textContent = `${stateText}${protectHint} · ${conv.id.slice(0, 8)}…`;
-    main.append(sub);
+    sub.textContent = conv.watching
+      ? (masterPaused ? "一時停止中" : "待機中")
+      : "手動確認";
+    const tagBtn = document.createElement("button");
+    tagBtn.type = "button";
+    tagBtn.className = "g-task-tag-chip" + (conv.hasCustomTags ? "" : " is-auto");
+    tagBtn.textContent = conv.tags[0] ? `#${conv.tags[0]}` : "🏷 分類";
+    tagBtn.title = "カテゴリ・タグ・ピン留めを編集";
+    tagBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openTaskMetaPopover(tagBtn, conv);
+    });
+    const resChip = createResourceChipButton(conv, currentGroupBy);
+    if (resChip) {
+      metaRow.append(sub, tagBtn, resChip);
+    } else {
+      metaRow.append(sub, tagBtn);
+    }
+    metaWrap.append(metaRow);
+    main.append(metaWrap);
+  }
+
+  if (conv.searchMatch?.snippet) {
+    const snip = document.createElement("div");
+    snip.className = "g-conv-match-snippet";
+    if (conv.searchMatch.sourceLabel) {
+      const badge = document.createElement("span");
+      badge.className = "g-match-badge";
+      badge.textContent = conv.searchMatch.sourceLabel;
+      snip.append(badge);
+    }
+    snip.append(buildHighlightedFragment(conv.searchMatch.snippet, conv.searchMatch.tokens));
+    main.append(snip);
   }
 
   const modePill = createModePillButton(conv, masterPaused);
@@ -1065,6 +2224,7 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused) {
 function outcomeShortLabel(outcome) {
   if (outcome === "click-accepted") return t("outcomeApproved", "✓ Approved");
   if (outcome === "click-unconfirmed") return t("outcomeUnconfirmed", "! Retry");
+  if (outcome === "quota-resumed") return t("outcomeQuotaResumed", "↻ Resumed");
   if (outcome === "recovery-reload") return t("outcomeRecovered", "Recovered");
   return t("outcomeHeld", "Held");
 }
@@ -1228,6 +2388,130 @@ function renderHistory(payload) {
   historyListEl.replaceChildren(...nodes);
 }
 
+
+function formatRemainingDuration(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const hh = String(h).padStart(2, "0");
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return {
+    clock: `${hh}:${mm}:${ss}`,
+    short: h > 0 ? `${h}時間${m}分` : (m > 0 ? `${m}分${s}秒` : `${s}秒`)
+  };
+}
+
+function renderUsageCountdownOnly(quotaState, quotaConfig) {
+  if (!quotaState?.limited || !usageStripBtn) return;
+  const now = Date.now();
+  const hasReset = Number.isFinite(quotaState.resetAt);
+  const remainingMs = hasReset ? Math.max(0, quotaState.resetAt + 15_000 - now) : 0;
+  const rem = formatRemainingDuration(remainingMs);
+  const resumeSuffix = quotaConfig?.autoResumeEnabled ? " · 予約済み" : " · 自動再開オフ";
+
+  if (hasReset && remainingMs > 0) {
+    showText(usageStripSub, `自動再開まで あと ${rem.short}${resumeSuffix}`);
+    usageStripSub.hidden = false;
+    const resumeTime = new Date(quotaState.resetAt + 15_000).toLocaleTimeString("ja-JP", { hour12: false });
+    showText(usageLimitCountdownEl, `残り ${rem.clock}  →  ${resumeTime} に自動再開`);
+  } else if (hasReset) {
+    showText(usageStripSub, "リセット時刻到達 · 再開確認中…");
+    usageStripSub.hidden = false;
+    showText(usageLimitCountdownEl, "リセット時刻を過ぎました · 解除を確認中…");
+  } else {
+    showText(usageStripSub, quotaState.rawText || "リセット待機中");
+    usageStripSub.hidden = false;
+    showText(usageLimitCountdownEl, quotaState.rawText || "上限解除を待機中");
+  }
+
+  if (hasReset && Number.isFinite(quotaState.detectedAt) && quotaState.resetAt > quotaState.detectedAt) {
+    const total = quotaState.resetAt + 15_000 - quotaState.detectedAt;
+    const done = Math.min(total, Math.max(0, now - quotaState.detectedAt));
+    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+    usageLimitProgressEl.style.width = `${pct}%`;
+  } else {
+    usageLimitProgressEl.style.width = "100%";
+  }
+}
+
+function renderUsageAndQuota(payload) {
+  if (!usageStripBtn) return;
+  const quotaState = payload.quotaState ?? { limited: false };
+  const quotaConfig = payload.quotaConfig ?? {
+    autoResumeEnabled: true,
+    resumeMode: "safe",
+    resumePrompt: "続けてください"
+  };
+  const stats = payload.usageStats ?? { lastHourCount: 0, todayCount: 0, pacePerHour: 0, byConversation: [] };
+  const isLimited = quotaState.limited === true;
+
+  usageStripBtn.classList.toggle("is-limited", isLimited);
+  usageStripDot.classList.toggle("is-warn", isLimited);
+  usageStripDot.classList.toggle("is-ok", !isLimited);
+  usageStripBtn.setAttribute("aria-expanded", String(uiState.usagePanelOpen));
+  usagePanelEl.hidden = !uiState.usagePanelOpen;
+
+  if (isLimited) {
+    const modelPart = quotaState.modelLabel ? ` (${quotaState.modelLabel})` : "";
+    const resetPart = quotaState.resetLabel ? ` · ${quotaState.resetLabel} リセット` : "";
+    showText(usageStripText, `上限到達${modelPart}${resetPart}`);
+    showText(usageStripActLabel, t("usageDetails", "詳細"));
+    usageLimitBannerEl.hidden = false;
+    showText(usageLimitTitleEl, `⏳ 上限到達中${modelPart}${resetPart}`);
+    renderUsageCountdownOnly(quotaState, quotaConfig);
+  } else {
+    showText(usageStripText, `稼働中 · 本日 ${stats.todayCount}回`);
+    usageStripSub.hidden = true;
+    showText(usageStripActLabel, t("usageBtn", "使用状況"));
+    usageLimitBannerEl.hidden = true;
+  }
+
+  showText(kpiLastHourEl, String(stats.lastHourCount));
+  showText(kpiTodayEl, String(stats.todayCount));
+  showText(kpiPaceEl, `${stats.pacePerHour}/h`);
+
+  const breakdown = stats.byConversation ?? [];
+  if (breakdown.length > 0) {
+    usageBreakdownBox.hidden = false;
+    usageBreakdownList.replaceChildren(...breakdown.map((entry) => {
+      const row = document.createElement("div");
+      row.className = "g-breakdown-row";
+      const name = document.createElement("span");
+      name.className = "g-breakdown-name";
+      name.textContent = entry.title;
+      const track = document.createElement("div");
+      track.className = "g-breakdown-track";
+      const bar = document.createElement("div");
+      bar.className = "g-breakdown-bar";
+      bar.style.width = `${Math.max(8, entry.ratio)}%`;
+      track.append(bar);
+      const count = document.createElement("span");
+      count.className = "g-breakdown-count";
+      count.textContent = `${entry.count}回`;
+      row.append(name, track, count);
+      return row;
+    }));
+  } else {
+    usageBreakdownBox.hidden = true;
+  }
+
+  const autoResumeOn = quotaConfig.autoResumeEnabled === true;
+  quotaAutoResumeSwitch.setAttribute("aria-checked", String(autoResumeOn));
+  if (resumeModesWrap) resumeModesWrap.hidden = !autoResumeOn;
+  for (const btn of resumeModeBtns) {
+    const selected = btn.dataset.resumeMode === quotaConfig.resumeMode;
+    btn.classList.toggle("is-selected", selected);
+    btn.setAttribute("aria-checked", String(selected));
+  }
+  resumePromptWrap.hidden = !autoResumeOn || quotaConfig.resumeMode !== "continue-prompt";
+  resumePromptWrap.classList.toggle("is-muted", quotaConfig.resumeMode !== "continue-prompt");
+  if (document.activeElement !== quotaResumePromptInput) {
+    quotaResumePromptInput.value = quotaConfig.resumePrompt || "続けてください";
+  }
+}
+
 function renderAutoApproval(payload) {
   if (!payload?.config) return;
   const openMenuCtx = modeMenuState.open && modeMenuState.targetConv
@@ -1248,7 +2532,12 @@ function renderAutoApproval(payload) {
   showText(tabWatchBadge, masterPaused ? "停止" : String(watchingList.length));
   showText(tabLogsBadge, String(history.length));
   if (autoOpenCheckbox) {
-    autoOpenCheckbox.checked = config.autoOpenBackgroundTab !== false;
+    const autoOpenOn = config.autoOpenBackgroundTab !== false;
+    if (autoOpenCheckbox.getAttribute("role") === "switch") {
+      autoOpenCheckbox.setAttribute("aria-checked", String(autoOpenOn));
+    } else {
+      autoOpenCheckbox.checked = autoOpenOn;
+    }
   }
   if (openMissingBtn) {
     const hasMissing = watchingList.some((c) => !c.openInTab);
@@ -1264,10 +2553,12 @@ function renderAutoApproval(payload) {
   const title = document.createElement("div");
   title.className = "g-current-title";
 
-  if (activeTab) {
+  const activeAlreadyListed = Boolean(activeTab && merged.some((c) => c.id === activeTab.id));
+  if (activeTab && !activeAlreadyListed) {
+    if (addCardEl) addCardEl.hidden = false;
     title.textContent = activeTab.title;
     meta.append(label, title);
-    const activeConv = merged.find((c) => c.id === activeTab.id) ?? {
+    const activeConv = {
       id: activeTab.id,
       url: activeTab.url,
       title: activeTab.title,
@@ -1276,38 +2567,194 @@ function renderAutoApproval(payload) {
     };
     const currentModePill = createModePillButton(activeConv, masterPaused);
     currentRow.replaceChildren(meta, currentModePill);
-  } else {
-    title.textContent = t("noActiveGeminiTab", "No active Gemini conversation tab");
-    meta.append(label, title);
-    currentRow.replaceChildren(meta);
+  } else if (addCardEl) {
+    addCardEl.hidden = true;
   }
 
-  // 上部・下部スタック
-  showText(activeCountEl, `${watchingList.length} 件`);
-  if (offCountEl) showText(offCountEl, `${offList.length} 件`);
-
-  if (watchingList.length) {
-    activeListEl.replaceChildren(...watchingList.map((c) => renderConvPill(c, true, activeTab?.id, masterPaused)));
-  } else {
-    const empty = document.createElement("div");
-    empty.className = "g-empty-box";
-    empty.textContent = "Turbo 監視中の会話はありません";
-    activeListEl.replaceChildren(empty);
+  // 互換カウント＆未オープン監視タブ行
+  showText(activeCountEl, String(watchingList.length));
+  if (offCountEl) showText(offCountEl, String(offList.length));
+  if (watchMissingRowEl) {
+    watchMissingRowEl.hidden = !watchingList.some((c) => !c.openInTab);
   }
 
-  if (offList.length) {
-    offListEl.replaceChildren(...offList.map((c) => renderConvPill(c, false, activeTab?.id, masterPaused)));
-  } else {
-    const empty = document.createElement("div");
-    empty.className = "g-empty-box";
-    empty.textContent = "Request Review の会話はありません";
-    offListEl.replaceChildren(empty);
+  // 案C: ツールバー・タグフィルター・ピン留め＋折りたたみグルーピング描画
+  const prefs = payload.watchViewPrefs ?? { groupBy: "category", sortBy: "recent", filterTag: "all", collapsedGroups: [] };
+  const collapsedSet = new Set(prefs.collapsedGroups ?? []);
+
+  if (watchGroupBySelect && watchGroupBySelect.value !== prefs.groupBy) {
+    watchGroupBySelect.value = prefs.groupBy;
+  }
+  if (watchSortBySelect && watchSortBySelect.value !== prefs.sortBy) {
+    watchSortBySelect.value = prefs.sortBy;
+  }
+  renderWatchViewControls(prefs);
+
+  // 全タグを収集してタグフィルターバーを構築
+  const tagCounts = new Map();
+  for (const conv of merged) {
+    for (const tag of conv.tags) {
+      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+    }
+  }
+  const activeFilterTag = prefs.filterTag && prefs.filterTag !== "all" && tagCounts.has(prefs.filterTag)
+    ? prefs.filterTag
+    : "all";
+
+  if (watchTagFilterToggle) {
+    watchTagFilterToggle.classList.toggle("is-active", activeFilterTag !== "all" || taskMetaState.tagBarOpen);
+    watchTagFilterToggle.setAttribute("aria-expanded", String(taskMetaState.tagBarOpen));
+  }
+  if (watchTagFilterLabel) {
+    watchTagFilterLabel.textContent = activeFilterTag === "all" ? "#" : `#${activeFilterTag}`;
+  }
+  if (watchTagBarEl) {
+    watchTagBarEl.hidden = !taskMetaState.tagBarOpen;
+    if (taskMetaState.tagBarOpen) {
+      const chips = [];
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "g-chip-btn" + (activeFilterTag === "all" ? " is-active" : "");
+      allBtn.textContent = `すべて (${merged.length})`;
+      allBtn.addEventListener("click", () => {
+        void autoApprovalAction("update-watch-view-prefs", { prefs: { filterTag: "all" } }).then(renderAutoApproval);
+      });
+      chips.push(allBtn);
+
+      for (const [tag, cnt] of Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1])) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "g-chip-btn" + (activeFilterTag === tag ? " is-active" : "");
+        chip.textContent = `#${tag} (${cnt})`;
+        chip.addEventListener("click", () => {
+          const nextTag = activeFilterTag === tag ? "all" : tag;
+          void autoApprovalAction("update-watch-view-prefs", { prefs: { filterTag: nextTag } }).then(renderAutoApproval);
+        });
+        chips.push(chip);
+      }
+      watchTagBarEl.replaceChildren(...chips);
+    }
+  }
+
+  const tagFilteredConvs = activeFilterTag === "all"
+    ? merged
+    : merged.filter((c) => c.tags.includes(activeFilterTag));
+
+  const queryRaw = uiState.watchFilterQuery || "";
+  const queryTokens = tokenizeSearchQuery(queryRaw);
+  const filteredConvs = queryTokens.length === 0
+    ? tagFilteredConvs.map((c) => ({ ...c, searchMatch: null }))
+    : tagFilteredConvs
+        .map((c) => {
+          const match = matchConversationQuery(c, queryTokens);
+          return match ? { ...c, searchMatch: match } : null;
+        })
+        .filter(Boolean);
+
+  if (watchFilterCountEl) {
+    if (queryTokens.length > 0) {
+      watchFilterCountEl.textContent = `${filteredConvs.length}/${tagFilteredConvs.length}`;
+      watchFilterCountEl.hidden = false;
+    } else {
+      watchFilterCountEl.hidden = true;
+    }
+  }
+  if (watchFilterClearBtn) {
+    watchFilterClearBtn.hidden = queryRaw.length === 0;
+  }
+
+  if (watchGroupedContainer) {
+    if (filteredConvs.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "g-empty-box";
+      if (queryTokens.length > 0) {
+        empty.textContent = `「${queryRaw.trim()}」に一致するタスクはありません（タブ外の未閲覧会話は一度開くと本文が検索対象になります）`;
+      } else {
+        empty.textContent = activeFilterTag === "all"
+          ? "監視対象の会話はまだありません"
+          : `#${activeFilterTag} に一致する会話はありません`;
+      }
+      watchGroupedContainer.replaceChildren(empty);
+    } else {
+      const pinnedItems = sortConversations(filteredConvs.filter((c) => c.pinned), prefs.sortBy);
+      const normalItems = sortConversations(filteredConvs.filter((c) => !c.pinned), prefs.sortBy);
+      const sections = [];
+      if (pinnedItems.length > 0) {
+        sections.push({ key: "pinned", label: "📌 ピン留め", items: pinnedItems });
+      }
+      sections.push(...groupConversations(normalItems, prefs.groupBy));
+
+      const groupNodes = sections.map((sec) => {
+        const details = document.createElement("details");
+        details.className = "g-task-group";
+        details.dataset.groupKey = sec.key;
+        details.open = !collapsedSet.has(sec.key);
+
+        const summary = document.createElement("summary");
+        summary.className = "g-task-group-summary";
+
+        const left = document.createElement("span");
+        left.className = "g-task-group-left";
+        const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        chev.setAttribute("viewBox", "0 0 20 20");
+        chev.setAttribute("fill", "currentColor");
+        chev.setAttribute("class", "g-group-chev");
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("fill-rule", "evenodd");
+        path.setAttribute("clip-rule", "evenodd");
+        path.setAttribute("d", "M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z");
+        chev.append(path);
+        const lbl = document.createElement("span");
+        lbl.textContent = sec.label;
+        left.append(chev, lbl);
+
+        const countBadge = document.createElement("span");
+        countBadge.className = "g-count-pill";
+        countBadge.textContent = String(sec.items.length);
+
+        summary.append(left, countBadge);
+        summary.addEventListener("click", (event) => {
+          event.preventDefault();
+          const willCollapse = details.open;
+          const nextCollapsed = new Set(collapsedSet);
+          if (willCollapse) nextCollapsed.add(sec.key);
+          else nextCollapsed.delete(sec.key);
+          details.open = !willCollapse;
+          void autoApprovalAction("update-watch-view-prefs", {
+            prefs: { collapsedGroups: Array.from(nextCollapsed) }
+          }).then(renderAutoApproval);
+        });
+
+        const listEl = document.createElement("div");
+        listEl.className = "g-pill-list";
+        listEl.append(...sec.items.map((c) => renderConvPill(c, c.watching, activeTab?.id, masterPaused, prefs.groupBy)));
+
+        details.append(summary, listEl);
+        return details;
+      });
+      watchGroupedContainer.replaceChildren(...groupNodes);
+    }
+  }
+
+  // メタ編集ポップオーバーが開いていれば最新状態へ同期
+  if (taskMetaState.open && taskMetaState.targetConv) {
+    const updated = merged.find((c) => c.id === taskMetaState.targetConv.id);
+    if (updated) {
+      taskMetaState.targetConv = updated;
+      renderTaskMetaPopoverContent(updated);
+    } else {
+      closeTaskMetaPopover();
+    }
   }
 
   // 各監視カード内へ最新ログ＋ミニタイムライン展開を統合したため、下部の単発カードは非表示
   if (latestJumpBtn) latestJumpBtn.hidden = true;
 
+  renderUsageAndQuota(payload);
+  renderSoundToggle(payload.soundEnabled);
+  renderDeleteAssist(payload.config);
   renderHistory(payload);
+  renderDashboardTab();
 
   if (openMenuCtx) {
     const updatedConv = merged.find((c) => c.id === openMenuCtx.convId) ??
@@ -1344,7 +2791,14 @@ async function pollWatchedConversations() {
 }
 
 tabWatchBtn.addEventListener("click", () => setUiTab("watch"));
+tabDashboardBtn?.addEventListener("click", () => setUiTab("dashboard"));
 tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
+tabSettingsBtn?.addEventListener("click", () => setUiTab("settings"));
+watchAddToggleBtn?.addEventListener("click", () => {
+  if (!manualForm) return;
+  manualForm.hidden = !manualForm.hidden;
+  if (!manualForm.hidden) manualUrlInput?.focus();
+});
 latestJumpBtn.addEventListener("click", () => setUiTab("logs"));
 
 masterBtn.addEventListener("click", async () => {
@@ -1369,7 +2823,7 @@ manualForm.addEventListener("submit", async (event) => {
     });
     manualUrlInput.value = "";
     manualTitleInput.value = "";
-    manualDetails.open = false;
+    if (manualForm) manualForm.hidden = true;
     showText(autoFeedback, "Turbo モードで監視対象に追加しました。");
     renderAutoApproval(nextPayload);
   } catch (error) {
@@ -1378,13 +2832,17 @@ manualForm.addEventListener("submit", async (event) => {
 });
 
 if (autoOpenCheckbox) {
-  autoOpenCheckbox.addEventListener("change", async () => {
+  const isSwitch = autoOpenCheckbox.getAttribute("role") === "switch";
+  autoOpenCheckbox.addEventListener(isSwitch ? "click" : "change", async () => {
+    const nextEnabled = isSwitch
+      ? autoOpenCheckbox.getAttribute("aria-checked") !== "true"
+      : autoOpenCheckbox.checked;
     autoOpenCheckbox.disabled = true;
     try {
-      const nextPayload = await autoApprovalAction("set-auto-open", { enabled: autoOpenCheckbox.checked });
+      const nextPayload = await autoApprovalAction("set-auto-open", { enabled: nextEnabled });
       renderAutoApproval(nextPayload);
     } catch (error) {
-      autoOpenCheckbox.checked = !autoOpenCheckbox.checked;
+      if (!isSwitch) autoOpenCheckbox.checked = !nextEnabled;
       showText(autoFeedback, error.message);
     } finally {
       autoOpenCheckbox.disabled = false;
@@ -1462,3 +2920,921 @@ setInterval(() => {
     void pollWatchedConversations();
   }
 }, 1500);
+
+
+usageStripBtn?.addEventListener("click", () => {
+  uiState.usagePanelOpen = !uiState.usagePanelOpen;
+  if (uiState.lastPayload) renderUsageAndQuota(uiState.lastPayload);
+});
+
+openGeminiUsageBtn?.addEventListener("click", async () => {
+  openGeminiUsageBtn.disabled = true;
+  try {
+    const res = await autoApprovalAction("open-gemini-usage");
+    renderAutoApproval(res);
+    showText(
+      autoFeedback,
+      res.usageModalOpened
+        ? "Gemini タブで「使用状況」を開きました。"
+        : "Gemini タブを前面に表示しました（上限バナー表示時に使用状況を開けます）。"
+    );
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  } finally {
+    openGeminiUsageBtn.disabled = false;
+  }
+});
+
+quotaCheckNowBtn?.addEventListener("click", async () => {
+  quotaCheckNowBtn.disabled = true;
+  try {
+    renderAutoApproval(await autoApprovalAction("check-quota-now"));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  } finally {
+    quotaCheckNowBtn.disabled = false;
+  }
+});
+
+quotaAutoResumeSwitch?.addEventListener("click", async () => {
+  const current = uiState.lastPayload?.quotaConfig?.autoResumeEnabled !== false;
+  try {
+    renderAutoApproval(await autoApprovalAction("update-quota-config", {
+      quotaConfig: { autoResumeEnabled: !current }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+for (const btn of resumeModeBtns) {
+  btn.addEventListener("click", async () => {
+    const nextMode = btn.dataset.resumeMode;
+    try {
+      renderAutoApproval(await autoApprovalAction("update-quota-config", {
+        quotaConfig: { resumeMode: nextMode }
+      }));
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    }
+  });
+}
+
+quotaResumePromptInput?.addEventListener("change", async () => {
+  try {
+    renderAutoApproval(await autoApprovalAction("update-quota-config", {
+      quotaConfig: { resumePrompt: quotaResumePromptInput.value }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+setInterval(() => {
+  if (!document.hidden && uiState.lastPayload?.quotaState?.limited) {
+    renderUsageCountdownOnly(uiState.lastPayload.quotaState, uiState.lastPayload.quotaConfig);
+  }
+}, 1000);
+
+
+// ==================== Web Audio API 短いデジタル通知音（承認待ち・自動承認） ====================
+const soundToggleBtn = document.querySelector("#sound-toggle-btn");
+const soundIconOn = document.querySelector("#sound-icon-on");
+const soundIconOff = document.querySelector("#sound-icon-off");
+const soundEnabledSwitch = document.querySelector("#sound-enabled-switch");
+const soundTestPendingBtn = document.querySelector("#sound-test-pending");
+const soundTestApprovedBtn = document.querySelector("#sound-test-approved");
+
+let audioCtx = null;
+let lastChimeAt = 0;
+
+function ensureAudioContext() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  if (!audioCtx) audioCtx = new Ctx();
+  if (audioCtx.state === "suspended") {
+    void audioCtx.resume().catch(() => {});
+  }
+  return audioCtx;
+}
+
+function scheduleTone(ctx, freq, startOffset, duration, peakGain, type = "sine") {
+  const now = ctx.currentTime + startOffset;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, now);
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(peakGain, now + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + duration + 0.015);
+}
+
+function playDigitalChime(kind, force = false) {
+  if (!force && uiState.lastPayload?.soundEnabled === false) return false;
+  const now = Date.now();
+  if (!force && now - lastChimeAt < 450) return false;
+  const ctx = ensureAudioContext();
+  if (!ctx) return false;
+  lastChimeAt = now;
+
+  if (kind === "pending") {
+    // 承認待ち発生: やわらかい上昇2音デジタルベル（E5 -> A5）
+    scheduleTone(ctx, 659.25, 0.00, 0.11, 0.075, "sine");
+    scheduleTone(ctx, 880.00, 0.09, 0.17, 0.085, "triangle");
+    return true;
+  }
+  // 自動承認完了: 爽やかで短いクリア2音チャイム（C6 -> E6）
+  scheduleTone(ctx, 1046.50, 0.00, 0.08, 0.06, "sine");
+  scheduleTone(ctx, 1318.51, 0.065, 0.14, 0.065, "sine");
+  return true;
+}
+
+function renderSoundToggle(enabled) {
+  const isOn = enabled !== false;
+  if (soundToggleBtn) {
+    soundToggleBtn.setAttribute("aria-pressed", String(isOn));
+    soundToggleBtn.title = isOn ? "サウンド通知: ON（クリックでミュート）" : "サウンド通知: OFF（クリックで有効化）";
+  }
+  if (soundIconOn) soundIconOn.hidden = !isOn;
+  if (soundIconOff) soundIconOff.hidden = isOn;
+  if (soundEnabledSwitch) soundEnabledSwitch.setAttribute("aria-checked", String(isOn));
+}
+
+async function toggleSoundEnabled() {
+  const next = uiState.lastPayload?.soundEnabled === false;
+  try {
+    const res = await autoApprovalAction("set-sound-enabled", { enabled: next });
+    renderAutoApproval(res);
+    if (next) playDigitalChime("approved", true);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+}
+
+soundToggleBtn?.addEventListener("click", () => { void toggleSoundEnabled(); });
+soundEnabledSwitch?.addEventListener("click", () => { void toggleSoundEnabled(); });
+soundTestPendingBtn?.addEventListener("click", () => { playDigitalChime("pending", true); });
+soundTestApprovedBtn?.addEventListener("click", () => { playDigitalChime("approved", true); });
+
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (sender.id !== chrome.runtime.id) return;
+  if (message?.source === "gemini-sound-cue") {
+    playDigitalChime(message.kind, false);
+  }
+});
+
+// ==================== v2.8.2: Spark / Cloud Dashboard Tab (Pattern A + One-Click Task Jump) ====================
+const DASHBOARD_STORAGE_KEY_V2 = "geminiPermissionsDashboardV2";
+
+const dashboardState = {
+  data: null,
+  settings: { pollMinutes: 5, endpointUrl: "" },
+  lastSyncAt: "",
+  lastSyncSource: "",
+  lastSyncError: "",
+  syncOpen: false,
+  countdownTimer: null
+};
+
+function dashEl(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, String(v));
+  }
+  for (const c of children) {
+    if (c == null) continue;
+    node.append(typeof c === "string" ? document.createTextNode(c) : c);
+  }
+  return node;
+}
+
+function showDashboardToast(msg) {
+  const el = document.querySelector("#gd-toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.hidden = true; }, 3200);
+}
+
+function dashboardSyncAction(type, payload = {}) {
+  return chrome.runtime.sendMessage({ source: "gemini-dashboard-sync", type, ...payload });
+}
+
+async function jumpToTask({ tabId = null, conversationId = null, url = null } = {}) {
+  if (typeof tabId === "number") {
+    try {
+      const tab = await chrome.tabs.update(tabId, { active: true });
+      if (tab?.windowId != null) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      return;
+    } catch {}
+  }
+  await dashboardSyncAction("open-conversation", { tabId, conversationId, url });
+}
+
+function applyDashboardSyncState(res) {
+  if (!res || res.error) return;
+  const st = res.state || res;
+  if (st.data) dashboardState.data = st.data;
+  if (st.settings) dashboardState.settings = st.settings;
+  if (st.lastSyncAt !== undefined) dashboardState.lastSyncAt = st.lastSyncAt;
+  if (st.lastSyncSource !== undefined) dashboardState.lastSyncSource = st.lastSyncSource;
+  if (st.lastSyncError !== undefined) dashboardState.lastSyncError = st.lastSyncError;
+}
+
+function getLiveExtensionMetrics() {
+  const payload = uiState.lastPayload;
+  const openTabs = payload?.openTabs ?? [];
+  const targets = payload?.config?.targets ?? [];
+  const turboCount = targets.filter((t) => (t.mode || (t.enabled ? "turbo" : "review")) === "turbo").length;
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayApprovals = (payload?.history ?? []).filter((h) => String(h.at || "").startsWith(todayStr) && h.outcome === "click-accepted").length;
+  const pendingTabs = openTabs.filter((t) => t.pendingCount > 0 || t.hasPendingCard);
+  return { openCount: openTabs.length, turboCount, todayApprovals, pendingTabs };
+}
+
+function dashBadge(status) {
+  const s = String(status || "").toLowerCase();
+  let cls = "is-muted";
+  let label = "Snapshot";
+  if (s === "status_active" || s === "healthy" || s === "active" || s === "ok") { cls = "is-ok"; label = "Active"; }
+  else if (s === "degraded" || s === "warning" || s === "blocked" || s === "paused" || s === "pending") { cls = "is-warn"; label = s === "blocked" ? "Blocked" : "Warn"; }
+  else if (s === "error") { cls = "is-warn"; label = "Error"; }
+  return dashEl("span", { class: `gd-badge ${cls}` }, [dashEl("span", { class: "gd-dot" }), label]);
+}
+
+function computeNextSparkCountdown(schedules) {
+  const active = (schedules || []).find((s) => String(s.status) === "STATUS_ACTIVE");
+  if (!active) return "次回予定なし";
+  const m = String(active.trigger_description || "").match(/(\d{1,2}):(\d{2})/);
+  const targetH = m ? Number(m[1]) : 9;
+  const targetM = m ? Number(m[2]) : 0;
+  const jstOffset = 9 * 60 * 60 * 1000;
+  const nowJst = new Date(Date.now() + jstOffset);
+  const targetJst = new Date(Date.UTC(nowJst.getUTCFullYear(), nowJst.getUTCMonth(), nowJst.getUTCDate(), targetH, targetM, 0));
+  if (targetJst.getTime() <= nowJst.getTime()) targetJst.setUTCDate(targetJst.getUTCDate() + 1);
+  const diffSec = Math.max(0, Math.floor((targetJst.getTime() - nowJst.getTime()) / 1000));
+  const hh = String(Math.floor(diffSec / 3600)).padStart(2, "0");
+  const mm = String(Math.floor((diffSec % 3600) / 60)).padStart(2, "0");
+  const ss = String(diffSec % 60).padStart(2, "0");
+  return `次回まで ${hh}:${mm}:${ss}`;
+}
+
+function buildMiniTimeline(schedules, nodes) {
+  const nowJst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const nowPct = ((nowJst.getUTCHours() * 60 + nowJst.getUTCMinutes()) / 1440) * 100;
+  const marks = [
+    dashEl("div", { class: "gd-tl-now", style: `left:${nowPct.toFixed(1)}%`, title: `現在 ${String(nowJst.getUTCHours()).padStart(2, "0")}:${String(nowJst.getUTCMinutes()).padStart(2, "0")} JST` })
+  ];
+  for (const s of schedules) {
+    const m = String(s.trigger_description || "").match(/(\d{1,2}):(\d{2})/);
+    const pct = m ? ((Number(m[1]) * 60 + Number(m[2])) / 1440) * 100 : 37.5;
+    marks.push(dashEl("button", {
+      type: "button",
+      class: "gd-tl-mark is-spark is-clickable",
+      style: `left:${Math.min(84, Math.max(16, pct)).toFixed(1)}%`,
+      title: `${s.title} を開く`,
+      text: `Spark ${m ? `${m[1]}:${m[2]}` : "09:00"}`,
+      onclick: () => void jumpToTask({ conversationId: s.channel_conversation_id })
+    }));
+  }
+  for (const n of nodes) {
+    for (const j of n.jobs || []) {
+      const cron = String(j.schedule || "").trim().split(/\s+/);
+      if (cron.length >= 2 && /^\d+$/.test(cron[0]) && /^\d+$/.test(cron[1])) {
+        const hh = Number(cron[1]);
+        const mm = Number(cron[0]);
+        const pct = ((hh * 60 + mm) / 1440) * 100;
+        const convId = j.conversation_id || n.conversation_id;
+        marks.push(dashEl("button", {
+          type: "button",
+          class: "gd-tl-mark is-cloud is-clickable",
+          style: `left:${Math.min(88, Math.max(12, pct)).toFixed(1)}%`,
+          title: `${j.name} (${n.name}) の関連タスクを開く`,
+          text: `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`,
+          onclick: () => void jumpToTask({ conversationId: convId, url: n.url })
+        }));
+      }
+    }
+  }
+  return [
+    dashEl("div", { class: "gd-timeline-track" }, marks),
+    dashEl("div", { class: "gd-tl-axis" }, ["00:00", "06:00", "12:00", "18:00", "24:00"].map((t) => dashEl("span", { text: t })))
+  ];
+}
+
+function fmtShortTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function sourceLabel(src) {
+  return {
+    initial_seed: "初期スナップショット",
+    gemini_auto_extract: "Gemini 自動抽出",
+    endpoint_poll: "定期自動取得",
+    manual_import: "手動 JSON 取込"
+  }[src] || src || "—";
+}
+
+function openDashboardImportDrawer() {
+  const drawer = document.querySelector("#gd-import-drawer");
+  const ta = document.querySelector("#gd-import-textarea");
+  const err = document.querySelector("#gd-import-error");
+  if (!drawer || !ta) return;
+  ta.value = JSON.stringify(dashboardState.data || {}, null, 2);
+  if (err) err.hidden = true;
+  drawer.hidden = false;
+}
+
+async function handleRequestGeminiSync() {
+  const res = await dashboardSyncAction("request-gemini-sync");
+  if (res?.error) {
+    showDashboardToast(`同期依頼エラー: ${res.error}`);
+    return;
+  }
+  if (res?.filled) {
+    showDashboardToast("Gemini 入力欄に同期プロンプトを入力しました。Enter で送信すると応答 JSON を自動取込します。");
+  } else {
+    try {
+      if (res?.prompt) await navigator.clipboard.writeText(res.prompt);
+      showDashboardToast("同期プロンプトをコピーし Gemini を開きました。貼り付けて送信すると自動取込します。");
+    } catch {
+      showDashboardToast("Gemini タブを開きました。");
+    }
+  }
+}
+
+function renderDashboardTab() {
+  const root = document.querySelector("#gd-dashboard-root");
+  if (!root || !dashboardState.data) return;
+  const schedules = dashboardState.data?.spark_snapshot?.schedules ?? [];
+  const nodes = dashboardState.data?.cloud_nodes ?? [];
+  const blockedItems = dashboardState.data?.spark_snapshot?.session_summary?.blocked_items ?? [];
+  const live = getLiveExtensionMetrics();
+  const blockedCount = live.pendingTabs.length + (dashboardState.data?.spark_snapshot?.session_summary?.blocked ?? blockedItems.length);
+  const errorNodeCount = nodes.filter((n) => String(n.status).toLowerCase() === "error").length;
+
+  if (tabDashboardBadge) {
+    tabDashboardBadge.textContent = String(blockedCount + errorNodeCount > 0 ? blockedCount + errorNodeCount : schedules.length);
+  }
+
+  // 1. 2x2 Clickable Braun KPI Grid
+  const firstSchedConv = schedules[0]?.channel_conversation_id || null;
+  const firstPendingTab = live.pendingTabs[0] || null;
+  const firstBlockedItem = blockedItems[0] || null;
+
+  const kpis = dashEl("div", { class: "gd-kpi-grid" }, [
+    dashEl("button", {
+      type: "button",
+      class: "gd-kpi is-clickable",
+      title: "Spark 定時タスクの会話へジャンプ",
+      onclick: () => void jumpToTask({ conversationId: firstSchedConv })
+    }, [
+      dashEl("span", { class: "gd-kpi-label", text: "SPARK 定時タスク ↗" }),
+      dashEl("span", { class: "gd-kpi-val", text: String(schedules.filter((s) => s.status === "STATUS_ACTIVE").length) }),
+      dashEl("span", { class: "gd-kpi-sub", text: schedules[0]?.trigger_description || "未登録" })
+    ]),
+    dashEl("button", {
+      type: "button",
+      class: "gd-kpi is-clickable",
+      title: "監視タブへ移動",
+      onclick: () => setUiTab("watch")
+    }, [
+      dashEl("span", { class: "gd-kpi-label", text: "監視中 / TURBO ↗" }),
+      dashEl("span", { class: "gd-kpi-val", text: `${live.openCount} / ${live.turboCount}` }),
+      dashEl("span", { class: "gd-kpi-sub", text: `本日自動承認 ${live.todayApprovals}回` })
+    ]),
+    dashEl("button", {
+      type: "button",
+      class: "gd-kpi is-clickable",
+      title: "要確認・承認待ちタスクへジャンプ",
+      onclick: () => {
+        if (firstPendingTab) void jumpToTask({ tabId: firstPendingTab.tabId, conversationId: firstPendingTab.id });
+        else if (firstBlockedItem) void jumpToTask({ conversationId: firstBlockedItem.id });
+        else setUiTab("watch");
+      }
+    }, [
+      dashEl("span", { class: "gd-kpi-label", text: "承認待ち / BLOCKED ↗" }),
+      dashEl("span", { class: "gd-kpi-val", text: String(blockedCount) }),
+      dashEl("span", { class: "gd-kpi-sub", text: firstPendingTab ? `タブ: ${firstPendingTab.title || "承認待ち"}` : (firstBlockedItem ? firstBlockedItem.title : `タブ検知 ${live.pendingTabs.length}件`) })
+    ]),
+    dashEl("button", {
+      type: "button",
+      class: "gd-kpi is-clickable",
+      title: "Cloud ノード一覧へスクロール",
+      onclick: () => document.querySelector("#gd-cloud-nodes-sec")?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    }, [
+      dashEl("span", { class: "gd-kpi-label", text: "CLOUD ノード ↓" }),
+      dashEl("span", { class: "gd-kpi-val", text: String(nodes.length) }),
+      dashEl("span", { class: "gd-kpi-sub", text: errorNodeCount > 0 ? `異常 ${errorNodeCount}件` : sourceLabel(dashboardState.lastSyncSource) })
+    ])
+  ]);
+
+  // 2. 24h Braun Instrument Timeline + Countdown + Quick Actions
+  const countdownEl = dashEl("span", { id: "gd-countdown-val", class: "gd-countdown", text: computeNextSparkCountdown(schedules) });
+  const tlCard = dashEl("section", { class: "gd-card is-braun" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: "24h スケジュール計器 (JST)" }),
+      countdownEl
+    ]),
+    ...buildMiniTimeline(schedules, nodes),
+    dashEl("div", { class: "gd-row-actions" }, [
+      dashEl("button", { type: "button", class: "g-mini-btn gd-btn-primary", text: "⚡ Gemini同期", onclick: () => void handleRequestGeminiSync() }),
+      dashEl("button", { type: "button", class: "g-mini-btn", text: "JSON取込", onclick: openDashboardImportDrawer }),
+      dashEl("button", {
+        type: "button",
+        class: "g-mini-btn",
+        text: dashboardState.syncOpen ? "同期設定を閉じる" : "自動更新設定",
+        onclick: () => { dashboardState.syncOpen = !dashboardState.syncOpen; renderDashboardTab(); }
+      })
+    ]),
+    dashboardState.lastSyncError ? dashEl("p", { class: "gd-error", text: dashboardState.lastSyncError }) : null
+  ]);
+
+  // 2.5 Optional Sync Settings Card
+  const syncCard = dashboardState.syncOpen ? (() => {
+    const urlInput = dashEl("input", {
+      type: "url",
+      class: "gd-input",
+      placeholder: "https://... または http://127.0.0.1:.../cloud-status.json",
+      value: dashboardState.settings.endpointUrl || ""
+    });
+    const pollSelect = dashEl("select", { class: "gd-select" }, [
+      [0, "オフ（Gemini自動抽出・手動取込のみ）"],
+      [1, "1分ごと（chrome.alarms）"],
+      [5, "5分ごと（chrome.alarms）"],
+      [15, "15分ごと（chrome.alarms）"]
+    ].map(([v, label]) => {
+      const opt = dashEl("option", { value: String(v), text: label });
+      if (Number(dashboardState.settings.pollMinutes) === v) opt.selected = true;
+      return opt;
+    }));
+    return dashEl("section", { class: "gd-card is-braun" }, [
+      dashEl("div", { class: "gd-card-head" }, [
+        dashEl("h3", { class: "gd-title", text: "バックグラウンド自動更新設定" }),
+        dashEl("span", { class: "gd-badge is-info", text: "chrome.alarms" })
+      ]),
+      dashEl("div", { class: "gd-sync-grid" }, [
+        dashEl("div", { class: "gd-field" }, [dashEl("label", { text: "JSON エンドポイント URL（任意）" }), urlInput]),
+        dashEl("div", { class: "gd-field" }, [dashEl("label", { text: "定期取得の間隔" }), pollSelect]),
+        dashEl("div", { class: "gd-row-actions" }, [
+          dashEl("button", {
+            type: "button",
+            class: "g-mini-btn gd-btn-primary",
+            text: "設定を保存",
+            onclick: async () => {
+              const res = await dashboardSyncAction("save-settings", {
+                endpointUrl: urlInput.value.trim(),
+                pollMinutes: Number(pollSelect.value)
+              });
+              applyDashboardSyncState(res);
+              renderDashboardTab();
+              showDashboardToast("自動更新設定を保存しました");
+            }
+          }),
+          dashEl("button", {
+            type: "button",
+            class: "g-mini-btn",
+            text: "今すぐエンドポイント取得",
+            onclick: async () => {
+              const res = await dashboardSyncAction("poll-now");
+              applyDashboardSyncState(res);
+              renderDashboardTab();
+              showDashboardToast(res?.lastSyncError ? res.lastSyncError : "最新ステータスを取得しました");
+            }
+          })
+        ])
+      ])
+    ]);
+  })() : null;
+
+  // 2.8 Attention / Blocked Tasks Card (clickable jump!)
+  const attentionRows = [
+    ...live.pendingTabs.map((t) => ({
+      title: t.title || t.id,
+      sub: "タブで承認待ち検知中",
+      status: "pending",
+      tabId: t.tabId,
+      conversationId: t.id
+    })),
+    ...blockedItems.map((b) => ({
+      title: b.title || b.id,
+      sub: b.description || b.id,
+      status: "blocked",
+      tabId: null,
+      conversationId: b.id
+    }))
+  ];
+  const attentionCard = attentionRows.length > 0 ? dashEl("section", { class: "gd-card is-braun" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: `要確認・ブロック中 (${attentionRows.length})` }),
+      dashEl("span", { class: "gd-kpi-sub", text: "クリックで会話へ移動" })
+    ]),
+    dashEl("div", { class: "gd-list" }, attentionRows.map((item) =>
+      dashEl("button", {
+        type: "button",
+        class: "gd-row-btn",
+        title: `${item.title} へジャンプ`,
+        onclick: () => void jumpToTask({ tabId: item.tabId, conversationId: item.conversationId })
+      }, [
+        dashEl("div", { class: "gd-row-main" }, [
+          dashEl("div", { class: "gd-row-title" }, [item.title, dashEl("span", { class: "gd-jump-arrow", text: "↗" })]),
+          dashEl("div", { class: "gd-row-sub", text: item.sub })
+        ]),
+        dashBadge(item.status)
+      ])
+    ))
+  ]) : null;
+
+  // 3. Spark Schedules List (click to jump to conversation)
+  const schedCard = dashEl("section", { class: "gd-card is-braun" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: `Spark スケジュール (${schedules.length})` }),
+      dashEl("span", { class: "gd-kpi-sub", text: `更新 ${fmtShortTime(dashboardState.lastSyncAt)}` })
+    ]),
+    dashEl("div", { class: "gd-list" }, schedules.length === 0
+      ? [dashEl("div", { class: "gd-row-sub", text: "スケジュールは未登録です。「⚡ Gemini同期」から最新を取得できます。" })]
+      : schedules.map((s) =>
+        dashEl("button", {
+          type: "button",
+          class: "gd-row-btn",
+          title: `${s.title} の Gemini 会話へジャンプ`,
+          onclick: () => void jumpToTask({ conversationId: s.channel_conversation_id })
+        }, [
+          dashEl("div", { class: "gd-row-main" }, [
+            dashEl("div", { class: "gd-row-title" }, [s.title, dashEl("span", { class: "gd-jump-arrow", text: "↗" })]),
+            dashEl("div", { class: "gd-row-sub", text: `${s.trigger_description}${s.channel_conversation_id ? ` · ${s.channel_conversation_id}` : ""}` })
+          ]),
+          dashBadge(s.status)
+        ])
+      ))
+  ]);
+
+  // 4. Cloud / Agent Nodes (click to jump to related Gemini task!)
+  const nodesCard = dashEl("section", { id: "gd-cloud-nodes-sec", class: "gd-card is-braun" }, [
+    dashEl("div", { class: "gd-card-head" }, [
+      dashEl("h3", { class: "gd-title", text: `Cloud / Agent ノード (${nodes.length})` }),
+      dashEl("span", { class: "gd-badge is-info", text: sourceLabel(dashboardState.lastSyncSource) })
+    ]),
+    dashEl("div", { class: "gd-list" }, nodes.map((n) => {
+      const hasTarget = Boolean(n.conversation_id || n.url);
+      return dashEl(hasTarget ? "button" : "div", {
+        type: hasTarget ? "button" : null,
+        class: hasTarget ? "gd-row-btn" : "gd-row",
+        title: hasTarget ? `${n.name} の関連タスクへジャンプ` : null,
+        onclick: hasTarget ? () => void jumpToTask({ conversationId: n.conversation_id, url: n.url }) : null
+      }, [
+        dashEl("div", { class: "gd-row-main" }, [
+          dashEl("div", { class: "gd-row-title" }, [n.name, hasTarget ? dashEl("span", { class: "gd-jump-arrow", text: "↗" }) : null]),
+          dashEl("div", { class: "gd-row-sub", text: n.error ? `エラー: ${n.error}` : `${n.category} · ${(n.jobs || []).map((j) => j.name).join(", ")}` })
+        ]),
+        dashBadge(n.status)
+      ]);
+    }))
+  ]);
+
+  root.replaceChildren(
+    kpis,
+    tlCard,
+    ...(syncCard ? [syncCard] : []),
+    ...(attentionCard ? [attentionCard] : []),
+    schedCard,
+    nodesCard
+  );
+
+  if (dashboardState.countdownTimer) clearInterval(dashboardState.countdownTimer);
+  dashboardState.countdownTimer = setInterval(() => {
+    const el = document.querySelector("#gd-countdown-val");
+    if (el) el.textContent = computeNextSparkCountdown(dashboardState.data?.spark_snapshot?.schedules ?? []);
+  }, 1000);
+}
+
+async function initDashboardTab() {
+  try {
+    const state = await dashboardSyncAction("get");
+    applyDashboardSyncState(state);
+  } catch {}
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes[DASHBOARD_STORAGE_KEY_V2]?.newValue) {
+      applyDashboardSyncState(changes[DASHBOARD_STORAGE_KEY_V2].newValue);
+      renderDashboardTab();
+      if (changes[DASHBOARD_STORAGE_KEY_V2].newValue.lastSyncSource === "gemini_auto_extract") {
+        showDashboardToast("Gemini 応答から最新ステータスを自動取り込みしました");
+      }
+    }
+  });
+
+  document.querySelector("#gd-import-close")?.addEventListener("click", () => {
+    const d = document.querySelector("#gd-import-drawer");
+    if (d) d.hidden = true;
+  });
+
+  document.querySelector("#gd-import-reset")?.addEventListener("click", async () => {
+    const res = await dashboardSyncAction("reset-data");
+    applyDashboardSyncState(res);
+    const d = document.querySelector("#gd-import-drawer");
+    if (d) d.hidden = true;
+    renderDashboardTab();
+    showDashboardToast("初期スナップショットに戻しました");
+  });
+
+  document.querySelector("#gd-import-apply")?.addEventListener("click", async () => {
+    const ta = document.querySelector("#gd-import-textarea");
+    const err = document.querySelector("#gd-import-error");
+    try {
+      const parsed = JSON.parse(ta.value);
+      const res = await dashboardSyncAction("save-data", { payload: parsed, fromGemini: false });
+      if (res?.error) throw new Error(res.error);
+      applyDashboardSyncState(res);
+      document.querySelector("#gd-import-drawer").hidden = true;
+      if (err) err.hidden = true;
+      renderDashboardTab();
+      showDashboardToast("cloud-status.json を保存・反映しました");
+    } catch (e) {
+      if (err) {
+        err.textContent = `JSONエラー: ${e.message}`;
+        err.hidden = false;
+      }
+    }
+  });
+
+  renderDashboardTab();
+}
+
+void initDashboardTab();
+
+
+// ==================== v2.9.0: 会話削除アシスタント設定 ====================
+const deleteAutoConfirmSwitch = document.querySelector("#delete-auto-confirm");
+const deleteCountdownRow = document.querySelector("#delete-countdown-row");
+const deleteSecBtns = Array.from(document.querySelectorAll("[data-delete-sec]"));
+const deleteShortcutsSwitch = document.querySelector("#delete-shortcuts");
+
+function renderDeleteAssist(config) {
+  const da = config?.deleteAssist ?? { autoConfirmEnabled: false, countdownSeconds: 3, shortcutsEnabled: true };
+  const autoOn = da.autoConfirmEnabled === true;
+  if (deleteAutoConfirmSwitch) {
+    deleteAutoConfirmSwitch.setAttribute("aria-checked", String(autoOn));
+  }
+  if (deleteCountdownRow) {
+    deleteCountdownRow.hidden = !autoOn;
+    deleteCountdownRow.classList.toggle("is-muted", !autoOn);
+  }
+  for (const btn of deleteSecBtns) {
+    const sec = Number(btn.dataset.deleteSec);
+    btn.classList.toggle("is-active", sec === da.countdownSeconds);
+  }
+  if (deleteShortcutsSwitch) {
+    deleteShortcutsSwitch.setAttribute("aria-checked", String(da.shortcutsEnabled !== false));
+  }
+}
+
+deleteAutoConfirmSwitch?.addEventListener("click", async () => {
+  const cur = uiState.lastPayload?.config?.deleteAssist?.autoConfirmEnabled === true;
+  try {
+    renderAutoApproval(await autoApprovalAction("update-delete-assist", {
+      deleteAssist: { autoConfirmEnabled: !cur }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+for (const btn of deleteSecBtns) {
+  btn.addEventListener("click", async () => {
+    const sec = Number(btn.dataset.deleteSec);
+    try {
+      renderAutoApproval(await autoApprovalAction("update-delete-assist", {
+        deleteAssist: { countdownSeconds: sec }
+      }));
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    }
+  });
+}
+
+deleteShortcutsSwitch?.addEventListener("click", async () => {
+  const cur = uiState.lastPayload?.config?.deleteAssist?.shortcutsEnabled !== false;
+  try {
+    renderAutoApproval(await autoApprovalAction("update-delete-assist", {
+      deleteAssist: { shortcutsEnabled: !cur }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+
+// ==================== v2.10.0: ツールバー & メタ編集ポップオーバー操作 ====================
+watchGroupBySelect?.addEventListener("change", async () => {
+  try {
+    renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
+      prefs: { groupBy: watchGroupBySelect.value }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+watchSortBySelect?.addEventListener("change", async () => {
+  try {
+    renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
+      prefs: { sortBy: watchSortBySelect.value }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+watchTagFilterToggle?.addEventListener("click", () => {
+  taskMetaState.tagBarOpen = !taskMetaState.tagBarOpen;
+  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+});
+
+taskMetaPopover?.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+
+taskMetaPinBtn?.addEventListener("click", async () => {
+  const conv = taskMetaState.targetConv;
+  if (!conv) return;
+  try {
+    renderAutoApproval(await autoApprovalAction("update-task-taxonomy", {
+      id: conv.id,
+      patch: { pinned: !conv.pinned }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+for (const btn of taskMetaCatBtns) {
+  btn.addEventListener("click", async () => {
+    const conv = taskMetaState.targetConv;
+    if (!conv) return;
+    try {
+      renderAutoApproval(await autoApprovalAction("update-task-taxonomy", {
+        id: conv.id,
+        patch: { category: btn.dataset.metaCat }
+      }));
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    }
+  });
+}
+
+taskMetaTagForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const conv = taskMetaState.targetConv;
+  const raw = (taskMetaTagInput?.value || "").trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase();
+  if (!conv || !raw) return;
+  const nextTags = Array.from(new Set([...conv.customTags, raw])).slice(0, 8);
+  taskMetaTagInput.value = "";
+  try {
+    renderAutoApproval(await autoApprovalAction("update-task-taxonomy", {
+      id: conv.id,
+      patch: { tags: nextTags }
+    }));
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+document.addEventListener("click", () => {
+  if (taskMetaState.open) closeTaskMetaPopover();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && taskMetaState.open) {
+    closeTaskMetaPopover();
+  }
+});
+
+
+// ==================== v2.12.0: 1ピル表示整理ポップオーバー & 履歴詳細フィルタトグル ====================
+const viewGroupOptions = [
+  { key: "category", label: "自動カテゴリ" },
+  { key: "repo", label: "リポジトリ別" },
+  { key: "desktop", label: "接続端末別" },
+  { key: "resource", label: "Drive / 接続先" },
+  { key: "mode", label: "モード別" },
+  { key: "tag", label: "タグ別" },
+  { key: "status", label: "状態別" },
+  { key: "none", label: "すべて" }
+];
+const viewSortOptions = [
+  { key: "recent", label: "最新順" },
+  { key: "count", label: "回数順" },
+  { key: "title", label: "名前順" }
+];
+
+function renderWatchViewControls(prefs) {
+  const gObj = viewGroupOptions.find((o) => o.key === prefs.groupBy) ?? viewGroupOptions[0];
+  const sObj = viewSortOptions.find((o) => o.key === prefs.sortBy) ?? viewSortOptions[0];
+  if (watchViewPillLabel) {
+    watchViewPillLabel.textContent = `${gObj.label} · ${sObj.label}`;
+  }
+  if (watchViewGroupChips) {
+    watchViewGroupChips.replaceChildren(...viewGroupOptions.map((opt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.viewGroup = opt.key;
+      btn.className = "g-chip-btn" + (prefs.groupBy === opt.key ? " is-active" : "");
+      btn.textContent = opt.label;
+      btn.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        if (watchViewPopover) watchViewPopover.hidden = true;
+        watchViewPillBtn?.setAttribute("aria-expanded", "false");
+        try {
+          renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
+            prefs: { groupBy: opt.key }
+          }));
+        } catch (error) {
+          showText(autoFeedback, error.message);
+        }
+      });
+      return btn;
+    }));
+  }
+  if (watchViewSortChips) {
+    watchViewSortChips.replaceChildren(...viewSortOptions.map((opt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.viewSort = opt.key;
+      btn.className = "g-chip-btn" + (prefs.sortBy === opt.key ? " is-active" : "");
+      btn.textContent = opt.label;
+      btn.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        if (watchViewPopover) watchViewPopover.hidden = true;
+        watchViewPillBtn?.setAttribute("aria-expanded", "false");
+        try {
+          renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
+            prefs: { sortBy: opt.key }
+          }));
+        } catch (error) {
+          showText(autoFeedback, error.message);
+        }
+      });
+      return btn;
+    }));
+  }
+}
+
+watchViewPillBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (!watchViewPopover) return;
+  const nextOpen = watchViewPopover.hidden;
+  watchViewPopover.hidden = !nextOpen;
+  watchViewPillBtn.setAttribute("aria-expanded", String(nextOpen));
+});
+
+watchViewPopover?.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+
+historyFilterToggleBtn?.addEventListener("click", () => {
+  if (!historyAdvancedFilters) return;
+  const nextOpen = historyAdvancedFilters.hidden;
+  historyAdvancedFilters.hidden = !nextOpen;
+  historyFilterToggleBtn.classList.toggle("is-active", nextOpen);
+  historyFilterToggleBtn.setAttribute("aria-expanded", String(nextOpen));
+});
+
+// ==================== v2.15.0: タスク横断フィルタ入力イベント ====================
+watchFilterQueryInput?.addEventListener("input", () => {
+  uiState.watchFilterQuery = watchFilterQueryInput.value;
+  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+});
+
+watchFilterQueryInput?.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && watchFilterQueryInput.value) {
+    event.preventDefault();
+    watchFilterQueryInput.value = "";
+    uiState.watchFilterQuery = "";
+    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+  }
+});
+
+watchFilterClearBtn?.addEventListener("click", () => {
+  if (watchFilterQueryInput) {
+    watchFilterQueryInput.value = "";
+    watchFilterQueryInput.focus();
+  }
+  uiState.watchFilterQuery = "";
+  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+});
