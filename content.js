@@ -14,7 +14,7 @@
   const activeAttr = "data-gemini-permissions-active";
   const wakeupEventName = "gemini-permissions:wakeup";
   const allowLabelPattern = /^(?:allow|allow\s+once|confirm|許可|許可する|1回だけ許可|承認|承認する|実行|実行する)$/i;
-  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|don't\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|キャンセル|却下)$/i;
+  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|don't\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|スキップ|スキップする|キャンセル|却下)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
 
@@ -285,7 +285,7 @@
       });
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|確認|許可しますか|許可を求める|続行してもよろしいですか|実行しますか|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|確認|許可しますか|許可を求める|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
 
   function collectPendingConfirmationCards() {
     const result = [];
