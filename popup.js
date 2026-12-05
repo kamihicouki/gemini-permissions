@@ -1156,6 +1156,7 @@ const watchFilterClearBtn = document.querySelector("#watch-filter-clear");
 const taskMetaPopover = document.querySelector("#task-meta-popover");
 const taskMetaTitleEl = document.querySelector("#task-meta-title");
 const taskMetaPinBtn = document.querySelector("#task-meta-pin");
+const taskMetaStatusEl = document.querySelector("#task-meta-status");
 const taskMetaCatBtns = Array.from(document.querySelectorAll("[data-meta-cat]"));
 const taskMetaTagsList = document.querySelector("#task-meta-tags-list");
 const taskMetaTagForm = document.querySelector("#task-meta-tag-form");
@@ -1411,6 +1412,11 @@ function closeTaskMetaPopover() {
   taskMetaState.open = false;
   taskMetaState.anchorEl = null;
   taskMetaState.targetConv = null;
+  if (taskMetaStatusEl) {
+    taskMetaStatusEl.hidden = true;
+    taskMetaStatusEl.textContent = "";
+    taskMetaStatusEl.classList.remove("is-error");
+  }
   if (taskMetaPopover) taskMetaPopover.hidden = true;
 }
 
@@ -3840,11 +3846,25 @@ taskMetaPopover?.addEventListener("click", (event) => {
   event.stopPropagation();
 });
 
+function showTaskMetaStatus(message, isError = false) {
+  if (!taskMetaStatusEl) return;
+  if (!message) {
+    taskMetaStatusEl.hidden = true;
+    taskMetaStatusEl.textContent = "";
+    taskMetaStatusEl.classList.remove("is-error");
+    return;
+  }
+  taskMetaStatusEl.textContent = message;
+  taskMetaStatusEl.classList.toggle("is-error", isError);
+  taskMetaStatusEl.hidden = false;
+}
+
 taskMetaPinBtn?.addEventListener("click", async () => {
   const conv = taskMetaState.targetConv;
   if (!conv) return;
   const nextPinned = !conv.pinned;
   taskMetaPinBtn.disabled = true;
+  showTaskMetaStatus(nextPinned ? "本家サイドバーに固定中…" : "本家サイドバーの固定を解除中…", false);
   try {
     const res = await autoApprovalAction("toggle-conversation-pin", {
       id: conv.id,
@@ -3852,17 +3872,24 @@ taskMetaPinBtn?.addEventListener("click", async () => {
     });
     renderAutoApproval(res);
     if (res?.pinSync?.syncedOfficial) {
-      showText(autoFeedback, nextPinned ? "本家サイドバーに固定しました。" : "本家サイドバーの固定を解除しました。");
+      const msg = nextPinned ? "本家サイドバーに固定しました。" : "本家サイドバーの固定を解除しました。";
+      showText(autoFeedback, msg);
+      showTaskMetaStatus(msg, false);
     } else if (res?.pinSync?.appliedLocalFallback) {
-      showText(autoFeedback, nextPinned
+      const msg = nextPinned
         ? "拡張機能側でピン留めしました（本家サイドバー外）。"
-        : "拡張機能側のピン留めを解除しました（本家サイドバー外）。");
+        : "拡張機能側のピン留めを解除しました（本家サイドバー外）。";
+      showText(autoFeedback, msg);
+      showTaskMetaStatus(msg, false);
     } else {
       const reason = res?.pinSync?.reason || "unknown";
-      showText(autoFeedback, `本家サイドバーの固定操作に失敗しました (${reason})。Geminiタブを開いた状態で再試行してください。`);
+      const msg = `本家サイドバーの固定操作に失敗しました (${reason})`;
+      showText(autoFeedback, msg);
+      showTaskMetaStatus(msg, true);
     }
   } catch (error) {
     showText(autoFeedback, error.message);
+    showTaskMetaStatus(error.message, true);
   } finally {
     taskMetaPinBtn.disabled = false;
   }

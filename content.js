@@ -2190,8 +2190,16 @@
     return { item: null, action: null, seenLabels };
   }
 
+  function normalizeConversationId(value) {
+    if (typeof value !== "string") return "";
+    const trimmed = value.trim();
+    if (!trimmed) return "";
+    if (/^[A-Za-z0-9_-]{4,128}$/.test(trimmed)) return trimmed;
+    return extractConversationId(trimmed);
+  }
+
   async function toggleOfficialSidebarPin(rawId, desiredPinned) {
-    const cid = extractConversationId(rawId || "");
+    const cid = normalizeConversationId(rawId || "");
     if (!cid) return { ok: false, syncedOfficial: false, reason: "invalid-id" };
 
     await dismissOpenOverlayMenus();
