@@ -1,12 +1,12 @@
 {
-  "version": "2.17.1",
+  "version": "2.17.2",
   "files": {
-    "manifest.json": "4795062ec3da498bbac89daf6ab8936aca4156c5e996f54674739743dde27822",
-    "background.js": "9644d909a564bc19fd3db5cad4b8aa24d8039b4bc33d90e7beb1cbd92b00311a",
+    "manifest.json": "163101af15e95ba5656225663907c698e421e4575f8f84eb3bddfe4671932771",
+    "background.js": "4fe923fa65848d63a2419d6980e8b66bf98309d4f79e81995f1890e5ea6e6fa1",
     "page-bridge.js": "2cc3ca9f8ac337dd1369bdc487f87e0bb16d513b4b1d14aded59de4156095f0c",
-    "content.js": "1feb963a084a0fc29a2972acb0dee41f5bc45e9e104fb4704a9fa2f0e09b89cb",
+    "content.js": "f682c529aba120c4d3ed6defde2336b11d814a6f38701d6977241d4fe56ff155",
     "popup.html": "cfe544c89c64283f67c2f9f03e12fb8c1260aa014bc0fcbd829c1ab8ee609135",
     "popup.css": "0d68f4f809fcf8f4da9c8eda839d87f630645092503d66f780fb8b5433a966c9",
-    "popup.js": "f0ebb8dadef30a8bb08da672858230405b7a32abbcfc860c22abb765a67acf8d"
+    "popup.js": "50994c3a8dea6d40957f625f100bf0e93ba584cd5237c071655a70d9dff378a5"
   }
 }

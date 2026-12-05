@@ -2158,6 +2158,52 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
         return await autoApprovalPanelState();
       }
+      if (message.type === "toggle-conversation-pin") {
+        const cid = extractConversationId(message.id || "");
+        if (!cid) throw new Error("会話 ID が不正です。");
+        const desiredPinned = message.pinned === true;
+
+        const allTabs = await chrome.tabs.query({});
+        const geminiTabs = allTabs.filter((t) => t.id !== undefined && isGeminiOriginUrl(t.url || t.pendingUrl || ""));
+        geminiTabs.sort((a, b) => Number(b.active === true) - Number(a.active === true));
+
+        let officialRes = { ok: false, syncedOfficial: false, reason: "no-gemini-tab" };
+        for (const tab of geminiTabs) {
+          try {
+            const res = await chrome.tabs.sendMessage(tab.id, {
+              source: "gemini-auto-approval",
+              type: "toggle-sidebar-pin",
+              id: cid,
+              pinned: desiredPinned
+            });
+            if (res?.syncedOfficial) {
+              officialRes = res;
+              break;
+            }
+            if (res) officialRes = res;
+          } catch {}
+        }
+
+        const taxonomy = await getTaskTaxonomy();
+        const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
+        taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, pinned: desiredPinned });
+        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+
+        // 本家同期済み・または解除時は sidebarCatalog 側の nativePinned も即時反映してUI不整合を防ぐ
+        await enqueueSidebarCatalogOp(async () => {
+          const data = await chrome.storage.local.get(sidebarCatalogKey);
+          const raw = data[sidebarCatalogKey];
+          if (raw && typeof raw === "object" && raw[cid] && typeof raw[cid] === "object") {
+            if (officialRes.syncedOfficial || !desiredPinned) {
+              raw[cid] = { ...raw[cid], nativePinned: desiredPinned };
+              await chrome.storage.local.set({ [sidebarCatalogKey]: raw });
+            }
+          }
+        });
+
+        const state = await autoApprovalPanelState();
+        return { ...state, pinSync: officialRes };
+      }
       if (message.type === "update-watch-view-prefs") {
         const current = await getWatchViewPrefs();
         const next = normalizeWatchViewPrefs({ ...current, ...(message.prefs || {}) });
