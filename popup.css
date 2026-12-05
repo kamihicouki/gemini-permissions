@@ -2520,6 +2520,40 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   flex-shrink: 0;
 }
 
+.g-pin-mark.is-native-pin {
+  opacity: 0.92;
+}
+
+.g-native-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: .72rem;
+  line-height: 1;
+}
+
+.g-native-badge.is-attention {
+  color: light-dark(#d93025, #f28b82);
+  font-weight: 700;
+}
+
+.g-native-badge.is-running {
+  color: var(--g-accent);
+  font-size: .56rem;
+  animation: gNativePulse 1.4s ease-in-out infinite;
+}
+
+.g-native-badge.is-unread {
+  color: var(--g-accent);
+  font-size: .5rem;
+}
+
+@keyframes gNativePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
 /* M3 タスク分類・タグ編集ポップオーバー */
 .g-meta-popover {
   position: fixed;
