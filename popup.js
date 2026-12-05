@@ -624,6 +624,7 @@ const manualForm = document.querySelector("#auto-approval-manual-form");
 const manualUrlInput = document.querySelector("#auto-approval-url");
 const manualTitleInput = document.querySelector("#auto-approval-title");
 const autoOpenCheckbox = document.querySelector("#auto-approval-auto-open");
+const singleTabFocusCheckbox = document.querySelector("#auto-approval-single-tab-focus");
 const openMissingBtn = document.querySelector("#auto-approval-open-missing");
 const autoFeedback = document.querySelector("#auto-approval-feedback");
 const activeCountEl = document.querySelector("#auto-approval-active-count");
@@ -1896,6 +1897,7 @@ function buildMergedConversations(payload) {
   }
   for (const open of openTabs) {
     if (seen.has(open.id)) continue;
+    seen.add(open.id);
     merged.push(decorate({
       id: open.id,
       url: open.url,
@@ -1909,6 +1911,26 @@ function buildMergedConversations(payload) {
       addedAt: 0,
       approvedCount: countMap.get(open.id) ?? 0,
       recentHistory: recentMap.get(open.id) ?? []
+    }));
+  }
+  const sidebarCatalog = Array.isArray(payload.sidebarCatalog) ? payload.sidebarCatalog : [];
+  for (const entry of sidebarCatalog) {
+    if (!entry?.id || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    merged.push(decorate({
+      id: entry.id,
+      url: entry.url,
+      title: entry.title,
+      mode: "review",
+      watching: false,
+      openInTab: false,
+      tabId: null,
+      grouped: false,
+      autoDiscardable: true,
+      addedAt: entry.seenAt || 0,
+      fromSidebarCatalog: true,
+      approvedCount: countMap.get(entry.id) ?? 0,
+      recentHistory: recentMap.get(entry.id) ?? []
     }));
   }
   return merged;
@@ -2035,10 +2057,13 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   btn.type = "button";
   btn.className = "g-conv-btn";
   btn.addEventListener("click", async () => {
-    if (!conv.tabId) return;
     try {
-      const tab = await chrome.tabs.update(conv.tabId, { active: true });
-      await chrome.windows.update(tab.windowId, { focused: true });
+      const nextPayload = await autoApprovalAction("focus-conversation", {
+        id: conv.id,
+        tabId: conv.tabId ?? null,
+        url: conv.url || ""
+      });
+      renderAutoApproval(nextPayload);
     } catch {
       void refreshAutoApproval();
     }
@@ -2539,6 +2564,10 @@ function renderAutoApproval(payload) {
       autoOpenCheckbox.checked = autoOpenOn;
     }
   }
+  if (singleTabFocusCheckbox) {
+    const singleTabOn = config.singleTabFocusMode !== false;
+    singleTabFocusCheckbox.setAttribute("aria-checked", String(singleTabOn));
+  }
   if (openMissingBtn) {
     const hasMissing = watchingList.some((c) => !c.openInTab);
     openMissingBtn.hidden = !hasMissing;
@@ -2846,6 +2875,21 @@ if (autoOpenCheckbox) {
       showText(autoFeedback, error.message);
     } finally {
       autoOpenCheckbox.disabled = false;
+    }
+  });
+}
+
+if (singleTabFocusCheckbox) {
+  singleTabFocusCheckbox.addEventListener("click", async () => {
+    const nextEnabled = singleTabFocusCheckbox.getAttribute("aria-checked") !== "true";
+    singleTabFocusCheckbox.disabled = true;
+    try {
+      const nextPayload = await autoApprovalAction("set-single-tab-focus", { enabled: nextEnabled });
+      renderAutoApproval(nextPayload);
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    } finally {
+      singleTabFocusCheckbox.disabled = false;
     }
   });
 }
