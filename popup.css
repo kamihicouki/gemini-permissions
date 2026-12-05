@@ -3491,3 +3491,18 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   font-size: .74rem;
   padding: 5px 8px;
 }
+
+.g-meta-status {
+  margin: 4px 0 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: .72rem;
+  line-height: 1.35;
+  background: light-dark(rgba(11, 87, 208, 0.08), rgba(168, 199, 250, 0.14));
+  color: var(--g-fg-muted);
+}
+
+.g-meta-status.is-error {
+  background: light-dark(rgba(217, 48, 37, 0.10), rgba(242, 139, 130, 0.16));
+  color: light-dark(#b3261e, #f2b8b5);
+}
