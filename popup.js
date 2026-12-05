@@ -551,10 +551,19 @@ function queueDashboardRefresh() {
   });
 }
 
+let autoApprovalStorageRefreshTimer = null;
+function queueSidebarAwareAutoApprovalRefresh() {
+  if (autoApprovalStorageRefreshTimer !== null) return;
+  autoApprovalStorageRefreshTimer = setTimeout(() => {
+    autoApprovalStorageRefreshTimer = null;
+    void refreshAutoApproval();
+  }, 120);
+}
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && "dashboardEnabled" in changes) queueDashboardRefresh();
-  if (area === "local" && ("autoApprovalConfig" in changes || "autoApprovalHistory" in changes || "geminiConversationResources" in changes)) {
-    void refreshAutoApproval();
+  if (area === "local" && ("autoApprovalConfig" in changes || "autoApprovalHistory" in changes || "geminiConversationResources" in changes || "geminiSidebarCatalog" in changes)) {
+    queueSidebarAwareAutoApprovalRefresh();
   }
   if (area === "local" && ("devReloadEnabled" in changes || "lastActivated" in changes || "lastReload" in changes)) {
     void developerAction("status").then((s) => renderBuild(s)).catch(() => {});
@@ -1879,16 +1888,18 @@ function buildMergedConversations(payload) {
     const bodyEntry = conversationBodies[base.id];
     const commandTexts = searchHistoryMap.get(base.id) ?? convHist.map((h) => h.command || h.detail || "").filter(Boolean);
     const sidebarEntry = sidebarMap.get(base.id) || null;
+    const inOfficialSidebar = Boolean(sidebarEntry?.inLatestScan);
     const nativePinned = sidebarEntry?.nativePinned === true;
     const localPinned = tax.pinned === true;
+    const effectivePinned = inOfficialSidebar ? nativePinned : (localPinned || nativePinned);
     return {
       ...base,
-      pinned: localPinned || nativePinned,
+      pinned: effectivePinned,
       localPinned,
       nativePinned,
       nativeStatus: sidebarEntry?.nativeStatus || "",
       sidebarIndex: sidebarEntry && Number.isInteger(sidebarEntry.resolvedIndex) ? sidebarEntry.resolvedIndex : null,
-      inOfficialSidebar: Boolean(sidebarEntry?.inLatestScan),
+      inOfficialSidebar,
       resources,
       bodyText: bodyEntry?.text || "",
       bodyUpdatedAt: bodyEntry?.updatedAt || 0,
@@ -3841,11 +3852,14 @@ taskMetaPinBtn?.addEventListener("click", async () => {
     });
     renderAutoApproval(res);
     if (res?.pinSync?.syncedOfficial) {
-      showText(autoFeedback, nextPinned ? "本家サイドバーでピン留めしました。" : "本家サイドバーのピン留めを解除しました。");
-    } else {
+      showText(autoFeedback, nextPinned ? "本家サイドバーに固定しました。" : "本家サイドバーの固定を解除しました。");
+    } else if (res?.pinSync?.appliedLocalFallback) {
       showText(autoFeedback, nextPinned
-        ? "拡張機能側でピン留めしました（本家サイドバー未表示）。"
-        : "拡張機能側のピン留めを解除しました（本家サイドバー未表示）。");
+        ? "拡張機能側でピン留めしました（本家サイドバー外）。"
+        : "拡張機能側のピン留めを解除しました（本家サイドバー外）。");
+    } else {
+      const reason = res?.pinSync?.reason || "unknown";
+      showText(autoFeedback, `本家サイドバーの固定操作に失敗しました (${reason})。Geminiタブを開いた状態で再試行してください。`);
     }
   } catch (error) {
     showText(autoFeedback, error.message);

@@ -1746,44 +1746,98 @@
   const sidebarIgnoredTitles = new Set(["gemini", "新しいチャット", "new chat", "チャットを新規作成", "マイアクティビティ", "設定", "ヘルプ"]);
   const sidebarNavSelector = "bard-sidenav, side-navigation-content, nav, [role='navigation']";
 
-  function getSidebarRowContainer(a) {
-    return a.closest("[role='listitem'], li, [data-test-id*='conversation'], .conversation, .conversation-items-container > *") || a.parentElement || a;
+  function getSidebarRowContainer(a, knownCid = "") {
+    if (!a) return a;
+    const cid = knownCid || extractConversationId(a.href || a.getAttribute("href") || "");
+    if (!cid) {
+      return a.parentElement || a;
+    }
+    const navRoot = a.closest(sidebarNavSelector) || document.body;
+    let best = a;
+    let cur = a.parentElement;
+    for (let depth = 0; depth < 5 && cur && cur !== navRoot && cur !== document.body; depth++) {
+      const links = cur.querySelectorAll("a[href*='/app/']");
+      const ids = new Set();
+      for (const link of links) {
+        const href = link.href || link.getAttribute("href") || "";
+        if (!href) continue;
+        try {
+          const id = extractConversationId(new URL(href, location.origin).href);
+          if (id) ids.add(id);
+        } catch {}
+        if (ids.size > 1) break;
+      }
+      if (ids.size === 1 && ids.has(cid)) {
+        best = cur;
+        cur = cur.parentElement;
+      } else {
+        break;
+      }
+    }
+    return best;
   }
 
   function detectSidebarNativePin(a, row) {
     const scope = row || a;
-    const icons = scope.querySelectorAll("mat-icon, [fonticon], [data-mat-icon-name], [class*='pin' i], [data-test-id*='pin' i]");
+    if (!scope) return false;
+    const scopeCls = typeof scope.className === "string" ? scope.className.toLowerCase() : "";
+    const linkCls = typeof a?.className === "string" ? a.className.toLowerCase() : "";
+    if (/(?:^|\s|-)pinned(?:\s|$|-)/.test(scopeCls) || /(?:^|\s|-)pinned(?:\s|$|-)/.test(linkCls)) {
+      return true;
+    }
+    const icons = scope.querySelectorAll(
+      "mat-icon, .google-symbols, .material-symbols-outlined, [fonticon], [data-mat-icon-name], [svgicon], [class*='pin' i], [data-test-id*='pin' i]"
+    );
     for (const el of icons) {
       if (el.closest("[role='menu'], [role='menuitem']")) continue;
-      const btn = el.closest("button");
-      if (btn && btn !== a && !el.matches("[class*='pin' i], [data-test-id*='pin' i]")) continue;
-      const fontIcon = (el.getAttribute("fonticon") || el.getAttribute("data-mat-icon-name") || el.textContent || "").trim().toLowerCase();
-      if (/^(keep|keep_public|push_pin|pin)$/.test(fontIcon)) return true;
+      const fontIcon = (
+        el.getAttribute("fonticon") ||
+        el.getAttribute("data-mat-icon-name") ||
+        el.getAttribute("svgicon") ||
+        el.textContent ||
+        ""
+      ).trim().toLowerCase();
+      if (/^(?:keep|keep_public|keep_filled|push_pin|pin)$/.test(fontIcon)) return true;
+      const testId = (el.getAttribute("data-test-id") || "").toLowerCase();
+      if (testId && testId.includes("pin") && !testId.includes("unpin") && !testId.includes("spinner")) {
+        return true;
+      }
       const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
-      if (cls.includes("pinned") || cls.includes("pin-icon")) return true;
+      if ((cls.includes("pinned") || cls.includes("pin-icon") || cls.includes("pin-indicator")) && !cls.includes("spinner")) {
+        return true;
+      }
     }
     const labeled = scope.querySelectorAll("[aria-label], [title]");
     for (const el of labeled) {
-      if (el.closest("[role='menu'], [role='menuitem'], button")) continue;
+      if (el.closest("[role='menu'], [role='menuitem']")) continue;
       const label = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""}`.toLowerCase();
-      if (/(pinned|ピン留め済み|ピン留め中|固定済み)/.test(label)) return true;
+      if (/(?:pinned|ピン留め済み|ピン留め中|固定済み|固定された)/.test(label)) return true;
     }
     return false;
   }
 
   function detectSidebarNativeStatus(a, row) {
     const scope = row || a;
+    if (!scope) return "";
     if (scope.querySelector("mat-progress-spinner, [role='progressbar'], [aria-busy='true'], [class*='spinner' i], [class*='loading-indicator' i]")) {
       return "running";
     }
-    const icons = scope.querySelectorAll("mat-icon, [fonticon], [data-mat-icon-name], [class*='flag' i], [class*='attention' i], [class*='alert' i], [data-test-id*='flag' i]");
+    const icons = scope.querySelectorAll(
+      "mat-icon, .google-symbols, .material-symbols-outlined, [fonticon], [data-mat-icon-name], [svgicon], [class*='flag' i], [class*='attention' i], [class*='alert' i], [data-test-id*='flag' i]"
+    );
     for (const el of icons) {
       if (el.closest("[role='menu'], [role='menuitem']")) continue;
-      const fontIcon = (el.getAttribute("fonticon") || el.getAttribute("data-mat-icon-name") || el.textContent || "").trim().toLowerCase();
-      if (/^(flag|outlined_flag|assistant_photo|priority_high|error|error_outline|warning|warning_amber|notifications_active|notification_important)$/.test(fontIcon)) {
+      const fontIcon = (
+        el.getAttribute("fonticon") ||
+        el.getAttribute("data-mat-icon-name") ||
+        el.getAttribute("svgicon") ||
+        el.textContent ||
+        ""
+      ).trim().toLowerCase();
+      if (/^(?:flag|outlined_flag|assistant_photo|priority_high|error|error_outline|warning|warning_amber|notifications_active|notification_important)$/.test(fontIcon)) {
         return "attention";
       }
-      if (/^(progress_activity|sync|autorenew)$/.test(fontIcon)) {
+      if (/^(?:progress_activity|sync|autorenew)$/.test(fontIcon)) {
         return "running";
       }
       const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
@@ -1816,7 +1870,7 @@
         .trim();
       if (!rawTitle || rawTitle.length < 2 || sidebarIgnoredTitles.has(rawTitle.toLowerCase())) continue;
       seen.add(id);
-      const row = getSidebarRowContainer(a);
+      const row = getSidebarRowContainer(a, id);
       const nativePinned = detectSidebarNativePin(a, row);
       const nativeStatus = detectSidebarNativeStatus(a, row);
       items.push({
@@ -1940,125 +1994,350 @@
 
   function findSidebarMenuToggleButton() {
     const candidates = document.querySelectorAll(
-      "[data-test-id='side-nav-menu-button'], button[aria-label*='メイン メニュー'], button[aria-label*='メインメニュー'], button[aria-label*='Main menu' i], button[aria-label*='Expand menu' i], button[aria-label*='メニューを開'], button[aria-label*='メニューを閉']"
+      "[data-test-id='side-nav-menu-button'], [data-test-id*='side-nav' i] button, button[aria-label*='メイン メニュー'], button[aria-label*='メインメニュー'], button[aria-label*='サイドバー'], button[aria-label*='ナビゲーション'], button[aria-label*='Main menu' i], button[aria-label*='Expand menu' i], button[aria-label*='Collapse menu' i], button[aria-label*='sidebar' i], button[aria-label*='メニューを開'], button[aria-label*='メニューを閉']"
     );
     for (const btn of candidates) {
-      if (btn instanceof HTMLElement && btn.offsetParent !== null) return btn;
+      if (btn instanceof HTMLElement && isElementVisibleForOverlay(btn)) return btn;
     }
     return null;
+  }
+
+  function isElementVisibleForOverlay(el) {
+    if (!(el instanceof HTMLElement) || !el.isConnected) return false;
+    if (typeof el.checkVisibility === "function") {
+      try {
+        if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: false })) return false;
+      } catch {}
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function getOpenOverlayMenus() {
+    return Array.from(document.querySelectorAll(
+      ".cdk-overlay-pane [role='menu'], .cdk-overlay-pane .mat-mdc-menu-panel, .cdk-overlay-pane .mat-menu-panel, [role='menu'].mat-mdc-menu-panel"
+    )).filter((el) => el instanceof HTMLElement && isElementVisibleForOverlay(el));
+  }
+
+  async function dismissOpenOverlayMenus() {
+    if (getOpenOverlayMenus().length === 0) return;
+    const backdrops = document.querySelectorAll(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop");
+    for (const bd of backdrops) {
+      if (bd instanceof HTMLElement) {
+        try { bd.click(); } catch {}
+      }
+    }
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : document.body;
+    try {
+      active.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
+    } catch {}
+    for (let i = 0; i < 6; i++) {
+      await sleepMs(35);
+      if (getOpenOverlayMenus().length === 0) break;
+    }
+  }
+
+  function simulateRowHover(link, row) {
+    const targets = [];
+    const seen = new Set();
+    let cur = link;
+    while (cur && cur instanceof HTMLElement) {
+      if (!seen.has(cur)) {
+        seen.add(cur);
+        targets.push(cur);
+      }
+      if (cur === row) break;
+      cur = cur.parentElement;
+    }
+    if (row instanceof HTMLElement) {
+      if (!seen.has(row)) {
+        seen.add(row);
+        targets.push(row);
+      }
+      for (const child of row.children) {
+        if (child instanceof HTMLElement && !seen.has(child)) {
+          seen.add(child);
+          targets.push(child);
+        }
+      }
+    }
+    const rect = (row || link).getBoundingClientRect();
+    const clientX = Math.round(rect.left + Math.max(8, rect.width * 0.75));
+    const clientY = Math.round(rect.top + Math.max(4, rect.height * 0.5));
+    for (const el of targets) {
+      try {
+        el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, cancelable: true, composed: true, clientX, clientY, pointerId: 1, isPrimary: true }));
+        el.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, cancelable: false, composed: true, clientX, clientY, pointerId: 1, isPrimary: true }));
+        el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true, composed: true, clientX, clientY }));
+        el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false, cancelable: false, composed: true, clientX, clientY }));
+        el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, composed: true, clientX, clientY, pointerId: 1, isPrimary: true }));
+        el.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, composed: true, clientX, clientY }));
+      } catch {}
+    }
   }
 
   function findRowActionMenuButton(a, row) {
     const scope = row || a;
-    const buttons = Array.from(scope.querySelectorAll("button, [role='button']")).filter((el) => el !== a && el instanceof HTMLElement);
+    if (!scope) return null;
+    const buttons = Array.from(scope.querySelectorAll("button, [role='button']"))
+      .filter((el) => el !== a && el instanceof HTMLElement && !el.closest("[role='menu'], [role='menuitem']"));
     for (const btn of buttons) {
-      const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || btn.getAttribute("data-test-id") || "").toLowerCase();
-      if (/(more|actions|options|menu|その他|オプション|メニュー)/.test(aria)) return btn;
-      const icon = btn.querySelector("mat-icon, [fonticon], [data-mat-icon-name]");
-      const iconName = (icon?.getAttribute("fonticon") || icon?.getAttribute("data-mat-icon-name") || icon?.textContent || "").trim().toLowerCase();
+      const testId = (btn.getAttribute("data-test-id") || "").toLowerCase();
+      const cls = typeof btn.className === "string" ? btn.className.toLowerCase() : "";
+      const aria = `${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""}`.toLowerCase();
+      if (testId.includes("actions-menu") || testId.includes("conversation-menu") || testId.includes("more")) return btn;
+      if (cls.includes("actions-menu") || cls.includes("mat-mdc-menu-trigger") || cls.includes("mat-menu-trigger")) return btn;
+      if (btn.getAttribute("aria-haspopup") === "menu" || btn.getAttribute("aria-haspopup") === "true") return btn;
+      if (/(?:more|actions|options|menu|その他|オプション|メニュー|操作)/.test(aria)) return btn;
+      const icon = btn.querySelector("mat-icon, .google-symbols, .material-symbols-outlined, [fonticon], [data-mat-icon-name], [svgicon]");
+      const iconName = (
+        icon?.getAttribute("fonticon") ||
+        icon?.getAttribute("data-mat-icon-name") ||
+        icon?.getAttribute("svgicon") ||
+        icon?.textContent ||
+        ""
+      ).trim().toLowerCase();
       if (iconName === "more_vert" || iconName === "more_horiz") return btn;
-      if (btn.getAttribute("aria-haspopup") === "menu") return btn;
     }
-    return buttons.find((b) => b.offsetParent !== null) || buttons[0] || null;
+    return buttons.find((b) => isElementVisibleForOverlay(b)) || buttons[0] || null;
+  }
+
+  function temporarilyRevealMenuButton(menuBtn, row) {
+    const restorers = [];
+    let cur = menuBtn;
+    while (cur && cur instanceof HTMLElement) {
+      const prevStyle = cur.getAttribute("style");
+      restorers.push(() => {
+        if (prevStyle === null) cur.removeAttribute("style");
+        else cur.setAttribute("style", prevStyle);
+      });
+      const cs = getComputedStyle(cur);
+      if (cs.display === "none") cur.style.setProperty("display", "inline-flex", "important");
+      if (cs.visibility === "hidden") cur.style.setProperty("visibility", "visible", "important");
+      if (parseFloat(cs.opacity || "1") === 0) cur.style.setProperty("opacity", "1", "important");
+      if (cs.pointerEvents === "none") cur.style.setProperty("pointer-events", "auto", "important");
+      if (cur === row) break;
+      cur = cur.parentElement;
+    }
+    return () => {
+      for (const restore of restorers) {
+        try { restore(); } catch {}
+      }
+    };
+  }
+
+  function extractMenuItemMetadata(item) {
+    const textNode = item.querySelector(".mat-mdc-menu-item-text, .mdc-list-item__primary-text");
+    let cleanLabel = "";
+    if (textNode) {
+      const clone = textNode.cloneNode(true);
+      for (const ic of clone.querySelectorAll("mat-icon, .mat-icon, .google-symbols, .material-symbols-outlined, svg, [aria-hidden='true']")) {
+        ic.remove();
+      }
+      cleanLabel = (clone.textContent || "").replace(/\s+/g, " ").trim();
+    }
+    if (!cleanLabel) {
+      cleanLabel = visibleActionText(item);
+    }
+    const aria = (item.getAttribute("aria-label") || item.getAttribute("title") || "").replace(/\s+/g, " ").trim();
+    const testId = (item.getAttribute("data-test-id") || "").trim().toLowerCase();
+    const icon = item.querySelector("mat-icon, .google-symbols, .material-symbols-outlined, [fonticon], [data-mat-icon-name], [svgicon]");
+    const iconName = (
+      icon?.getAttribute("fonticon") ||
+      icon?.getAttribute("data-mat-icon-name") ||
+      icon?.getAttribute("svgicon") ||
+      icon?.textContent ||
+      ""
+    ).trim().toLowerCase();
+    return { cleanLabel, aria, testId, iconName };
   }
 
   function findPinMenuItemInOverlay(desiredPinned) {
-    const items = Array.from(document.querySelectorAll(
-      ".cdk-overlay-pane [role='menuitem'], .mat-mdc-menu-panel [role='menuitem'], .mat-mdc-menu-panel button, [role='menu'] [role='menuitem'], [role='menu'] button"
-    ));
-    for (const item of items) {
-      if (!(item instanceof HTMLElement) || item.offsetParent === null) continue;
-      const text = (item.textContent || "").replace(/\s+/g, " ").trim();
-      const aria = (item.getAttribute("aria-label") || "").trim();
-      const combined = `${text} ${aria}`.toLowerCase();
-      const icon = item.querySelector("mat-icon, [fonticon], [data-mat-icon-name]");
-      const iconName = (icon?.getAttribute("fonticon") || icon?.getAttribute("data-mat-icon-name") || icon?.textContent || "").trim().toLowerCase();
+    const menus = getOpenOverlayMenus();
+    const rawItems = menus.length > 0
+      ? menus.flatMap((m) => Array.from(m.querySelectorAll("[role='menuitem'], button[mat-menu-item], .mat-mdc-menu-item, button")))
+      : Array.from(document.querySelectorAll(
+          ".cdk-overlay-pane [role='menuitem'], .cdk-overlay-pane button[mat-menu-item], .cdk-overlay-pane .mat-mdc-menu-item, .cdk-overlay-pane [role='menu'] button"
+        ));
+    const seen = new Set();
+    const seenLabels = [];
 
-      const isUnpin = /(ピン留め.*解除|ピン.*解除|ピン.*外す|固定.*解除|unpin)/.test(combined) || iconName === "keep_off";
+    for (const item of rawItems) {
+      if (!(item instanceof HTMLElement) || seen.has(item)) continue;
+      seen.add(item);
+      if (!isElementVisibleForOverlay(item)) continue;
+
+      const { cleanLabel, aria, testId, iconName } = extractMenuItemMetadata(item);
+      if (cleanLabel) seenLabels.push(cleanLabel);
+      const candidates = [cleanLabel, aria].filter(Boolean);
+
+      const isUnpin =
+        candidates.some((t) => /^(?:固定を解除|固定解除|固定を外す|チャットの固定を解除|会話の固定を解除|ピン留めを解除|ピン留め解除|ピンを外す|unpin(?:\s+chat|\s+conversation)?)$/i.test(t)) ||
+        candidates.some((t) => /(?:固定.*解除|ピン.*解除|ピン.*外す|\bunpin\b)/i.test(t)) ||
+        testId.includes("unpin") ||
+        iconName === "keep_off";
+
       const isPin = !isUnpin && (
-        /(ピン留め|ピンで固定|固定する|pin)/.test(combined) ||
-        iconName === "keep" ||
-        iconName === "push_pin"
+        candidates.some((t) => /^(?:固定|固定する|チャットを固定|会話を固定|ピン留め|ピン留めする|ピンで固定|pin(?:\s+chat|\s+conversation)?)$/i.test(t)) ||
+        (testId.includes("pin") && !testId.includes("unpin")) ||
+        /^(?:keep|keep_public|keep_filled|push_pin)$/.test(iconName)
       );
 
-      if (desiredPinned && isPin) return { item, action: "pin" };
-      if (!desiredPinned && isUnpin) return { item, action: "unpin" };
+      if (desiredPinned && isPin) return { item, action: "pin", seenLabels };
+      if (!desiredPinned && isUnpin) return { item, action: "unpin", seenLabels };
     }
-    return null;
+    return { item: null, action: null, seenLabels };
   }
 
   async function toggleOfficialSidebarPin(rawId, desiredPinned) {
     const cid = extractConversationId(rawId || "");
     if (!cid) return { ok: false, syncedOfficial: false, reason: "invalid-id" };
 
+    await dismissOpenOverlayMenus();
+
     let openedNavTemporarily = false;
     let toggleBtn = null;
     let link = findSidebarLinkById(cid);
+    let row = link ? getSidebarRowContainer(link, cid) : null;
 
-    if (!link) {
+    const needsNavExpand = !link || !isElementVisibleForOverlay(link);
+    if (needsNavExpand) {
       toggleBtn = findSidebarMenuToggleButton();
       if (toggleBtn) {
-        toggleBtn.click();
+        triggerRealisticApprovalClick(toggleBtn);
         openedNavTemporarily = true;
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i < 14; i++) {
           await sleepMs(60);
           link = findSidebarLinkById(cid);
-          if (link) break;
+          if (link && isElementVisibleForOverlay(link)) {
+            row = getSidebarRowContainer(link, cid);
+            break;
+          }
         }
       }
     }
 
     if (!link) {
-      if (openedNavTemporarily && toggleBtn) toggleBtn.click();
+      if (openedNavTemporarily && toggleBtn) {
+        try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+      }
       return { ok: false, syncedOfficial: false, reason: "not-found-in-sidebar" };
     }
 
-    const row = getSidebarRowContainer(link);
+    row = getSidebarRowContainer(link, cid);
     const currentlyPinned = detectSidebarNativePin(link, row);
     if (currentlyPinned === desiredPinned) {
-      if (openedNavTemporarily && toggleBtn) toggleBtn.click();
+      const items = extractSidebarConversations();
       lastSidebarCatalogFp = "";
       scanAndReportSidebarConversations();
-      return { ok: true, syncedOfficial: true, nativePinned: desiredPinned, alreadySynced: true };
+      if (openedNavTemporarily && toggleBtn) {
+        await sleepMs(80);
+        try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+      }
+      return { ok: true, syncedOfficial: true, nativePinned: desiredPinned, alreadySynced: true, items };
     }
 
     try {
       row.scrollIntoView({ block: "nearest" });
     } catch {}
-    for (const targetEl of [row, link]) {
-      for (const evtName of ["pointerenter", "mouseenter", "mouseover"]) {
-        try {
-          targetEl.dispatchEvent(new MouseEvent(evtName, { bubbles: true, cancelable: true }));
-        } catch {}
+    simulateRowHover(link, row);
+
+    let menuBtn = null;
+    for (let i = 0; i < 12; i++) {
+      menuBtn = findRowActionMenuButton(link, row);
+      if (menuBtn) break;
+      await sleepMs(40);
+      simulateRowHover(link, row);
+    }
+
+    if (!menuBtn && !openedNavTemporarily) {
+      toggleBtn = findSidebarMenuToggleButton();
+      if (toggleBtn) {
+        triggerRealisticApprovalClick(toggleBtn);
+        openedNavTemporarily = true;
+        for (let i = 0; i < 12; i++) {
+          await sleepMs(60);
+          link = findSidebarLinkById(cid) || link;
+          row = getSidebarRowContainer(link, cid);
+          simulateRowHover(link, row);
+          menuBtn = findRowActionMenuButton(link, row);
+          if (menuBtn) break;
+        }
       }
     }
-    await sleepMs(90);
 
-    const menuBtn = findRowActionMenuButton(link, row);
     if (!menuBtn) {
-      if (openedNavTemporarily && toggleBtn) toggleBtn.click();
+      if (openedNavTemporarily && toggleBtn) {
+        try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+      }
       return { ok: false, syncedOfficial: false, reason: "menu-button-not-found" };
     }
 
-    menuBtn.click();
+    const restoreStyles = temporarilyRevealMenuButton(menuBtn, row);
+    let matchResult = { item: null, action: null, seenLabels: [] };
+    try {
+      triggerRealisticApprovalClick(menuBtn);
+      for (let i = 0; i < 16; i++) {
+        await sleepMs(45);
+        if (i === 5 && getOpenOverlayMenus().length === 0) {
+          menuBtn.click();
+        }
+        matchResult = findPinMenuItemInOverlay(desiredPinned);
+        if (matchResult.item) break;
+        if (getOpenOverlayMenus().length > 0) {
+          const opposite = findPinMenuItemInOverlay(!desiredPinned);
+          if (opposite.item && !matchResult.item) {
+            await dismissOpenOverlayMenus();
+            restoreStyles();
+            const items = extractSidebarConversations();
+            lastSidebarCatalogFp = "";
+            scanAndReportSidebarConversations();
+            if (openedNavTemporarily && toggleBtn) {
+              await sleepMs(80);
+              try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+            }
+            return { ok: true, syncedOfficial: true, nativePinned: desiredPinned, alreadySynced: true, items };
+          }
+        }
+      }
 
-    let match = null;
-    for (let i = 0; i < 18; i++) {
-      await sleepMs(45);
-      match = findPinMenuItemInOverlay(desiredPinned);
-      if (match) break;
+      if (!matchResult.item) {
+        await dismissOpenOverlayMenus();
+        restoreStyles();
+        if (openedNavTemporarily && toggleBtn) {
+          await sleepMs(80);
+          try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+        }
+        return {
+          ok: false,
+          syncedOfficial: false,
+          reason: "pin-menu-item-not-found",
+          seenLabels: matchResult.seenLabels
+        };
+      }
+
+      await sleepMs(55);
+      triggerRealisticApprovalClick(matchResult.item);
+    } finally {
+      restoreStyles();
     }
 
-    if (!match) {
-      try {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
-      } catch {}
-      if (openedNavTemporarily && toggleBtn) toggleBtn.click();
-      return { ok: false, syncedOfficial: false, reason: "pin-menu-item-not-found" };
+    let verifiedDom = false;
+    for (let i = 0; i < 30; i++) {
+      await sleepMs(80);
+      const updatedLink = findSidebarLinkById(cid);
+      if (updatedLink) {
+        const updatedRow = getSidebarRowContainer(updatedLink, cid);
+        if (detectSidebarNativePin(updatedLink, updatedRow) === desiredPinned) {
+          verifiedDom = true;
+          break;
+        }
+      }
     }
 
-    match.item.click();
-    await sleepMs(350);
+    await sleepMs(80);
+    const finalItems = extractSidebarConversations();
     lastSidebarCatalogFp = "";
     scanAndReportSidebarConversations();
     setTimeout(() => {
@@ -2066,14 +2345,20 @@
         lastSidebarCatalogFp = "";
         scanAndReportSidebarConversations();
       } catch {}
-    }, 900);
+    }, 950);
 
     if (openedNavTemporarily && toggleBtn) {
-      await sleepMs(120);
-      toggleBtn.click();
+      await sleepMs(100);
+      try { triggerRealisticApprovalClick(toggleBtn); } catch {}
     }
 
-    return { ok: true, syncedOfficial: true, nativePinned: desiredPinned };
+    return {
+      ok: true,
+      syncedOfficial: true,
+      verifiedDom,
+      nativePinned: desiredPinned,
+      items: finalItems
+    };
   }
 
 

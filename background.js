@@ -2164,8 +2164,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const desiredPinned = message.pinned === true;
 
         const allTabs = await chrome.tabs.query({});
-        const geminiTabs = allTabs.filter((t) => t.id !== undefined && isGeminiOriginUrl(t.url || t.pendingUrl || ""));
-        geminiTabs.sort((a, b) => Number(b.active === true) - Number(a.active === true));
+        const geminiTabs = allTabs.filter((t) => t.id !== undefined && !t.discarded && isGeminiOriginUrl(t.url || t.pendingUrl || ""));
+        geminiTabs.sort((a, b) => {
+          const aScore = (a.active ? 4 : 0) + (extractConversationId(a.url || "") === cid ? 2 : 0);
+          const bScore = (b.active ? 4 : 0) + (extractConversationId(b.url || "") === cid ? 2 : 0);
+          return bScore - aScore;
+        });
 
         let officialRes = { ok: false, syncedOfficial: false, reason: "no-gemini-tab" };
         for (const tab of geminiTabs) {
@@ -2180,29 +2184,52 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
               officialRes = res;
               break;
             }
-            if (res) officialRes = res;
+            if (res && officialRes.reason === "no-gemini-tab") {
+              officialRes = res;
+            } else if (res && res.reason && res.reason !== "not-found-in-sidebar") {
+              officialRes = res;
+            }
           } catch {}
         }
 
-        const taxonomy = await getTaskTaxonomy();
-        const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
-        taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, pinned: desiredPinned });
-        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        if (Array.isArray(officialRes?.items) && officialRes.items.length > 0) {
+          await upsertSidebarCatalog(officialRes.items);
+        }
 
-        // 本家同期済み・または解除時は sidebarCatalog 側の nativePinned も即時反映してUI不整合を防ぐ
-        await enqueueSidebarCatalogOp(async () => {
-          const data = await chrome.storage.local.get(sidebarCatalogKey);
-          const raw = data[sidebarCatalogKey];
-          if (raw && typeof raw === "object" && raw[cid] && typeof raw[cid] === "object") {
-            if (officialRes.syncedOfficial || !desiredPinned) {
+        const catalogData = await chrome.storage.local.get(sidebarCatalogKey);
+        const catalogEntry = catalogData[sidebarCatalogKey]?.[cid];
+        const existsInOfficialSidebar = catalogEntry?.inLatestScan === true;
+
+        // 本家サイドバー上に存在する会話は、本家同期が成功したときのみピン状態を更新して乖離を防ぐ
+        const canApplyLocalFallback = !existsInOfficialSidebar &&
+          (officialRes.reason === "not-found-in-sidebar" || officialRes.reason === "no-gemini-tab");
+
+        if (officialRes.syncedOfficial || canApplyLocalFallback) {
+          const taxonomy = await getTaskTaxonomy();
+          const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
+          taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, pinned: desiredPinned });
+          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        }
+
+        if (officialRes.syncedOfficial) {
+          await enqueueSidebarCatalogOp(async () => {
+            const data = await chrome.storage.local.get(sidebarCatalogKey);
+            const raw = data[sidebarCatalogKey];
+            if (raw && typeof raw === "object" && raw[cid] && typeof raw[cid] === "object") {
               raw[cid] = { ...raw[cid], nativePinned: desiredPinned };
               await chrome.storage.local.set({ [sidebarCatalogKey]: raw });
             }
-          }
-        });
+          });
+        }
 
         const state = await autoApprovalPanelState();
-        return { ...state, pinSync: officialRes };
+        return {
+          ...state,
+          pinSync: {
+            ...officialRes,
+            appliedLocalFallback: canApplyLocalFallback
+          }
+        };
       }
       if (message.type === "update-watch-view-prefs") {
         const current = await getWatchViewPrefs();
