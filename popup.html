@@ -25,6 +25,13 @@
       </div>
 
       <div class="g-header-actions">
+        <a id="open-desktop-app-btn" class="g-pill-btn g-desktop-app-btn" href="gemini://" title="Gemini Desktop App を開く">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="12" rx="2"/>
+            <path d="M2 20h20"/>
+          </svg>
+          <span>App</span>
+        </a>
         <button id="auto-approval-master" type="button" class="g-pill-btn">
           <svg id="auto-approval-master-icon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <rect x="3" y="2.5" width="3.5" height="11" rx="1"/>
@@ -371,6 +378,16 @@
             <span class="g-dev-switch-sub">未オープンの監視タスクを監視グループで自動復帰</span>
           </div>
           <button id="auto-approval-auto-open" type="button" role="switch" aria-checked="true" class="m3-switch" title="裏タブ自動起動 ON/OFF"></button>
+        </div>
+        <div class="g-desktop-url-row">
+          <div class="g-dev-switch-label">
+            <span class="g-dev-switch-title">Gemini Desktop App 起動リンク</span>
+            <span class="g-dev-switch-sub">ヘッダー「App」ボタンの遷移先（既定: gemini://、{id} で会話ID差し込み可）</span>
+          </div>
+          <div class="g-desktop-url-controls">
+            <input id="desktop-app-url-input" type="text" class="g-input g-desktop-url-input" placeholder="gemini:// または shortcuts://..." value="gemini://">
+            <button id="desktop-app-url-save" type="button" class="g-mini-btn">保存</button>
+          </div>
         </div>
       </section>
 

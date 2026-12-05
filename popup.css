@@ -3458,3 +3458,36 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   padding: 0 2px;
   font-weight: 600;
 }
+
+.g-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.g-desktop-app-btn {
+  text-decoration: none;
+  padding: .28rem .52rem;
+  gap: 4px;
+}
+
+.g-desktop-url-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--g-outline-soft, rgba(128, 128, 128, 0.16));
+}
+
+.g-desktop-url-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.g-desktop-url-input {
+  flex: 1;
+  min-width: 0;
+  font-size: .74rem;
+  padding: 5px 8px;
+}

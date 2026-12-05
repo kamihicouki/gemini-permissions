@@ -625,6 +625,9 @@ const manualUrlInput = document.querySelector("#auto-approval-url");
 const manualTitleInput = document.querySelector("#auto-approval-title");
 const autoOpenCheckbox = document.querySelector("#auto-approval-auto-open");
 const singleTabFocusCheckbox = document.querySelector("#auto-approval-single-tab-focus");
+const openDesktopAppBtn = document.querySelector("#open-desktop-app-btn");
+const desktopAppUrlInput = document.querySelector("#desktop-app-url-input");
+const desktopAppUrlSaveBtn = document.querySelector("#desktop-app-url-save");
 const openMissingBtn = document.querySelector("#auto-approval-open-missing");
 const autoFeedback = document.querySelector("#auto-approval-feedback");
 const activeCountEl = document.querySelector("#auto-approval-active-count");
@@ -2615,6 +2618,17 @@ function renderAutoApproval(payload) {
     const singleTabOn = config.singleTabFocusMode !== false;
     singleTabFocusCheckbox.setAttribute("aria-checked", String(singleTabOn));
   }
+  const desktopAppUrl = typeof config.desktopAppUrl === "string" && config.desktopAppUrl.trim()
+    ? config.desktopAppUrl.trim()
+    : "gemini://";
+  if (desktopAppUrlInput && document.activeElement !== desktopAppUrlInput) {
+    desktopAppUrlInput.value = desktopAppUrl;
+  }
+  if (openDesktopAppBtn) {
+    const resolvedDesktopUrl = resolveDesktopAppHref(desktopAppUrl, activeTab?.id || "");
+    openDesktopAppBtn.href = resolvedDesktopUrl;
+    openDesktopAppBtn.title = `Gemini Desktop App を開く (${resolvedDesktopUrl})`;
+  }
   if (openMissingBtn) {
     const hasMissing = watchingList.some((c) => !c.openInTab);
     openMissingBtn.hidden = !hasMissing;
@@ -2945,6 +2959,52 @@ if (singleTabFocusCheckbox) {
       showText(autoFeedback, error.message);
     } finally {
       singleTabFocusCheckbox.disabled = false;
+    }
+  });
+}
+
+function resolveDesktopAppHref(templateUrl, convId = "") {
+  const base = typeof templateUrl === "string" && templateUrl.trim() ? templateUrl.trim() : "gemini://";
+  const resolved = base.includes("{id}")
+    ? base.replaceAll("{id}", encodeURIComponent(convId || ""))
+    : base;
+  const m = resolved.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+  if (!m) return "gemini://";
+  const scheme = m[1].toLowerCase();
+  if (scheme === "javascript" || scheme === "data" || scheme === "vbscript") return "gemini://";
+  return resolved;
+}
+
+if (openDesktopAppBtn) {
+  openDesktopAppBtn.addEventListener("click", (event) => {
+    const href = openDesktopAppBtn.getAttribute("href") || "gemini://";
+    if (/^https?:/i.test(href)) {
+      event.preventDefault();
+      void chrome.tabs.create({ url: href, active: true });
+    }
+  });
+}
+
+if (desktopAppUrlSaveBtn && desktopAppUrlInput) {
+  const saveDesktopUrl = async () => {
+    desktopAppUrlSaveBtn.disabled = true;
+    try {
+      const nextPayload = await autoApprovalAction("set-desktop-app-url", {
+        url: desktopAppUrlInput.value
+      });
+      renderAutoApproval(nextPayload);
+      showText(autoFeedback, "Desktop App リンクを保存しました。");
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    } finally {
+      desktopAppUrlSaveBtn.disabled = false;
+    }
+  };
+  desktopAppUrlSaveBtn.addEventListener("click", () => { void saveDesktopUrl(); });
+  desktopAppUrlInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void saveDesktopUrl();
     }
   });
 }
