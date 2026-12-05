@@ -3832,13 +3832,25 @@ taskMetaPopover?.addEventListener("click", (event) => {
 taskMetaPinBtn?.addEventListener("click", async () => {
   const conv = taskMetaState.targetConv;
   if (!conv) return;
+  const nextPinned = !conv.pinned;
+  taskMetaPinBtn.disabled = true;
   try {
-    renderAutoApproval(await autoApprovalAction("update-task-taxonomy", {
+    const res = await autoApprovalAction("toggle-conversation-pin", {
       id: conv.id,
-      patch: { pinned: !conv.pinned }
-    }));
+      pinned: nextPinned
+    });
+    renderAutoApproval(res);
+    if (res?.pinSync?.syncedOfficial) {
+      showText(autoFeedback, nextPinned ? "本家サイドバーでピン留めしました。" : "本家サイドバーのピン留めを解除しました。");
+    } else {
+      showText(autoFeedback, nextPinned
+        ? "拡張機能側でピン留めしました（本家サイドバー未表示）。"
+        : "拡張機能側のピン留めを解除しました（本家サイドバー未表示）。");
+    }
   } catch (error) {
     showText(autoFeedback, error.message);
+  } finally {
+    taskMetaPinBtn.disabled = false;
   }
 });
 

@@ -1919,6 +1919,164 @@
 
   document.addEventListener("click", handleOfficialSidebarClick, true);
 
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function findSidebarLinkById(cid) {
+    const navRoot = document.querySelector(sidebarNavSelector);
+    if (!navRoot) return null;
+    const links = navRoot.querySelectorAll("a[href*='/app/']");
+    for (const a of links) {
+      const href = a.href || a.getAttribute("href") || "";
+      if (!href) continue;
+      try {
+        const absUrl = new URL(href, location.origin).href;
+        if (extractConversationId(absUrl) === cid) return a;
+      } catch {}
+    }
+    return null;
+  }
+
+  function findSidebarMenuToggleButton() {
+    const candidates = document.querySelectorAll(
+      "[data-test-id='side-nav-menu-button'], button[aria-label*='メイン メニュー'], button[aria-label*='メインメニュー'], button[aria-label*='Main menu' i], button[aria-label*='Expand menu' i], button[aria-label*='メニューを開'], button[aria-label*='メニューを閉']"
+    );
+    for (const btn of candidates) {
+      if (btn instanceof HTMLElement && btn.offsetParent !== null) return btn;
+    }
+    return null;
+  }
+
+  function findRowActionMenuButton(a, row) {
+    const scope = row || a;
+    const buttons = Array.from(scope.querySelectorAll("button, [role='button']")).filter((el) => el !== a && el instanceof HTMLElement);
+    for (const btn of buttons) {
+      const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || btn.getAttribute("data-test-id") || "").toLowerCase();
+      if (/(more|actions|options|menu|その他|オプション|メニュー)/.test(aria)) return btn;
+      const icon = btn.querySelector("mat-icon, [fonticon], [data-mat-icon-name]");
+      const iconName = (icon?.getAttribute("fonticon") || icon?.getAttribute("data-mat-icon-name") || icon?.textContent || "").trim().toLowerCase();
+      if (iconName === "more_vert" || iconName === "more_horiz") return btn;
+      if (btn.getAttribute("aria-haspopup") === "menu") return btn;
+    }
+    return buttons.find((b) => b.offsetParent !== null) || buttons[0] || null;
+  }
+
+  function findPinMenuItemInOverlay(desiredPinned) {
+    const items = Array.from(document.querySelectorAll(
+      ".cdk-overlay-pane [role='menuitem'], .mat-mdc-menu-panel [role='menuitem'], .mat-mdc-menu-panel button, [role='menu'] [role='menuitem'], [role='menu'] button"
+    ));
+    for (const item of items) {
+      if (!(item instanceof HTMLElement) || item.offsetParent === null) continue;
+      const text = (item.textContent || "").replace(/\s+/g, " ").trim();
+      const aria = (item.getAttribute("aria-label") || "").trim();
+      const combined = `${text} ${aria}`.toLowerCase();
+      const icon = item.querySelector("mat-icon, [fonticon], [data-mat-icon-name]");
+      const iconName = (icon?.getAttribute("fonticon") || icon?.getAttribute("data-mat-icon-name") || icon?.textContent || "").trim().toLowerCase();
+
+      const isUnpin = /(ピン留め.*解除|ピン.*解除|ピン.*外す|固定.*解除|unpin)/.test(combined) || iconName === "keep_off";
+      const isPin = !isUnpin && (
+        /(ピン留め|ピンで固定|固定する|pin)/.test(combined) ||
+        iconName === "keep" ||
+        iconName === "push_pin"
+      );
+
+      if (desiredPinned && isPin) return { item, action: "pin" };
+      if (!desiredPinned && isUnpin) return { item, action: "unpin" };
+    }
+    return null;
+  }
+
+  async function toggleOfficialSidebarPin(rawId, desiredPinned) {
+    const cid = extractConversationId(rawId || "");
+    if (!cid) return { ok: false, syncedOfficial: false, reason: "invalid-id" };
+
+    let openedNavTemporarily = false;
+    let toggleBtn = null;
+    let link = findSidebarLinkById(cid);
+
+    if (!link) {
+      toggleBtn = findSidebarMenuToggleButton();
+      if (toggleBtn) {
+        toggleBtn.click();
+        openedNavTemporarily = true;
+        for (let i = 0; i < 10; i++) {
+          await sleepMs(60);
+          link = findSidebarLinkById(cid);
+          if (link) break;
+        }
+      }
+    }
+
+    if (!link) {
+      if (openedNavTemporarily && toggleBtn) toggleBtn.click();
+      return { ok: false, syncedOfficial: false, reason: "not-found-in-sidebar" };
+    }
+
+    const row = getSidebarRowContainer(link);
+    const currentlyPinned = detectSidebarNativePin(link, row);
+    if (currentlyPinned === desiredPinned) {
+      if (openedNavTemporarily && toggleBtn) toggleBtn.click();
+      lastSidebarCatalogFp = "";
+      scanAndReportSidebarConversations();
+      return { ok: true, syncedOfficial: true, nativePinned: desiredPinned, alreadySynced: true };
+    }
+
+    try {
+      row.scrollIntoView({ block: "nearest" });
+    } catch {}
+    for (const targetEl of [row, link]) {
+      for (const evtName of ["pointerenter", "mouseenter", "mouseover"]) {
+        try {
+          targetEl.dispatchEvent(new MouseEvent(evtName, { bubbles: true, cancelable: true }));
+        } catch {}
+      }
+    }
+    await sleepMs(90);
+
+    const menuBtn = findRowActionMenuButton(link, row);
+    if (!menuBtn) {
+      if (openedNavTemporarily && toggleBtn) toggleBtn.click();
+      return { ok: false, syncedOfficial: false, reason: "menu-button-not-found" };
+    }
+
+    menuBtn.click();
+
+    let match = null;
+    for (let i = 0; i < 18; i++) {
+      await sleepMs(45);
+      match = findPinMenuItemInOverlay(desiredPinned);
+      if (match) break;
+    }
+
+    if (!match) {
+      try {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+      } catch {}
+      if (openedNavTemporarily && toggleBtn) toggleBtn.click();
+      return { ok: false, syncedOfficial: false, reason: "pin-menu-item-not-found" };
+    }
+
+    match.item.click();
+    await sleepMs(350);
+    lastSidebarCatalogFp = "";
+    scanAndReportSidebarConversations();
+    setTimeout(() => {
+      try {
+        lastSidebarCatalogFp = "";
+        scanAndReportSidebarConversations();
+      } catch {}
+    }, 900);
+
+    if (openedNavTemporarily && toggleBtn) {
+      await sleepMs(120);
+      toggleBtn.click();
+    }
+
+    return { ok: true, syncedOfficial: true, nativePinned: desiredPinned };
+  }
+
+
   function scheduleResourceScan(delayMs = 1200) {
     if (resourceScanTimer !== undefined) return;
     resourceScanTimer = setTimeout(() => {
@@ -1970,6 +2128,11 @@
     if (message?.source === "gemini-auto-approval" && message.type === "open-usage-modal") {
       respond(openUsageModalInPage());
       return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "toggle-sidebar-pin") {
+      void toggleOfficialSidebarPin(message.id, message.pinned === true)
+        .then(respond, (error) => respond({ ok: false, syncedOfficial: false, reason: error?.message || "error" }));
+      return true;
     }
     if (message?.source === "command-approval-popup" && message.type === "approve-from-panel" &&
         sender.url === chrome.runtime.getURL("popup.html")) {
