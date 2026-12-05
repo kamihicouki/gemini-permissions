@@ -399,11 +399,23 @@ function normalizeDeleteAssistConfig(raw) {
   };
 }
 
+function normalizeDesktopAppUrl(raw) {
+  if (typeof raw !== "string") return "gemini://";
+  const trimmed = raw.trim().slice(0, 300);
+  if (!trimmed) return "gemini://";
+  const schemeMatch = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+  if (!schemeMatch) return "gemini://";
+  const scheme = schemeMatch[1].toLowerCase();
+  if (scheme === "javascript" || scheme === "data" || scheme === "vbscript") return "gemini://";
+  return trimmed;
+}
+
 function defaultAutoApprovalConfig() {
   return {
     masterPaused: false,
     autoOpenBackgroundTab: true,
     singleTabFocusMode: true,
+    desktopAppUrl: "gemini://",
     deleteAssist: defaultDeleteAssistConfig(),
     targets: []
   };
@@ -485,6 +497,7 @@ function normalizeAutoApprovalConfig(raw) {
     masterPaused: raw.masterPaused === true,
     autoOpenBackgroundTab: raw.autoOpenBackgroundTab !== false,
     singleTabFocusMode: raw.singleTabFocusMode !== false,
+    desktopAppUrl: normalizeDesktopAppUrl(raw.desktopAppUrl),
     deleteAssist: normalizeDeleteAssistConfig(raw.deleteAssist),
     targets
   };
@@ -2099,6 +2112,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         config.singleTabFocusMode = message.enabled === true;
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         await reconcileWatchedTabsAndGroups(config);
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "set-desktop-app-url") {
+        const config = await getAutoApprovalConfig();
+        config.desktopAppUrl = normalizeDesktopAppUrl(message.url);
+        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         return await autoApprovalPanelState();
       }
       if (message.type === "focus-conversation") {
