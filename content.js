@@ -1740,10 +1740,65 @@
   }
 
   let lastSidebarCatalogFp = "";
+  let sidebarObserver = null;
+  let observedSidebarRoot = null;
+  let sidebarScanDebounceTimer = undefined;
   const sidebarIgnoredTitles = new Set(["gemini", "新しいチャット", "new chat", "チャットを新規作成", "マイアクティビティ", "設定", "ヘルプ"]);
+  const sidebarNavSelector = "bard-sidenav, side-navigation-content, nav, [role='navigation']";
+
+  function getSidebarRowContainer(a) {
+    return a.closest("[role='listitem'], li, [data-test-id*='conversation'], .conversation, .conversation-items-container > *") || a.parentElement || a;
+  }
+
+  function detectSidebarNativePin(a, row) {
+    const scope = row || a;
+    const icons = scope.querySelectorAll("mat-icon, [fonticon], [data-mat-icon-name], [class*='pin' i], [data-test-id*='pin' i]");
+    for (const el of icons) {
+      if (el.closest("[role='menu'], [role='menuitem']")) continue;
+      const btn = el.closest("button");
+      if (btn && btn !== a && !el.matches("[class*='pin' i], [data-test-id*='pin' i]")) continue;
+      const fontIcon = (el.getAttribute("fonticon") || el.getAttribute("data-mat-icon-name") || el.textContent || "").trim().toLowerCase();
+      if (/^(keep|keep_public|push_pin|pin)$/.test(fontIcon)) return true;
+      const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
+      if (cls.includes("pinned") || cls.includes("pin-icon")) return true;
+    }
+    const labeled = scope.querySelectorAll("[aria-label], [title]");
+    for (const el of labeled) {
+      if (el.closest("[role='menu'], [role='menuitem'], button")) continue;
+      const label = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""}`.toLowerCase();
+      if (/(pinned|ピン留め済み|ピン留め中|固定済み)/.test(label)) return true;
+    }
+    return false;
+  }
+
+  function detectSidebarNativeStatus(a, row) {
+    const scope = row || a;
+    if (scope.querySelector("mat-progress-spinner, [role='progressbar'], [aria-busy='true'], [class*='spinner' i], [class*='loading-indicator' i]")) {
+      return "running";
+    }
+    const icons = scope.querySelectorAll("mat-icon, [fonticon], [data-mat-icon-name], [class*='flag' i], [class*='attention' i], [class*='alert' i], [data-test-id*='flag' i]");
+    for (const el of icons) {
+      if (el.closest("[role='menu'], [role='menuitem']")) continue;
+      const fontIcon = (el.getAttribute("fonticon") || el.getAttribute("data-mat-icon-name") || el.textContent || "").trim().toLowerCase();
+      if (/^(flag|outlined_flag|assistant_photo|priority_high|error|error_outline|warning|warning_amber|notifications_active|notification_important)$/.test(fontIcon)) {
+        return "attention";
+      }
+      if (/^(progress_activity|sync|autorenew)$/.test(fontIcon)) {
+        return "running";
+      }
+      const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
+      if (cls.includes("flag") || cls.includes("attention") || cls.includes("alert-icon")) {
+        return "attention";
+      }
+    }
+    if (scope.querySelector("[class*='unread' i], [data-test-id*='unread' i], [aria-label*='unread' i], [aria-label*='未読']")) {
+      return "unread";
+    }
+    return "";
+  }
 
   function extractSidebarConversations() {
-    const navRoot = document.querySelector("bard-sidenav, side-navigation-content, nav, [role='navigation']");
+    const navRoot = document.querySelector(sidebarNavSelector);
     if (!navRoot) return [];
     const links = navRoot.querySelectorAll("a[href*='/app/']");
     const items = [];
@@ -1761,16 +1816,55 @@
         .trim();
       if (!rawTitle || rawTitle.length < 2 || sidebarIgnoredTitles.has(rawTitle.toLowerCase())) continue;
       seen.add(id);
-      items.push({ id, url: absUrl, title: rawTitle.slice(0, 140) });
+      const row = getSidebarRowContainer(a);
+      const nativePinned = detectSidebarNativePin(a, row);
+      const nativeStatus = detectSidebarNativeStatus(a, row);
+      items.push({
+        id,
+        url: absUrl,
+        title: rawTitle.slice(0, 140),
+        sidebarIndex: items.length,
+        nativePinned,
+        nativeStatus
+      });
       if (items.length >= 200) break;
     }
     return items;
   }
 
+  function scheduleSidebarCatalogScan(delayMs = 350) {
+    if (sidebarScanDebounceTimer !== undefined) return;
+    sidebarScanDebounceTimer = setTimeout(() => {
+      sidebarScanDebounceTimer = undefined;
+      try { scanAndReportSidebarConversations(); } catch {}
+    }, delayMs);
+  }
+
+  function ensureSidebarObserver() {
+    const navRoot = document.querySelector(sidebarNavSelector);
+    if (!navRoot || navRoot === observedSidebarRoot) return;
+    if (sidebarObserver) {
+      try { sidebarObserver.disconnect(); } catch {}
+    }
+    observedSidebarRoot = navRoot;
+    sidebarObserver = new MutationObserver(() => {
+      scheduleSidebarCatalogScan(350);
+    });
+    try {
+      sidebarObserver.observe(navRoot, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "aria-label", "aria-current", "aria-busy", "fonticon"]
+      });
+    } catch {}
+  }
+
   function scanAndReportSidebarConversations() {
+    ensureSidebarObserver();
     const items = extractSidebarConversations();
     if (items.length === 0) return;
-    const fp = items.map((x) => `${x.id}:${x.title}`).join("|");
+    const fp = items.map((x) => `${x.sidebarIndex}:${x.id}:${x.nativePinned ? 1 : 0}:${x.nativeStatus}:${x.title}`).join("|");
     if (fp === lastSidebarCatalogFp) return;
     lastSidebarCatalogFp = fp;
     void chrome.runtime.sendMessage({
@@ -1788,6 +1882,42 @@
       }
     });
   }
+
+  function handleOfficialSidebarClick(event) {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (autoApprovalConfig && autoApprovalConfig.singleTabFocusMode === false) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const navRoot = target.closest(sidebarNavSelector);
+    if (!navRoot) return;
+    const a = target.closest("a[href*='/app/']");
+    if (!a || !navRoot.contains(a)) return;
+    const innerControl = target.closest("button, [role='menu'], [role='menuitem']");
+    if (innerControl && innerControl !== a) return;
+    const href = a.href || a.getAttribute("href") || "";
+    if (!href) return;
+    let absUrl = href;
+    try { absUrl = new URL(href, location.origin).href; } catch { return; }
+    const targetCid = extractConversationId(absUrl);
+    if (!targetCid) return;
+    const currentCid = extractConversationId(location.href);
+    if (targetCid === currentCid) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "sidebar-link-click",
+      id: targetCid,
+      url: absUrl
+    }).then((res) => {
+      if (!res?.ok) location.assign(absUrl);
+    }).catch(() => {
+      location.assign(absUrl);
+    });
+  }
+
+  document.addEventListener("click", handleOfficialSidebarClick, true);
 
   function scheduleResourceScan(delayMs = 1200) {
     if (resourceScanTimer !== undefined) return;

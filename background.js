@@ -809,6 +809,55 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
   });
 }
 
+async function handleSidebarLinkClick({ id = "", url = "" } = {}, senderTab = null) {
+  return enqueueTabEnsure(async () => {
+    const config = await getAutoApprovalConfig();
+    const cid = extractConversationId(id || url);
+    const targetUrl = cid
+      ? normalizeTargetUrl(url, cid)
+      : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
+    const allTabs = await chrome.tabs.query({});
+    const existingTab = cid
+      ? allTabs.find((t) => extractConversationId(t.url || t.pendingUrl) === cid) || null
+      : null;
+
+    const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
+    const singleTabFocus = config.singleTabFocusMode !== false;
+    let targetTab = null;
+
+    if (existingTab?.id !== undefined) {
+      if (singleTabFocus && typeof existingTab.groupId === "number" && existingTab.groupId !== noGroup) {
+        await chrome.tabs.ungroup(existingTab.id).catch(() => {});
+      }
+      if (existingTab.discarded) {
+        await chrome.tabs.reload(existingTab.id).catch(() => {});
+      }
+      await chrome.tabs.update(existingTab.id, { active: true }).catch(() => {});
+      if (existingTab.windowId != null) {
+        await chrome.windows.update(existingTab.windowId, { focused: true }).catch(() => {});
+      }
+      targetTab = existingTab;
+    } else {
+      const senderCid = senderTab ? extractConversationId(senderTab.url || senderTab.pendingUrl || "") : "";
+      const senderIsWatched = Boolean(senderCid) && isTargetWatching(config, senderCid);
+      if (senderTab?.id !== undefined && !senderIsWatched) {
+        targetTab = await chrome.tabs.update(senderTab.id, { url: targetUrl, active: true }).catch(() => null);
+      } else {
+        targetTab = await chrome.tabs.create({ url: targetUrl, active: true }).catch(() => null);
+        if (targetTab?.windowId != null) {
+          await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+        }
+      }
+    }
+
+    await reconcileWatchedTabsAndGroupsInternal(config);
+    if (targetTab?.id !== undefined && cid && isTargetWatching(config, cid)) {
+      schedulePostOpenHeartbeats(targetTab.id);
+    }
+    return { ok: true, tabId: targetTab?.id ?? null };
+  });
+}
+
 async function pulseWatchedBackgroundTabs(configArg, onlyInactive = true) {
   if (fastPulseInFlight) return;
   fastPulseInFlight = true;
@@ -1185,12 +1234,14 @@ function defaultQuotaState() {
 
 const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
 const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "mode", "tag", "status", "none"]);
-const validSortByModes = new Set(["recent", "count", "title"]);
+const validSortByModes = new Set(["sidebar", "recent", "count", "title"]);
+const watchViewPrefsSchemaVersion = 2;
 
 function defaultWatchViewPrefs() {
   return {
+    prefsVersion: watchViewPrefsSchemaVersion,
     groupBy: "category",
-    sortBy: "recent",
+    sortBy: "sidebar",
     filterTag: "all",
     collapsedGroups: []
   };
@@ -1199,9 +1250,14 @@ function defaultWatchViewPrefs() {
 function normalizeWatchViewPrefs(raw) {
   const base = defaultWatchViewPrefs();
   if (!raw || typeof raw !== "object") return base;
+  const ver = Number.isInteger(raw.prefsVersion) ? raw.prefsVersion : 1;
+  const migratedSortBy = ver < watchViewPrefsSchemaVersion
+    ? "sidebar"
+    : (validSortByModes.has(raw.sortBy) ? raw.sortBy : base.sortBy);
   return {
+    prefsVersion: watchViewPrefsSchemaVersion,
     groupBy: validGroupByModes.has(raw.groupBy) ? raw.groupBy : base.groupBy,
-    sortBy: validSortByModes.has(raw.sortBy) ? raw.sortBy : base.sortBy,
+    sortBy: migratedSortBy,
     filterTag: typeof raw.filterTag === "string" && raw.filterTag.trim() ? raw.filterTag.trim() : "all",
     collapsedGroups: Array.isArray(raw.collapsedGroups)
       ? Array.from(new Set(raw.collapsedGroups.filter((k) => typeof k === "string" && k.length <= 80))).slice(0, 60)
@@ -1242,7 +1298,12 @@ async function getTaskTaxonomy() {
 
 async function getWatchViewPrefs() {
   const data = await chrome.storage.local.get(watchViewPrefsKey);
-  return normalizeWatchViewPrefs(data[watchViewPrefsKey]);
+  const raw = data[watchViewPrefsKey];
+  const normalized = normalizeWatchViewPrefs(raw);
+  if (raw && typeof raw === "object" && raw.prefsVersion !== watchViewPrefsSchemaVersion) {
+    void chrome.storage.local.set({ [watchViewPrefsKey]: normalized }).catch(() => {});
+  }
+  return normalized;
 }
 
 function sanitizeResourceUrl(raw) {
@@ -1399,6 +1460,12 @@ function enqueueSidebarCatalogOp(fn) {
   return next;
 }
 
+const validNativeStatuses = new Set(["attention", "running", "unread", ""]);
+
+function normalizeNativeStatus(raw) {
+  return typeof raw === "string" && validNativeStatuses.has(raw) ? raw : "";
+}
+
 async function getSidebarCatalog() {
   const data = await chrome.storage.local.get(sidebarCatalogKey);
   const raw = data[sidebarCatalogKey];
@@ -1413,10 +1480,20 @@ async function getSidebarCatalog() {
       id,
       url: normalizeTargetUrl(entry.url, id),
       title,
+      sidebarIndex: Number.isInteger(entry.sidebarIndex) && entry.sidebarIndex >= 0 ? entry.sidebarIndex : null,
+      nativePinned: entry.nativePinned === true,
+      nativeStatus: normalizeNativeStatus(entry.nativeStatus),
+      inLatestScan: entry.inLatestScan === true,
       seenAt: Number.isFinite(entry.seenAt) ? entry.seenAt : 0
     });
   }
-  list.sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0));
+  list.sort((a, b) => {
+    const aLive = a.inLatestScan && a.sidebarIndex !== null;
+    const bLive = b.inLatestScan && b.sidebarIndex !== null;
+    if (aLive !== bLive) return aLive ? -1 : 1;
+    if (aLive && bLive && a.sidebarIndex !== b.sidebarIndex) return a.sidebarIndex - b.sidebarIndex;
+    return (b.seenAt || 0) - (a.seenAt || 0);
+  });
   return list.slice(0, maxSidebarCatalogEntries);
 }
 
@@ -1427,7 +1504,9 @@ function upsertSidebarCatalog(items) {
     const raw = data[sidebarCatalogKey];
     const map = raw && typeof raw === "object" ? { ...raw } : {};
     const now = Date.now();
+    const freshIds = new Set();
     let updated = 0;
+
     for (let i = 0; i < items.length && i < maxSidebarCatalogEntries; i++) {
       const item = items[i];
       if (!item || typeof item !== "object") continue;
@@ -1435,17 +1514,60 @@ function upsertSidebarCatalog(items) {
       if (!id) continue;
       const title = cleanGeminiTitle(item.title);
       if (!title) continue;
+      freshIds.add(id);
       const prev = map[id];
       const nextUrl = normalizeTargetUrl(item.url || prev?.url, id);
-      const nextSeenAt = now - i; // サイドバー上の並び順（上ほど新しい）を保持
-      if (!prev || prev.title !== title || prev.url !== nextUrl || Math.abs((prev.seenAt || 0) - nextSeenAt) > 60_000) {
-        map[id] = { id, url: nextUrl, title, seenAt: nextSeenAt };
+      const nextIndex = Number.isInteger(item.sidebarIndex) && item.sidebarIndex >= 0 ? item.sidebarIndex : i;
+      const nextPinned = item.nativePinned === true;
+      const nextStatus = normalizeNativeStatus(item.nativeStatus);
+      const nextSeenAt = now - nextIndex;
+      const changed = !prev ||
+        prev.title !== title ||
+        prev.url !== nextUrl ||
+        prev.sidebarIndex !== nextIndex ||
+        (prev.nativePinned === true) !== nextPinned ||
+        normalizeNativeStatus(prev.nativeStatus) !== nextStatus ||
+        prev.inLatestScan !== true ||
+        Math.abs((prev.seenAt || 0) - nextSeenAt) > 60_000;
+      if (changed) {
+        map[id] = {
+          id,
+          url: nextUrl,
+          title,
+          sidebarIndex: nextIndex,
+          nativePinned: nextPinned,
+          nativeStatus: nextStatus,
+          inLatestScan: true,
+          seenAt: nextSeenAt
+        };
         updated += 1;
       }
     }
+
+    for (const [cid, prev] of Object.entries(map)) {
+      if (freshIds.has(cid) || !prev || typeof prev !== "object") continue;
+      if (prev.inLatestScan !== false || prev.sidebarIndex !== null || prev.nativeStatus) {
+        map[cid] = {
+          ...prev,
+          inLatestScan: false,
+          sidebarIndex: null,
+          nativeStatus: ""
+        };
+        updated += 1;
+      }
+    }
+
     if (updated > 0) {
       const trimmed = Object.entries(map)
-        .sort((a, b) => (b[1]?.seenAt || 0) - (a[1]?.seenAt || 0))
+        .sort((a, b) => {
+          const av = a[1] || {};
+          const bv = b[1] || {};
+          const aLive = av.inLatestScan === true && Number.isInteger(av.sidebarIndex);
+          const bLive = bv.inLatestScan === true && Number.isInteger(bv.sidebarIndex);
+          if (aLive !== bLive) return aLive ? -1 : 1;
+          if (aLive && bLive && av.sidebarIndex !== bv.sidebarIndex) return av.sidebarIndex - bv.sidebarIndex;
+          return (bv.seenAt || 0) - (av.seenAt || 0);
+        })
         .slice(0, maxSidebarCatalogEntries);
       await chrome.storage.local.set({ [sidebarCatalogKey]: Object.fromEntries(trimmed) });
     }
@@ -1882,6 +2004,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       }
       if (message.type === "sidebar-conversations") {
         return await upsertSidebarCatalog(message.items);
+      }
+      if (message.type === "sidebar-link-click") {
+        return await handleSidebarLinkClick({
+          id: message.id || "",
+          url: message.url || ""
+        }, sender.tab || null);
       }
       if (message.type === "pending-detected") {
         if (!message.isTurbo) {

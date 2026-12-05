@@ -1531,6 +1531,15 @@ function openTaskMetaPopover(anchorEl, conv) {
 function sortConversations(list, sortBy) {
   const copy = [...list];
   copy.sort((a, b) => {
+    if (sortBy === "sidebar") {
+      const aHas = Number.isInteger(a.sidebarIndex);
+      const bHas = Number.isInteger(b.sidebarIndex);
+      if (aHas && bHas && a.sidebarIndex !== b.sidebarIndex) return a.sidebarIndex - b.sidebarIndex;
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
+      if (Number(b.watching) !== Number(a.watching)) return Number(b.watching) - Number(a.watching);
+      return a.title.localeCompare(b.title, "ja");
+    }
     if (sortBy === "count") {
       if (b.approvedCount !== a.approvedCount) return b.approvedCount - a.approvedCount;
       return b.lastActivityAt - a.lastActivityAt;
@@ -1538,7 +1547,7 @@ function sortConversations(list, sortBy) {
     if (sortBy === "title") {
       return a.title.localeCompare(b.title, "ja");
     }
-    // default "recent": active recent approval first, then watching, then title
+    // "recent": active recent approval first, then watching, then title
     if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
     if (Number(b.watching) !== Number(a.watching)) return Number(b.watching) - Number(a.watching);
     return a.title.localeCompare(b.title, "ja");
@@ -1814,8 +1823,18 @@ function matchConversationQuery(conv, tokens) {
 }
 
 function buildMergedConversations(payload) {
-  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {} } = payload;
+  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [] } = payload;
   const openMap = new Map(openTabs.map((t) => [t.id, t]));
+  const sidebarList = Array.isArray(sidebarCatalog) ? sidebarCatalog : [];
+  const sidebarMap = new Map();
+  for (let i = 0; i < sidebarList.length; i++) {
+    const entry = sidebarList[i];
+    if (!entry?.id || sidebarMap.has(entry.id)) continue;
+    sidebarMap.set(entry.id, {
+      ...entry,
+      resolvedIndex: Number.isInteger(entry.sidebarIndex) ? entry.sidebarIndex : (entry.inLatestScan ? i : null)
+    });
+  }
   const countMap = new Map();
   const recentMap = new Map();
   const allHistoryMap = new Map();
@@ -1856,9 +1875,17 @@ function buildMergedConversations(payload) {
     const resources = mergeConversationResourcesForUi(conversationResources[base.id], inferredRes);
     const bodyEntry = conversationBodies[base.id];
     const commandTexts = searchHistoryMap.get(base.id) ?? convHist.map((h) => h.command || h.detail || "").filter(Boolean);
+    const sidebarEntry = sidebarMap.get(base.id) || null;
+    const nativePinned = sidebarEntry?.nativePinned === true;
+    const localPinned = tax.pinned === true;
     return {
       ...base,
-      pinned: tax.pinned === true,
+      pinned: localPinned || nativePinned,
+      localPinned,
+      nativePinned,
+      nativeStatus: sidebarEntry?.nativeStatus || "",
+      sidebarIndex: sidebarEntry && Number.isInteger(sidebarEntry.resolvedIndex) ? sidebarEntry.resolvedIndex : null,
+      inOfficialSidebar: Boolean(sidebarEntry?.inLatestScan),
       resources,
       bodyText: bodyEntry?.text || "",
       bodyUpdatedAt: bodyEntry?.updatedAt || 0,
@@ -1913,8 +1940,7 @@ function buildMergedConversations(payload) {
       recentHistory: recentMap.get(open.id) ?? []
     }));
   }
-  const sidebarCatalog = Array.isArray(payload.sidebarCatalog) ? payload.sidebarCatalog : [];
-  for (const entry of sidebarCatalog) {
+  for (const entry of sidebarList) {
     if (!entry?.id || seen.has(entry.id)) continue;
     seen.add(entry.id);
     merged.push(decorate({
@@ -2073,9 +2099,11 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   titleRow.className = "g-conv-title-row";
   if (conv.pinned) {
     const pinMark = document.createElement("span");
-    pinMark.className = "g-pin-mark";
+    pinMark.className = "g-pin-mark" + (conv.nativePinned ? " is-native-pin" : "");
     pinMark.textContent = "📌";
-    pinMark.title = "ピン留め中";
+    pinMark.title = conv.nativePinned
+      ? (conv.localPinned ? "ピン留め中（Gemini本家＋拡張）" : "Gemini本家でピン留め中")
+      : "拡張機能でピン留め中";
     titleRow.append(pinMark);
   }
   const titleEl = document.createElement("span");
@@ -2086,6 +2114,25 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     titleEl.textContent = conv.title;
   }
   titleRow.append(titleEl);
+  if (conv.nativeStatus === "attention") {
+    const flag = document.createElement("span");
+    flag.className = "g-native-badge is-attention";
+    flag.textContent = "⚑";
+    flag.title = "Gemini本家で確認・フラグあり";
+    titleRow.append(flag);
+  } else if (conv.nativeStatus === "running") {
+    const run = document.createElement("span");
+    run.className = "g-native-badge is-running";
+    run.textContent = "●";
+    run.title = "Gemini本家で実行中";
+    titleRow.append(run);
+  } else if (conv.nativeStatus === "unread") {
+    const unread = document.createElement("span");
+    unread.className = "g-native-badge is-unread";
+    unread.textContent = "●";
+    unread.title = "Gemini本家で未読更新あり";
+    titleRow.append(unread);
+  }
 
   if (conv.id === activeConvId) {
     const badge = document.createElement("span");
@@ -2608,7 +2655,7 @@ function renderAutoApproval(payload) {
   }
 
   // 案C: ツールバー・タグフィルター・ピン留め＋折りたたみグルーピング描画
-  const prefs = payload.watchViewPrefs ?? { groupBy: "category", sortBy: "recent", filterTag: "all", collapsedGroups: [] };
+  const prefs = payload.watchViewPrefs ?? { groupBy: "category", sortBy: "sidebar", filterTag: "all", collapsedGroups: [] };
   const collapsedSet = new Set(prefs.collapsedGroups ?? []);
 
   if (watchGroupBySelect && watchGroupBySelect.value !== prefs.groupBy) {
@@ -2705,13 +2752,21 @@ function renderAutoApproval(payload) {
       }
       watchGroupedContainer.replaceChildren(empty);
     } else {
-      const pinnedItems = sortConversations(filteredConvs.filter((c) => c.pinned), prefs.sortBy);
-      const normalItems = sortConversations(filteredConvs.filter((c) => !c.pinned), prefs.sortBy);
       const sections = [];
-      if (pinnedItems.length > 0) {
-        sections.push({ key: "pinned", label: "📌 ピン留め", items: pinnedItems });
+      if (prefs.groupBy === "none" && prefs.sortBy === "sidebar") {
+        sections.push({
+          key: "all",
+          label: "すべてのタスク（本家順）",
+          items: sortConversations(filteredConvs, "sidebar")
+        });
+      } else {
+        const pinnedItems = sortConversations(filteredConvs.filter((c) => c.pinned), prefs.sortBy);
+        const normalItems = sortConversations(filteredConvs.filter((c) => !c.pinned), prefs.sortBy);
+        if (pinnedItems.length > 0) {
+          sections.push({ key: "pinned", label: "📌 ピン留め", items: pinnedItems });
+        }
+        sections.push(...groupConversations(normalItems, prefs.groupBy));
       }
-      sections.push(...groupConversations(normalItems, prefs.groupBy));
 
       const groupNodes = sections.map((sec) => {
         const details = document.createElement("details");
@@ -3782,6 +3837,7 @@ const viewGroupOptions = [
   { key: "none", label: "すべて" }
 ];
 const viewSortOptions = [
+  { key: "sidebar", label: "本家順" },
   { key: "recent", label: "最新順" },
   { key: "count", label: "回数順" },
   { key: "title", label: "名前順" }

@@ -154,6 +154,9 @@
   "groupNone": {
     "message": "分類: なし"
   },
+  "sortSidebar": {
+    "message": "並び: 本家サイドバー順"
+  },
   "sortRecent": {
     "message": "並び: 最新順"
   },
