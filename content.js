@@ -1739,12 +1739,63 @@
     });
   }
 
+  let lastSidebarCatalogFp = "";
+  const sidebarIgnoredTitles = new Set(["gemini", "新しいチャット", "new chat", "チャットを新規作成", "マイアクティビティ", "設定", "ヘルプ"]);
+
+  function extractSidebarConversations() {
+    const navRoot = document.querySelector("bard-sidenav, side-navigation-content, nav, [role='navigation']");
+    if (!navRoot) return [];
+    const links = navRoot.querySelectorAll("a[href*='/app/']");
+    const items = [];
+    const seen = new Set();
+    for (const a of links) {
+      const href = a.href || a.getAttribute("href") || "";
+      if (!href) continue;
+      let absUrl = href;
+      try { absUrl = new URL(href, location.origin).href; } catch { continue; }
+      const id = extractConversationId(absUrl);
+      if (!id || seen.has(id)) continue;
+      const titleNode = a.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
+      const rawTitle = (titleNode?.textContent || a.getAttribute("aria-label") || a.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!rawTitle || rawTitle.length < 2 || sidebarIgnoredTitles.has(rawTitle.toLowerCase())) continue;
+      seen.add(id);
+      items.push({ id, url: absUrl, title: rawTitle.slice(0, 140) });
+      if (items.length >= 200) break;
+    }
+    return items;
+  }
+
+  function scanAndReportSidebarConversations() {
+    const items = extractSidebarConversations();
+    if (items.length === 0) return;
+    const fp = items.map((x) => `${x.id}:${x.title}`).join("|");
+    if (fp === lastSidebarCatalogFp) return;
+    lastSidebarCatalogFp = fp;
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "sidebar-conversations",
+      url: location.href,
+      items
+    }).then((res) => {
+      if (!res?.ok && lastSidebarCatalogFp === fp) {
+        lastSidebarCatalogFp = "";
+      }
+    }).catch(() => {
+      if (lastSidebarCatalogFp === fp) {
+        lastSidebarCatalogFp = "";
+      }
+    });
+  }
+
   function scheduleResourceScan(delayMs = 1200) {
     if (resourceScanTimer !== undefined) return;
     resourceScanTimer = setTimeout(() => {
       resourceScanTimer = undefined;
       try { scanAndReportConversationResources(); } catch {}
       try { scanAndReportConversationBody(); } catch {}
+      try { scanAndReportSidebarConversations(); } catch {}
     }, delayMs);
   }
 
@@ -1752,6 +1803,7 @@
     try { extractDashboardJsonFromPage(); } catch {}
     try { scanAndReportConversationResources(); } catch {}
     try { scanAndReportConversationBody(); } catch {}
+    try { scanAndReportSidebarConversations(); } catch {}
   }, 4000);
 
   function handleMessage(message, sender, respond) {

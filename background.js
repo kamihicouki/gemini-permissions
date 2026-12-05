@@ -10,6 +10,8 @@ const conversationResourcesKey = "geminiConversationResources";
 const conversationBodiesKey = "geminiConversationBodies";
 const maxConversationBodyChars = 16_000;
 const maxConversationBodies = 100;
+const sidebarCatalogKey = "geminiSidebarCatalog";
+const maxSidebarCatalogEntries = 200;
 const mainBridgeScriptId = "gemini-main-page-bridge";
 const scriptChannel = "command-approval-reloader";
 const panelChannel = "command-approval-dev-panel";
@@ -401,6 +403,7 @@ function defaultAutoApprovalConfig() {
   return {
     masterPaused: false,
     autoOpenBackgroundTab: true,
+    singleTabFocusMode: true,
     deleteAssist: defaultDeleteAssistConfig(),
     targets: []
   };
@@ -481,6 +484,7 @@ function normalizeAutoApprovalConfig(raw) {
   return {
     masterPaused: raw.masterPaused === true,
     autoOpenBackgroundTab: raw.autoOpenBackgroundTab !== false,
+    singleTabFocusMode: raw.singleTabFocusMode !== false,
     deleteAssist: normalizeDeleteAssistConfig(raw.deleteAssist),
     targets
   };
@@ -606,6 +610,8 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
 
   const nextProtected = new Set();
   const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
+  const singleTabFocus = config.singleTabFocusMode !== false;
+  const groupsToCollapse = new Set();
 
   for (const tab of allTabs) {
     if (closedDuplicateTabIds.has(tab.id)) continue;
@@ -614,20 +620,31 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
     const isGemini = isGeminiTaskUrl(rawUrl);
     const cid = isGemini ? extractConversationId(rawUrl) : "";
     const shouldManage = Boolean(cid) && watchedIds.has(cid) && canonicalWatchedTabByConv.get(cid) === tab.id;
+    const inManagedGroup = typeof tab.groupId === "number" &&
+      tab.groupId !== noGroup &&
+      managedGroupIds.has(tab.groupId);
 
     if (shouldManage) {
       try {
         if (tab.pinned) {
           await chrome.tabs.update(tab.id, { pinned: false });
         }
-        const assignedGroupId = await resolveWatchedGroupForTab(
-          tab.windowId,
-          tab.id,
-          tab.groupId,
-          groupMap
-        );
-        if (Number.isInteger(assignedGroupId) && assignedGroupId >= 0) {
-          managedGroupIds.add(assignedGroupId);
+        if (singleTabFocus && tab.active) {
+          // 案A: アクティブな1タブだけは監視グループ外（表示スロット）に出し、他の監視タブは折りたたんで隠す
+          if (inManagedGroup) {
+            await chrome.tabs.ungroup(tab.id).catch(() => {});
+          }
+        } else {
+          const assignedGroupId = await resolveWatchedGroupForTab(
+            tab.windowId,
+            tab.id,
+            tab.groupId,
+            groupMap
+          );
+          if (Number.isInteger(assignedGroupId) && assignedGroupId >= 0) {
+            managedGroupIds.add(assignedGroupId);
+            if (singleTabFocus) groupsToCollapse.add(assignedGroupId);
+          }
         }
         if (tab.autoDiscardable !== false) {
           await chrome.tabs.update(tab.id, { autoDiscardable: false });
@@ -640,9 +657,6 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
         // 閉じられたタブ等は無視
       }
     } else {
-      const inManagedGroup = typeof tab.groupId === "number" &&
-        tab.groupId !== noGroup &&
-        managedGroupIds.has(tab.groupId);
       const wasProtected = prevProtected.has(tab.id);
 
       if (inManagedGroup) {
@@ -651,6 +665,12 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
       if ((inManagedGroup || wasProtected) && tab.autoDiscardable === false) {
         await chrome.tabs.update(tab.id, { autoDiscardable: true }).catch(() => {});
       }
+    }
+  }
+
+  if (singleTabFocus && chrome.tabGroups?.update) {
+    for (const gid of groupsToCollapse) {
+      await chrome.tabGroups.update(gid, { collapsed: true }).catch(() => {});
     }
   }
 
@@ -738,6 +758,51 @@ async function ensureBackgroundTabForConversation(target, configArg) {
 
     await reconcileWatchedTabsAndGroupsInternal(config);
     if (targetTab?.id !== undefined) {
+      schedulePostOpenHeartbeats(targetTab.id);
+    }
+    return targetTab;
+  });
+}
+
+async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "" } = {}) {
+  return enqueueTabEnsure(async () => {
+    const config = await getAutoApprovalConfig();
+    const cid = extractConversationId(id || url);
+    const targetUrl = cid ? normalizeTargetUrl(url, cid) : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
+    const allTabs = await chrome.tabs.query({});
+
+    let targetTab = null;
+    if (typeof tabId === "number") {
+      targetTab = allTabs.find((t) => t.id === tabId) || null;
+    }
+    if (!targetTab && cid) {
+      targetTab = allTabs.find((t) => extractConversationId(t.url || t.pendingUrl) === cid) || null;
+    }
+
+    const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
+    const singleTabFocus = config.singleTabFocusMode !== false;
+
+    if (targetTab?.id !== undefined) {
+      // 案A: 折りたたみグループ内のタブをアクティブ化する前にグループ外へ出して、グループ展開ちらつきを防ぐ
+      if (singleTabFocus && typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
+        await chrome.tabs.ungroup(targetTab.id).catch(() => {});
+      }
+      if (targetTab.discarded) {
+        await chrome.tabs.reload(targetTab.id).catch(() => {});
+      }
+      await chrome.tabs.update(targetTab.id, { active: true }).catch(() => {});
+      if (targetTab.windowId != null) {
+        await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+      }
+    } else {
+      targetTab = await chrome.tabs.create({ url: targetUrl, active: true }).catch(() => null);
+      if (targetTab?.windowId != null) {
+        await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+      }
+    }
+
+    await reconcileWatchedTabsAndGroupsInternal(config);
+    if (targetTab?.id !== undefined && cid && isTargetWatching(config, cid)) {
       schedulePostOpenHeartbeats(targetTab.id);
     }
     return targetTab;
@@ -1327,6 +1392,67 @@ async function upsertConversationResources(conversationId, incomingResources) {
   return { ok: true, count: all[cid].repos.length + all[cid].drives.length + all[cid].hosts.length };
 }
 
+let sidebarCatalogQueue = Promise.resolve();
+function enqueueSidebarCatalogOp(fn) {
+  const next = sidebarCatalogQueue.then(fn, fn);
+  sidebarCatalogQueue = next.catch(() => {});
+  return next;
+}
+
+async function getSidebarCatalog() {
+  const data = await chrome.storage.local.get(sidebarCatalogKey);
+  const raw = data[sidebarCatalogKey];
+  if (!raw || typeof raw !== "object") return [];
+  const list = [];
+  for (const [cid, entry] of Object.entries(raw)) {
+    const id = extractConversationId(cid);
+    if (!id || !entry || typeof entry !== "object") continue;
+    const title = cleanGeminiTitle(entry.title);
+    if (!title) continue;
+    list.push({
+      id,
+      url: normalizeTargetUrl(entry.url, id),
+      title,
+      seenAt: Number.isFinite(entry.seenAt) ? entry.seenAt : 0
+    });
+  }
+  list.sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0));
+  return list.slice(0, maxSidebarCatalogEntries);
+}
+
+function upsertSidebarCatalog(items) {
+  if (!Array.isArray(items) || items.length === 0) return Promise.resolve({ ok: false, count: 0 });
+  return enqueueSidebarCatalogOp(async () => {
+    const data = await chrome.storage.local.get(sidebarCatalogKey);
+    const raw = data[sidebarCatalogKey];
+    const map = raw && typeof raw === "object" ? { ...raw } : {};
+    const now = Date.now();
+    let updated = 0;
+    for (let i = 0; i < items.length && i < maxSidebarCatalogEntries; i++) {
+      const item = items[i];
+      if (!item || typeof item !== "object") continue;
+      const id = extractConversationId(item.id || item.url);
+      if (!id) continue;
+      const title = cleanGeminiTitle(item.title);
+      if (!title) continue;
+      const prev = map[id];
+      const nextUrl = normalizeTargetUrl(item.url || prev?.url, id);
+      const nextSeenAt = now - i; // サイドバー上の並び順（上ほど新しい）を保持
+      if (!prev || prev.title !== title || prev.url !== nextUrl || Math.abs((prev.seenAt || 0) - nextSeenAt) > 60_000) {
+        map[id] = { id, url: nextUrl, title, seenAt: nextSeenAt };
+        updated += 1;
+      }
+    }
+    if (updated > 0) {
+      const trimmed = Object.entries(map)
+        .sort((a, b) => (b[1]?.seenAt || 0) - (a[1]?.seenAt || 0))
+        .slice(0, maxSidebarCatalogEntries);
+      await chrome.storage.local.set({ [sidebarCatalogKey]: Object.fromEntries(trimmed) });
+    }
+    return { ok: true, updated, total: Object.keys(map).length };
+  });
+}
+
 function normalizeConversationBodyEntry(raw) {
   if (!raw || typeof raw !== "object") {
     return { text: "", charCount: 0, updatedAt: 0 };
@@ -1660,7 +1786,7 @@ function computeUsageStats(history, config) {
 }
 
 async function autoApprovalPanelState() {
-  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies] = await Promise.all([
+  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
@@ -1671,7 +1797,8 @@ async function autoApprovalPanelState() {
     getTaskTaxonomy(),
     getWatchViewPrefs(),
     getConversationResources(),
-    getConversationBodies()
+    getConversationBodies(),
+    getSidebarCatalog()
   ]);
 
   const openByConv = new Map();
@@ -1728,7 +1855,8 @@ async function autoApprovalPanelState() {
     taskTaxonomy,
     watchViewPrefs,
     conversationResources,
-    conversationBodies
+    conversationBodies,
+    sidebarCatalog
   };
 }
 
@@ -1751,6 +1879,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (message.type === "conversation-body") {
         const cid = extractConversationId(message.conversationId || message.url || sender.tab?.url || "");
         return await upsertConversationBody(cid, message.text, message.charCount);
+      }
+      if (message.type === "sidebar-conversations") {
+        return await upsertSidebarCatalog(message.items);
       }
       if (message.type === "pending-detected") {
         if (!message.isTurbo) {
@@ -1835,6 +1966,21 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         return await autoApprovalPanelState();
       }
+      if (message.type === "set-single-tab-focus") {
+        const config = await getAutoApprovalConfig();
+        config.singleTabFocusMode = message.enabled === true;
+        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        await reconcileWatchedTabsAndGroups(config);
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "focus-conversation") {
+        await focusConversationInSingleTabSlot({
+          id: message.id || "",
+          tabId: typeof message.tabId === "number" ? message.tabId : null,
+          url: message.url || ""
+        });
+        return await autoApprovalPanelState();
+      }
       if (message.type === "set-master-paused") {
         const config = await getAutoApprovalConfig();
         config.masterPaused = message.paused === true;
@@ -1909,6 +2055,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     void run().then(respond, (error) => respond({ error: error.message }));
     return true;
   }
+});
+
+chrome.tabs.onActivated.addListener(() => {
+  void (async () => {
+    const config = await getAutoApprovalConfig();
+    if (config.singleTabFocusMode !== false) {
+      await reconcileWatchedTabsAndGroups(config);
+    }
+  })();
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
