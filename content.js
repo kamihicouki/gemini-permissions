@@ -5,10 +5,16 @@
   if (previous?.version === version && previous.isAlive()) return;
   previous?.dispose();
 
+  // 旧バージョンが残したエフォート選択バーの DOM / ストレージ残骸を回収
+  for (const legacyId of ["gp-model-effort-bar", "gp-model-effort-style", "gp-model-effort-toast"]) {
+    document.getElementById(legacyId)?.remove();
+  }
+  try { localStorage.removeItem("gp_selected_effort_level"); } catch {}
+
   const activeAttr = "data-gemini-permissions-active";
   const wakeupEventName = "gemini-permissions:wakeup";
   const allowLabelPattern = /^(?:allow|allow\s+once|confirm|許可|許可する|1回だけ許可|承認|承認する|実行|実行する)$/i;
-  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|don't\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|キャンセル|却下)$/i;
+  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|don't\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|スキップ|スキップする|キャンセル|却下)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
 
@@ -279,7 +285,7 @@
       });
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|確認|許可しますか|許可を求める|続行してもよろしいですか|実行しますか|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|確認|許可しますか|許可を求める|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
 
   function collectPendingConfirmationCards() {
     const result = [];
@@ -300,7 +306,7 @@
     const allButtons = root.querySelectorAll("button");
     for (const btn of allButtons) {
       if (!isAvailable(btn)) continue;
-      if (btn.closest("nav, bard-sidenav, side-navigation-content, [role='navigation'], mat-dialog-container, [role='dialog'], #gp-model-effort-bar")) continue;
+      if (btn.closest("nav, bard-sidenav, side-navigation-content, [role='navigation'], mat-dialog-container, [role='dialog']")) continue;
       if (!matchesButtonPattern(btn, allowLabelPattern)) continue;
       // すでに Phase 1 で検出したカード内のボタンならスキップ
       let alreadyCovered = false;
@@ -1642,7 +1648,7 @@
   const MAX_BODY_CHARS = 16_000;
   const BODY_HEAD_CHARS = 6_000;
   const BODY_TAIL_CHARS = 10_000;
-  const bodyExcludedAncestorSel = "nav, bard-sidenav, side-navigation-content, [role='navigation'], input-area-v2, [class*='input-area'], rich-textarea, form, .cdk-overlay-container, #gp-model-effort-bar, #gp-model-effort-toast";
+  const bodyExcludedAncestorSel = "nav, bard-sidenav, side-navigation-content, [role='navigation'], input-area-v2, [class*='input-area'], rich-textarea, form, .cdk-overlay-container";
   const bodyTurnSel = "user-query, .user-query-container, [data-test-id*='user-query'], model-response, .model-response-text, [data-turn-id]";
 
   function quickBodyHash(str) {
@@ -1733,12 +1739,644 @@
     });
   }
 
+  let lastSidebarCatalogFp = "";
+  let sidebarObserver = null;
+  let observedSidebarRoot = null;
+  let sidebarScanDebounceTimer = undefined;
+  const sidebarIgnoredTitles = new Set(["gemini", "新しいチャット", "new chat", "チャットを新規作成", "マイアクティビティ", "設定", "ヘルプ"]);
+  const sidebarNavSelector = "bard-sidenav, side-navigation-content, nav, [role='navigation']";
+
+  function getSidebarRowContainer(a, knownCid = "") {
+    if (!a) return a;
+    const cid = knownCid || extractConversationId(a.href || a.getAttribute("href") || "");
+    if (!cid) {
+      return a.parentElement || a;
+    }
+    const navRoot = a.closest(sidebarNavSelector) || document.body;
+    let best = a;
+    let cur = a.parentElement;
+    for (let depth = 0; depth < 5 && cur && cur !== navRoot && cur !== document.body; depth++) {
+      const links = cur.querySelectorAll("a[href*='/app/']");
+      const ids = new Set();
+      for (const link of links) {
+        const href = link.href || link.getAttribute("href") || "";
+        if (!href) continue;
+        try {
+          const id = extractConversationId(new URL(href, location.origin).href);
+          if (id) ids.add(id);
+        } catch {}
+        if (ids.size > 1) break;
+      }
+      if (ids.size === 1 && ids.has(cid)) {
+        best = cur;
+        cur = cur.parentElement;
+      } else {
+        break;
+      }
+    }
+    return best;
+  }
+
+  function detectSidebarNativePin(a, row) {
+    const scope = row || a;
+    if (!scope) return false;
+    const scopeCls = typeof scope.className === "string" ? scope.className.toLowerCase() : "";
+    const linkCls = typeof a?.className === "string" ? a.className.toLowerCase() : "";
+    if (/(?:^|\s|-)pinned(?:\s|$|-)/.test(scopeCls) || /(?:^|\s|-)pinned(?:\s|$|-)/.test(linkCls)) {
+      return true;
+    }
+    const icons = scope.querySelectorAll(
+      "mat-icon, .google-symbols, .material-symbols-outlined, [fonticon], [data-mat-icon-name], [svgicon], [class*='pin' i], [data-test-id*='pin' i]"
+    );
+    for (const el of icons) {
+      if (el.closest("[role='menu'], [role='menuitem']")) continue;
+      const fontIcon = (
+        el.getAttribute("fonticon") ||
+        el.getAttribute("data-mat-icon-name") ||
+        el.getAttribute("svgicon") ||
+        el.textContent ||
+        ""
+      ).trim().toLowerCase();
+      if (/^(?:keep|keep_public|keep_filled|push_pin|pin)$/.test(fontIcon)) return true;
+      const testId = (el.getAttribute("data-test-id") || "").toLowerCase();
+      if (testId && testId.includes("pin") && !testId.includes("unpin") && !testId.includes("spinner")) {
+        return true;
+      }
+      const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
+      if ((cls.includes("pinned") || cls.includes("pin-icon") || cls.includes("pin-indicator")) && !cls.includes("spinner")) {
+        return true;
+      }
+    }
+    const labeled = scope.querySelectorAll("[aria-label], [title]");
+    for (const el of labeled) {
+      if (el.closest("[role='menu'], [role='menuitem']")) continue;
+      const label = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""}`.toLowerCase();
+      if (/(?:pinned|ピン留め済み|ピン留め中|固定済み|固定された)/.test(label)) return true;
+    }
+    return false;
+  }
+
+  function detectSidebarNativeStatus(a, row) {
+    const scope = row || a;
+    if (!scope) return "";
+    if (scope.querySelector("mat-progress-spinner, [role='progressbar'], [aria-busy='true'], [class*='spinner' i], [class*='loading-indicator' i]")) {
+      return "running";
+    }
+    const icons = scope.querySelectorAll(
+      "mat-icon, .google-symbols, .material-symbols-outlined, [fonticon], [data-mat-icon-name], [svgicon], [class*='flag' i], [class*='attention' i], [class*='alert' i], [data-test-id*='flag' i]"
+    );
+    for (const el of icons) {
+      if (el.closest("[role='menu'], [role='menuitem']")) continue;
+      const fontIcon = (
+        el.getAttribute("fonticon") ||
+        el.getAttribute("data-mat-icon-name") ||
+        el.getAttribute("svgicon") ||
+        el.textContent ||
+        ""
+      ).trim().toLowerCase();
+      if (/^(?:flag|outlined_flag|assistant_photo|priority_high|error|error_outline|warning|warning_amber|notifications_active|notification_important)$/.test(fontIcon)) {
+        return "attention";
+      }
+      if (/^(?:progress_activity|sync|autorenew)$/.test(fontIcon)) {
+        return "running";
+      }
+      const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
+      if (cls.includes("flag") || cls.includes("attention") || cls.includes("alert-icon")) {
+        return "attention";
+      }
+    }
+    if (scope.querySelector("[class*='unread' i], [data-test-id*='unread' i], [aria-label*='unread' i], [aria-label*='未読']")) {
+      return "unread";
+    }
+    return "";
+  }
+
+  function extractSidebarConversations() {
+    const navRoot = document.querySelector(sidebarNavSelector);
+    if (!navRoot) return [];
+    const links = navRoot.querySelectorAll("a[href*='/app/']");
+    const items = [];
+    const seen = new Set();
+    for (const a of links) {
+      const href = a.href || a.getAttribute("href") || "";
+      if (!href) continue;
+      let absUrl = href;
+      try { absUrl = new URL(href, location.origin).href; } catch { continue; }
+      const id = extractConversationId(absUrl);
+      if (!id || seen.has(id)) continue;
+      const titleNode = a.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
+      const rawTitle = (titleNode?.textContent || a.getAttribute("aria-label") || a.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!rawTitle || rawTitle.length < 2 || sidebarIgnoredTitles.has(rawTitle.toLowerCase())) continue;
+      seen.add(id);
+      const row = getSidebarRowContainer(a, id);
+      const nativePinned = detectSidebarNativePin(a, row);
+      const nativeStatus = detectSidebarNativeStatus(a, row);
+      items.push({
+        id,
+        url: absUrl,
+        title: rawTitle.slice(0, 140),
+        sidebarIndex: items.length,
+        nativePinned,
+        nativeStatus
+      });
+      if (items.length >= 200) break;
+    }
+    return items;
+  }
+
+  function scheduleSidebarCatalogScan(delayMs = 350) {
+    if (sidebarScanDebounceTimer !== undefined) return;
+    sidebarScanDebounceTimer = setTimeout(() => {
+      sidebarScanDebounceTimer = undefined;
+      try { scanAndReportSidebarConversations(); } catch {}
+    }, delayMs);
+  }
+
+  function ensureSidebarObserver() {
+    const navRoot = document.querySelector(sidebarNavSelector);
+    if (!navRoot || navRoot === observedSidebarRoot) return;
+    if (sidebarObserver) {
+      try { sidebarObserver.disconnect(); } catch {}
+    }
+    observedSidebarRoot = navRoot;
+    sidebarObserver = new MutationObserver(() => {
+      scheduleSidebarCatalogScan(350);
+    });
+    try {
+      sidebarObserver.observe(navRoot, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "aria-label", "aria-current", "aria-busy", "fonticon"]
+      });
+    } catch {}
+  }
+
+  function scanAndReportSidebarConversations() {
+    ensureSidebarObserver();
+    const items = extractSidebarConversations();
+    if (items.length === 0) return;
+    const fp = items.map((x) => `${x.sidebarIndex}:${x.id}:${x.nativePinned ? 1 : 0}:${x.nativeStatus}:${x.title}`).join("|");
+    if (fp === lastSidebarCatalogFp) return;
+    lastSidebarCatalogFp = fp;
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "sidebar-conversations",
+      url: location.href,
+      items
+    }).then((res) => {
+      if (!res?.ok && lastSidebarCatalogFp === fp) {
+        lastSidebarCatalogFp = "";
+      }
+    }).catch(() => {
+      if (lastSidebarCatalogFp === fp) {
+        lastSidebarCatalogFp = "";
+      }
+    });
+  }
+
+  function handleOfficialSidebarClick(event) {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (autoApprovalConfig && autoApprovalConfig.singleTabFocusMode === false) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const navRoot = target.closest(sidebarNavSelector);
+    if (!navRoot) return;
+    const a = target.closest("a[href*='/app/']");
+    if (!a || !navRoot.contains(a)) return;
+    const innerControl = target.closest("button, [role='menu'], [role='menuitem']");
+    if (innerControl && innerControl !== a) return;
+    const href = a.href || a.getAttribute("href") || "";
+    if (!href) return;
+    let absUrl = href;
+    try { absUrl = new URL(href, location.origin).href; } catch { return; }
+    const targetCid = extractConversationId(absUrl);
+    if (!targetCid) return;
+    const currentCid = extractConversationId(location.href);
+    if (targetCid === currentCid) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "sidebar-link-click",
+      id: targetCid,
+      url: absUrl
+    }).then((res) => {
+      if (!res?.ok) location.assign(absUrl);
+    }).catch(() => {
+      location.assign(absUrl);
+    });
+  }
+
+  document.addEventListener("click", handleOfficialSidebarClick, true);
+
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function findSidebarLinkById(cid) {
+    const navRoot = document.querySelector(sidebarNavSelector);
+    if (!navRoot) return null;
+    const links = navRoot.querySelectorAll("a[href*='/app/']");
+    for (const a of links) {
+      const href = a.href || a.getAttribute("href") || "";
+      if (!href) continue;
+      try {
+        const absUrl = new URL(href, location.origin).href;
+        if (extractConversationId(absUrl) === cid) return a;
+      } catch {}
+    }
+    return null;
+  }
+
+  function findSidebarMenuToggleButton() {
+    const candidates = document.querySelectorAll(
+      "[data-test-id='side-nav-menu-button'], [data-test-id*='side-nav' i] button, button[aria-label*='メイン メニュー'], button[aria-label*='メインメニュー'], button[aria-label*='サイドバー'], button[aria-label*='ナビゲーション'], button[aria-label*='Main menu' i], button[aria-label*='Expand menu' i], button[aria-label*='Collapse menu' i], button[aria-label*='sidebar' i], button[aria-label*='メニューを開'], button[aria-label*='メニューを閉']"
+    );
+    for (const btn of candidates) {
+      if (btn instanceof HTMLElement && isElementVisibleForOverlay(btn)) return btn;
+    }
+    return null;
+  }
+
+  function isElementVisibleForOverlay(el) {
+    if (!(el instanceof HTMLElement) || !el.isConnected) return false;
+    if (typeof el.checkVisibility === "function") {
+      try {
+        if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: false })) return false;
+      } catch {}
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function getOpenOverlayMenus() {
+    return Array.from(document.querySelectorAll(
+      ".cdk-overlay-pane [role='menu'], .cdk-overlay-pane .mat-mdc-menu-panel, .cdk-overlay-pane .mat-menu-panel, [role='menu'].mat-mdc-menu-panel"
+    )).filter((el) => el instanceof HTMLElement && isElementVisibleForOverlay(el));
+  }
+
+  async function dismissOpenOverlayMenus() {
+    if (getOpenOverlayMenus().length === 0) return;
+    const backdrops = document.querySelectorAll(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing, .cdk-overlay-backdrop");
+    for (const bd of backdrops) {
+      if (bd instanceof HTMLElement) {
+        try { bd.click(); } catch {}
+      }
+    }
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : document.body;
+    try {
+      active.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
+    } catch {}
+    for (let i = 0; i < 6; i++) {
+      await sleepMs(35);
+      if (getOpenOverlayMenus().length === 0) break;
+    }
+  }
+
+  function simulateRowHover(link, row) {
+    const targets = [];
+    const seen = new Set();
+    let cur = link;
+    while (cur && cur instanceof HTMLElement) {
+      if (!seen.has(cur)) {
+        seen.add(cur);
+        targets.push(cur);
+      }
+      if (cur === row) break;
+      cur = cur.parentElement;
+    }
+    if (row instanceof HTMLElement) {
+      if (!seen.has(row)) {
+        seen.add(row);
+        targets.push(row);
+      }
+      for (const child of row.children) {
+        if (child instanceof HTMLElement && !seen.has(child)) {
+          seen.add(child);
+          targets.push(child);
+        }
+      }
+    }
+    const rect = (row || link).getBoundingClientRect();
+    const clientX = Math.round(rect.left + Math.max(8, rect.width * 0.75));
+    const clientY = Math.round(rect.top + Math.max(4, rect.height * 0.5));
+    for (const el of targets) {
+      try {
+        el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, cancelable: true, composed: true, clientX, clientY, pointerId: 1, isPrimary: true }));
+        el.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, cancelable: false, composed: true, clientX, clientY, pointerId: 1, isPrimary: true }));
+        el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true, composed: true, clientX, clientY }));
+        el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false, cancelable: false, composed: true, clientX, clientY }));
+        el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, composed: true, clientX, clientY, pointerId: 1, isPrimary: true }));
+        el.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, composed: true, clientX, clientY }));
+      } catch {}
+    }
+  }
+
+  function findRowActionMenuButton(a, row) {
+    const scope = row || a;
+    if (!scope) return null;
+    const buttons = Array.from(scope.querySelectorAll("button, [role='button']"))
+      .filter((el) => el !== a && el instanceof HTMLElement && !el.closest("[role='menu'], [role='menuitem']"));
+    for (const btn of buttons) {
+      const testId = (btn.getAttribute("data-test-id") || "").toLowerCase();
+      const cls = typeof btn.className === "string" ? btn.className.toLowerCase() : "";
+      const aria = `${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""}`.toLowerCase();
+      if (testId.includes("actions-menu") || testId.includes("conversation-menu") || testId.includes("more")) return btn;
+      if (cls.includes("actions-menu") || cls.includes("mat-mdc-menu-trigger") || cls.includes("mat-menu-trigger")) return btn;
+      if (btn.getAttribute("aria-haspopup") === "menu" || btn.getAttribute("aria-haspopup") === "true") return btn;
+      if (/(?:more|actions|options|menu|その他|オプション|メニュー|操作)/.test(aria)) return btn;
+      const icon = btn.querySelector("mat-icon, .google-symbols, .material-symbols-outlined, [fonticon], [data-mat-icon-name], [svgicon]");
+      const iconName = (
+        icon?.getAttribute("fonticon") ||
+        icon?.getAttribute("data-mat-icon-name") ||
+        icon?.getAttribute("svgicon") ||
+        icon?.textContent ||
+        ""
+      ).trim().toLowerCase();
+      if (iconName === "more_vert" || iconName === "more_horiz") return btn;
+    }
+    return buttons.find((b) => isElementVisibleForOverlay(b)) || buttons[0] || null;
+  }
+
+  function temporarilyRevealMenuButton(menuBtn, row) {
+    const restorers = [];
+    let cur = menuBtn;
+    while (cur && cur instanceof HTMLElement) {
+      const prevStyle = cur.getAttribute("style");
+      restorers.push(() => {
+        if (prevStyle === null) cur.removeAttribute("style");
+        else cur.setAttribute("style", prevStyle);
+      });
+      const cs = getComputedStyle(cur);
+      if (cs.display === "none") cur.style.setProperty("display", "inline-flex", "important");
+      if (cs.visibility === "hidden") cur.style.setProperty("visibility", "visible", "important");
+      if (parseFloat(cs.opacity || "1") === 0) cur.style.setProperty("opacity", "1", "important");
+      if (cs.pointerEvents === "none") cur.style.setProperty("pointer-events", "auto", "important");
+      if (cur === row) break;
+      cur = cur.parentElement;
+    }
+    return () => {
+      for (const restore of restorers) {
+        try { restore(); } catch {}
+      }
+    };
+  }
+
+  function extractMenuItemMetadata(item) {
+    const textNode = item.querySelector(".mat-mdc-menu-item-text, .mdc-list-item__primary-text");
+    let cleanLabel = "";
+    if (textNode) {
+      const clone = textNode.cloneNode(true);
+      for (const ic of clone.querySelectorAll("mat-icon, .mat-icon, .google-symbols, .material-symbols-outlined, svg, [aria-hidden='true']")) {
+        ic.remove();
+      }
+      cleanLabel = (clone.textContent || "").replace(/\s+/g, " ").trim();
+    }
+    if (!cleanLabel) {
+      cleanLabel = visibleActionText(item);
+    }
+    const aria = (item.getAttribute("aria-label") || item.getAttribute("title") || "").replace(/\s+/g, " ").trim();
+    const testId = (item.getAttribute("data-test-id") || "").trim().toLowerCase();
+    const icon = item.querySelector("mat-icon, .google-symbols, .material-symbols-outlined, [fonticon], [data-mat-icon-name], [svgicon]");
+    const iconName = (
+      icon?.getAttribute("fonticon") ||
+      icon?.getAttribute("data-mat-icon-name") ||
+      icon?.getAttribute("svgicon") ||
+      icon?.textContent ||
+      ""
+    ).trim().toLowerCase();
+    return { cleanLabel, aria, testId, iconName };
+  }
+
+  function findPinMenuItemInOverlay(desiredPinned) {
+    const menus = getOpenOverlayMenus();
+    const rawItems = menus.length > 0
+      ? menus.flatMap((m) => Array.from(m.querySelectorAll("[role='menuitem'], button[mat-menu-item], .mat-mdc-menu-item, button")))
+      : Array.from(document.querySelectorAll(
+          ".cdk-overlay-pane [role='menuitem'], .cdk-overlay-pane button[mat-menu-item], .cdk-overlay-pane .mat-mdc-menu-item, .cdk-overlay-pane [role='menu'] button"
+        ));
+    const seen = new Set();
+    const seenLabels = [];
+
+    for (const item of rawItems) {
+      if (!(item instanceof HTMLElement) || seen.has(item)) continue;
+      seen.add(item);
+      if (!isElementVisibleForOverlay(item)) continue;
+
+      const { cleanLabel, aria, testId, iconName } = extractMenuItemMetadata(item);
+      if (cleanLabel) seenLabels.push(cleanLabel);
+      const candidates = [cleanLabel, aria].filter(Boolean);
+
+      const isUnpin =
+        candidates.some((t) => /^(?:固定を解除|固定解除|固定を外す|チャットの固定を解除|会話の固定を解除|ピン留めを解除|ピン留め解除|ピンを外す|unpin(?:\s+chat|\s+conversation)?)$/i.test(t)) ||
+        candidates.some((t) => /(?:固定.*解除|ピン.*解除|ピン.*外す|\bunpin\b)/i.test(t)) ||
+        testId.includes("unpin") ||
+        iconName === "keep_off";
+
+      const isPin = !isUnpin && (
+        candidates.some((t) => /^(?:固定|固定する|チャットを固定|会話を固定|ピン留め|ピン留めする|ピンで固定|pin(?:\s+chat|\s+conversation)?)$/i.test(t)) ||
+        (testId.includes("pin") && !testId.includes("unpin")) ||
+        /^(?:keep|keep_public|keep_filled|push_pin)$/.test(iconName)
+      );
+
+      if (desiredPinned && isPin) return { item, action: "pin", seenLabels };
+      if (!desiredPinned && isUnpin) return { item, action: "unpin", seenLabels };
+    }
+    return { item: null, action: null, seenLabels };
+  }
+
+  function normalizeConversationId(value) {
+    if (typeof value !== "string") return "";
+    const trimmed = value.trim();
+    if (!trimmed) return "";
+    if (/^[A-Za-z0-9_-]{4,128}$/.test(trimmed)) return trimmed;
+    return extractConversationId(trimmed);
+  }
+
+  async function toggleOfficialSidebarPin(rawId, desiredPinned) {
+    const cid = normalizeConversationId(rawId || "");
+    if (!cid) return { ok: false, syncedOfficial: false, reason: "invalid-id" };
+
+    await dismissOpenOverlayMenus();
+
+    let openedNavTemporarily = false;
+    let toggleBtn = null;
+    let link = findSidebarLinkById(cid);
+    let row = link ? getSidebarRowContainer(link, cid) : null;
+
+    const needsNavExpand = !link || !isElementVisibleForOverlay(link);
+    if (needsNavExpand) {
+      toggleBtn = findSidebarMenuToggleButton();
+      if (toggleBtn) {
+        triggerRealisticApprovalClick(toggleBtn);
+        openedNavTemporarily = true;
+        for (let i = 0; i < 14; i++) {
+          await sleepMs(60);
+          link = findSidebarLinkById(cid);
+          if (link && isElementVisibleForOverlay(link)) {
+            row = getSidebarRowContainer(link, cid);
+            break;
+          }
+        }
+      }
+    }
+
+    if (!link) {
+      if (openedNavTemporarily && toggleBtn) {
+        try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+      }
+      return { ok: false, syncedOfficial: false, reason: "not-found-in-sidebar" };
+    }
+
+    row = getSidebarRowContainer(link, cid);
+    const currentlyPinned = detectSidebarNativePin(link, row);
+    if (currentlyPinned === desiredPinned) {
+      const items = extractSidebarConversations();
+      lastSidebarCatalogFp = "";
+      scanAndReportSidebarConversations();
+      if (openedNavTemporarily && toggleBtn) {
+        await sleepMs(80);
+        try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+      }
+      return { ok: true, syncedOfficial: true, nativePinned: desiredPinned, alreadySynced: true, items };
+    }
+
+    try {
+      row.scrollIntoView({ block: "nearest" });
+    } catch {}
+    simulateRowHover(link, row);
+
+    let menuBtn = null;
+    for (let i = 0; i < 12; i++) {
+      menuBtn = findRowActionMenuButton(link, row);
+      if (menuBtn) break;
+      await sleepMs(40);
+      simulateRowHover(link, row);
+    }
+
+    if (!menuBtn && !openedNavTemporarily) {
+      toggleBtn = findSidebarMenuToggleButton();
+      if (toggleBtn) {
+        triggerRealisticApprovalClick(toggleBtn);
+        openedNavTemporarily = true;
+        for (let i = 0; i < 12; i++) {
+          await sleepMs(60);
+          link = findSidebarLinkById(cid) || link;
+          row = getSidebarRowContainer(link, cid);
+          simulateRowHover(link, row);
+          menuBtn = findRowActionMenuButton(link, row);
+          if (menuBtn) break;
+        }
+      }
+    }
+
+    if (!menuBtn) {
+      if (openedNavTemporarily && toggleBtn) {
+        try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+      }
+      return { ok: false, syncedOfficial: false, reason: "menu-button-not-found" };
+    }
+
+    const restoreStyles = temporarilyRevealMenuButton(menuBtn, row);
+    let matchResult = { item: null, action: null, seenLabels: [] };
+    try {
+      triggerRealisticApprovalClick(menuBtn);
+      for (let i = 0; i < 16; i++) {
+        await sleepMs(45);
+        if (i === 5 && getOpenOverlayMenus().length === 0) {
+          menuBtn.click();
+        }
+        matchResult = findPinMenuItemInOverlay(desiredPinned);
+        if (matchResult.item) break;
+        if (getOpenOverlayMenus().length > 0) {
+          const opposite = findPinMenuItemInOverlay(!desiredPinned);
+          if (opposite.item && !matchResult.item) {
+            await dismissOpenOverlayMenus();
+            restoreStyles();
+            const items = extractSidebarConversations();
+            lastSidebarCatalogFp = "";
+            scanAndReportSidebarConversations();
+            if (openedNavTemporarily && toggleBtn) {
+              await sleepMs(80);
+              try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+            }
+            return { ok: true, syncedOfficial: true, nativePinned: desiredPinned, alreadySynced: true, items };
+          }
+        }
+      }
+
+      if (!matchResult.item) {
+        await dismissOpenOverlayMenus();
+        restoreStyles();
+        if (openedNavTemporarily && toggleBtn) {
+          await sleepMs(80);
+          try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+        }
+        return {
+          ok: false,
+          syncedOfficial: false,
+          reason: "pin-menu-item-not-found",
+          seenLabels: matchResult.seenLabels
+        };
+      }
+
+      await sleepMs(55);
+      triggerRealisticApprovalClick(matchResult.item);
+    } finally {
+      restoreStyles();
+    }
+
+    let verifiedDom = false;
+    for (let i = 0; i < 30; i++) {
+      await sleepMs(80);
+      const updatedLink = findSidebarLinkById(cid);
+      if (updatedLink) {
+        const updatedRow = getSidebarRowContainer(updatedLink, cid);
+        if (detectSidebarNativePin(updatedLink, updatedRow) === desiredPinned) {
+          verifiedDom = true;
+          break;
+        }
+      }
+    }
+
+    await sleepMs(80);
+    const finalItems = extractSidebarConversations();
+    lastSidebarCatalogFp = "";
+    scanAndReportSidebarConversations();
+    setTimeout(() => {
+      try {
+        lastSidebarCatalogFp = "";
+        scanAndReportSidebarConversations();
+      } catch {}
+    }, 950);
+
+    if (openedNavTemporarily && toggleBtn) {
+      await sleepMs(100);
+      try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+    }
+
+    return {
+      ok: true,
+      syncedOfficial: true,
+      verifiedDom,
+      nativePinned: desiredPinned,
+      items: finalItems
+    };
+  }
+
+
   function scheduleResourceScan(delayMs = 1200) {
     if (resourceScanTimer !== undefined) return;
     resourceScanTimer = setTimeout(() => {
       resourceScanTimer = undefined;
       try { scanAndReportConversationResources(); } catch {}
       try { scanAndReportConversationBody(); } catch {}
+      try { scanAndReportSidebarConversations(); } catch {}
     }, delayMs);
   }
 
@@ -1746,405 +2384,8 @@
     try { extractDashboardJsonFromPage(); } catch {}
     try { scanAndReportConversationResources(); } catch {}
     try { scanAndReportConversationBody(); } catch {}
+    try { scanAndReportSidebarConversations(); } catch {}
   }, 4000);
-
-  // ==================== v2.13.0: モデルホバー時のエフォート（思考レベル）選択バー ====================
-  const effortBarId = "gp-model-effort-bar";
-  const effortStyleId = "gp-model-effort-style";
-  const effortToastId = "gp-model-effort-toast";
-  const effortStorageKey = "gp_selected_effort_level";
-
-  const effortLevels = [
-    { key: "low",    ja: "低",   en: "Low",    re: /^(?:低|low)(?:\s|$|高速|fast)/i },
-    { key: "medium", ja: "標準", en: "Medium", re: /^(?:標準|中|medium|standard|balanced)(?:\s|$|バランス)/i },
-    { key: "high",   ja: "高",   en: "High",   re: /^(?:高|high)(?:\s|$|徹底|deep|thorough)/i }
-  ];
-
-  const modelOptionHintRe = /(?:4\s*(?:neon|carbon|hydrogen)|詳細な分析|コードと複雑な作業|日々の暮らしをサポート|2\.5\s*(?:pro|flash)|thinking|reasoning|pro\b|flash\b|neon\b|carbon\b|hydrogen\b|detailed\s*analysis|complex\s*tasks)/i;
-  const effortOptionExcludeRe = /^(?:低|標準|高|思考レベル|自動モード|low|medium|standard|high|thinking\s*level|auto\s*mode)(?:\s|$)/i;
-
-  let activeEffortAnchor = null;
-  let effortHideTimer = null;
-  let effortToastTimer = null;
-
-  function isJapanesePage() {
-    const lang = (document.documentElement.lang || navigator.language || "ja").toLowerCase();
-    return lang.startsWith("ja");
-  }
-
-  function readStoredEffort() {
-    try {
-      const v = localStorage.getItem(effortStorageKey);
-      if (v === "low" || v === "medium" || v === "high") return v;
-    } catch {}
-    return "medium";
-  }
-
-  function saveStoredEffort(key) {
-    try { localStorage.setItem(effortStorageKey, key); } catch {}
-  }
-
-  function detectCurrentEffortFromPage() {
-    // 1. 開いている gem-menu 内の選択済み思考レベル（role="menuitemradio".selected かつ data-test-id なし）から本物の状態を直接読む
-    const menuItems = document.querySelectorAll(".cdk-overlay-pane gem-menu gem-menu-item[role='menuitemradio'].selected, .cdk-overlay-pane [role='menuitemradio'].selected");
-    for (const item of menuItems) {
-      if (item.getAttribute("data-test-id")?.startsWith("bard-mode-option-")) continue;
-      const txt = (item.textContent || "").replace(/\s+/g, " ").trim();
-      for (const def of effortLevels) {
-        if (def.re.test(txt)) {
-          saveStoredEffort(def.key);
-          return def.key;
-        }
-      }
-    }
-    // 2. ヘッダー／スイッチャーボタンのテキストに「低 / 標準 / 高」が含まれる場合
-    const candidates = document.querySelectorAll("[data-test-id='bard-mode-menu-button'], header button, bard-mode-switcher button");
-    for (const btn of candidates) {
-      const txt = (btn.textContent || "").replace(/\s+/g, " ").trim();
-      if (!txt || txt.length > 64) continue;
-      if (/(?:neon|carbon|hydrogen|pro|flash|thinking)/i.test(txt)) {
-        if (/(?:\s|・)(?:低|low)(?:\s|$)/i.test(txt)) return "low";
-        if (/(?:\s|・)(?:高|high)(?:\s|$)/i.test(txt)) return "high";
-        if (/(?:\s|・)(?:標準|medium|standard)(?:\s|$)/i.test(txt)) return "medium";
-      }
-    }
-    return readStoredEffort();
-  }
-
-  function ensureEffortStyles() {
-    if (document.getElementById(effortStyleId)) return;
-    const style = document.createElement("style");
-    style.id = effortStyleId;
-    style.textContent = `
-      #${effortBarId} {
-        position: fixed;
-        z-index: 2147483640;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        padding: 4px 6px 4px 10px;
-        border-radius: 9999px;
-        background: #ffffff;
-        color: #1f1f1f;
-        border: 1px solid #d5dde8;
-        box-shadow: 0 8px 26px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08);
-        font: 600 12px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        opacity: 0;
-        transform: translateX(-4px) scale(0.98);
-        transition: opacity 0.14s ease, transform 0.14s ease;
-        pointer-events: auto;
-      }
-      #${effortBarId}.is-visible {
-        opacity: 1;
-        transform: translateX(0) scale(1);
-      }
-      @media (prefers-color-scheme: dark) {
-        #${effortBarId} {
-          background: #1e2024;
-          color: #e8eaed;
-          border-color: #3c4043;
-          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
-        }
-      }
-      #${effortBarId} .gp-ef-label {
-        font-size: 10.5px;
-        opacity: 0.72;
-        margin-right: 2px;
-        white-space: nowrap;
-      }
-      #${effortBarId} .gp-ef-pills {
-        display: inline-flex;
-        align-items: center;
-        gap: 2px;
-        background: rgba(15, 23, 42, 0.06);
-        border-radius: 9999px;
-        padding: 2px;
-      }
-      @media (prefers-color-scheme: dark) {
-        #${effortBarId} .gp-ef-pills {
-          background: rgba(255, 255, 255, 0.08);
-        }
-      }
-      #${effortBarId} .gp-ef-btn {
-        border: 0;
-        background: transparent;
-        color: inherit;
-        border-radius: 9999px;
-        padding: 4px 10px;
-        font: 600 11.5px/1 system-ui, -apple-system, sans-serif;
-        cursor: pointer;
-        white-space: nowrap;
-        transition: background 0.12s ease, color 0.12s ease;
-      }
-      #${effortBarId} .gp-ef-btn:hover {
-        background: rgba(26, 115, 232, 0.12);
-      }
-      #${effortBarId} .gp-ef-btn.is-active {
-        background: #1a73e8;
-        color: #ffffff;
-      }
-      #${effortToastId} {
-        position: fixed;
-        right: 20px;
-        bottom: 20px;
-        z-index: 2147483641;
-        background: #18202c;
-        color: #ffffff;
-        padding: 8px 14px;
-        border-radius: 9999px;
-        font: 600 12px/1.3 system-ui, -apple-system, sans-serif;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity 0.18s ease;
-      }
-      #${effortToastId}.is-show {
-        opacity: 1;
-      }
-    `;
-    (document.head || document.documentElement).appendChild(style);
-  }
-
-  function showEffortToast(text) {
-    ensureEffortStyles();
-    let el = document.getElementById(effortToastId);
-    if (!el) {
-      el = document.createElement("div");
-      el.id = effortToastId;
-      el.setAttribute("role", "status");
-      document.body.appendChild(el);
-    }
-    el.textContent = text;
-    el.classList.add("is-show");
-    clearTimeout(effortToastTimer);
-    effortToastTimer = setTimeout(() => el.classList.remove("is-show"), 2000);
-  }
-
-  function findThinkingLevelTriggerInOpenMenu() {
-    const direct = document.querySelector(".cdk-overlay-pane gem-menu-item[value='thinking_level']");
-    if (direct) return direct;
-    const candidates = document.querySelectorAll(".cdk-overlay-pane gem-menu-item[role='menuitem'], .cdk-overlay-pane [role='menuitem'][aria-haspopup='true']");
-    for (const el of candidates) {
-      if (el.closest(`#${effortBarId}`)) continue;
-      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-      if (/^(?:思考レベル|thinking\s*level|reasoning\s*effort)/i.test(txt)) return el;
-    }
-    return null;
-  }
-
-  function findEffortRadioInOpenMenu(effortKey) {
-    const def = effortLevels.find((e) => e.key === effortKey);
-    if (!def) return null;
-    const tlTrigger = findThinkingLevelTriggerInOpenMenu();
-    const subId = tlTrigger?.getAttribute("aria-controls");
-    const roots = [];
-    if (subId) {
-      const sub = document.getElementById(subId);
-      if (sub) roots.push(sub);
-    }
-    roots.push(...document.querySelectorAll(".cdk-overlay-pane gem-menu, .cdk-overlay-pane [role='menu'], .cdk-overlay-pane"));
-    for (const root of roots) {
-      if (root.id === effortBarId) continue;
-      const items = root.querySelectorAll("gem-menu-item[role='menuitemradio'], [role='menuitemradio'], [role='menuitem'], button");
-      for (const item of items) {
-        if (item.closest(`#${effortBarId}`)) continue;
-        if (item.getAttribute("data-test-id")?.startsWith("bard-mode-option-")) continue;
-        const txt = (item.textContent || "").replace(/\s+/g, " ").trim();
-        if (def.re.test(txt)) return item;
-      }
-    }
-    return null;
-  }
-
-  function isModelMenuOpen() {
-    return Boolean(document.querySelector(".cdk-overlay-pane gem-menu"));
-  }
-
-  function findModeSwitcherButton() {
-    const candidates = Array.from(document.querySelectorAll(
-      "[data-test-id='bard-mode-menu-button'], bard-mode-switcher button"
-    ));
-    return candidates.find((b) => isAvailable(b) && b.getBoundingClientRect().width > 0) || candidates[0] || null;
-  }
-
-  async function waitForModelMenuClosed(timeoutMs = 800) {
-    const start = Date.now();
-    while (isModelMenuOpen() && Date.now() - start < timeoutMs) {
-      await new Promise((r) => setTimeout(r, 40));
-    }
-  }
-
-  async function ensureModelMenuOpen() {
-    if (isModelMenuOpen()) return true;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const switcher = findModeSwitcherButton();
-      if (!switcher) return false;
-      switcher.click();
-      for (let i = 0; i < 6; i++) {
-        await new Promise((r) => setTimeout(r, 60));
-        if (isModelMenuOpen()) return true;
-      }
-      await new Promise((r) => setTimeout(r, 140));
-    }
-    return false;
-  }
-
-  async function applyModelAndEffort(modelItem, effortKey) {
-    const ja = isJapanesePage();
-    const def = effortLevels.find((e) => e.key === effortKey) || effortLevels[1];
-    const effortLabel = ja ? def.ja : def.en;
-    const modelName = (modelItem?.innerText || modelItem?.textContent || "").split("\n")[0].trim().slice(0, 28);
-
-    saveStoredEffort(effortKey);
-    hideEffortBarImmediate();
-
-    // 1. ホバーしたモデルが未選択（.selected なし）なら先にモデルを切り替えてメニューを再オープン
-    const alreadySelected = Boolean(
-      modelItem?.classList?.contains("selected") ||
-      modelItem?.getAttribute("aria-checked") === "true" ||
-      modelItem?.getAttribute("aria-selected") === "true"
-    );
-
-    if (modelItem && !alreadySelected) {
-      modelItem.click();
-      await waitForModelMenuClosed(800);
-      await new Promise((r) => setTimeout(r, 160));
-      const reopened = await ensureModelMenuOpen();
-      if (!reopened) {
-        showEffortToast(ja ? `${modelName || "モデル"} に切り替えましたがメニュー再表示に失敗しました` : `Switched to ${modelName || "model"}, but failed to reopen menu`);
-        return;
-      }
-      await new Promise((r) => setTimeout(r, 80));
-    }
-
-    // 2. 広い画面幅では gem-menu-item[value="thinking_level"] が折りたたまれているため展開してから選択
-    const tlTrigger = findThinkingLevelTriggerInOpenMenu();
-    if (tlTrigger && tlTrigger.getAttribute("aria-expanded") !== "true") {
-      tlTrigger.click();
-      await new Promise((r) => setTimeout(r, 180));
-    }
-
-    const effortBtn = findEffortRadioInOpenMenu(effortKey);
-    if (effortBtn) {
-      effortBtn.click();
-      showEffortToast(ja ? `${modelName || "モデル"} · 思考レベル「${effortLabel}」を適用しました` : `${modelName || "Model"} · Effort set to ${effortLabel}`);
-      return;
-    }
-
-    showEffortToast(ja ? `${modelName || "モデル"} は思考レベル切替に対応していません` : `${modelName || "Model"} does not support effort levels`);
-  }
-
-  function hideEffortBarImmediate() {
-    clearTimeout(effortHideTimer);
-    effortHideTimer = null;
-    activeEffortAnchor = null;
-    const bar = document.getElementById(effortBarId);
-    if (bar) {
-      bar.classList.remove("is-visible");
-      bar.hidden = true;
-    }
-  }
-
-  function scheduleHideEffortBar(delayMs = 260) {
-    clearTimeout(effortHideTimer);
-    effortHideTimer = setTimeout(() => {
-      hideEffortBarImmediate();
-    }, delayMs);
-  }
-
-  function showEffortBarForItem(item) {
-    ensureEffortStyles();
-    clearTimeout(effortHideTimer);
-    activeEffortAnchor = item;
-
-    let bar = document.getElementById(effortBarId);
-    if (!bar) {
-      bar = document.createElement("div");
-      bar.id = effortBarId;
-      bar.setAttribute("role", "toolbar");
-      bar.setAttribute("aria-label", "Thinking Effort");
-      bar.addEventListener("mouseenter", () => clearTimeout(effortHideTimer));
-      bar.addEventListener("mouseleave", () => scheduleHideEffortBar(220));
-      document.body.appendChild(bar);
-    }
-
-    const ja = isJapanesePage();
-    const currentEffort = detectCurrentEffortFromPage();
-
-    bar.replaceChildren();
-    const lbl = document.createElement("span");
-    lbl.className = "gp-ef-label";
-    lbl.textContent = ja ? "思考レベル" : "Effort";
-
-    const pills = document.createElement("div");
-    pills.className = "gp-ef-pills";
-    for (const def of effortLevels) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "gp-ef-btn" + (currentEffort === def.key ? " is-active" : "");
-      btn.dataset.effortKey = def.key;
-      btn.textContent = ja ? def.ja : def.en;
-      btn.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        void applyModelAndEffort(activeEffortAnchor, def.key);
-      });
-      pills.append(btn);
-    }
-    bar.append(lbl, pills);
-
-    bar.hidden = false;
-    const itemRect = item.getBoundingClientRect();
-    const barRect = bar.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-
-    // Position neatly to the right of the hovered model row (or left if near right edge)
-    let left = itemRect.right + 8;
-    if (left + barRect.width > vw - 10) {
-      left = Math.max(10, itemRect.left - barRect.width - 8);
-    }
-    let top = itemRect.top + (itemRect.height - barRect.height) / 2;
-    top = Math.max(10, Math.min(vh - barRect.height - 10, top));
-
-    bar.style.left = `${Math.round(left)}px`;
-    bar.style.top = `${Math.round(top)}px`;
-    requestAnimationFrame(() => bar.classList.add("is-visible"));
-  }
-
-  function findHoveredModelMenuItem(target) {
-    if (!(target instanceof Element)) return null;
-    if (target.closest(`#${effortBarId}`)) return null;
-    const item = target.closest("gem-menu-item[role='menuitemradio'], button, [role='menuitem'], [role='menuitemradio'], [role='option']");
-    if (!item) return null;
-    const menu = item.closest("gem-menu, [role='menu'], [role='listbox'], .mat-mdc-menu-panel, .cdk-overlay-pane");
-    if (!menu) return null;
-    const txt = (item.innerText || item.textContent || "").replace(/\s+/g, " ").trim();
-    if (!txt || txt.length > 100) return null;
-    if (effortOptionExcludeRe.test(txt)) return null;
-    if (!modelOptionHintRe.test(txt)) return null;
-    return item;
-  }
-
-  function onGlobalMouseOverForEffort(event) {
-    if (event.target instanceof Element && event.target.closest(`#${effortBarId}`)) {
-      clearTimeout(effortHideTimer);
-      return;
-    }
-    const item = findHoveredModelMenuItem(event.target);
-    if (item) {
-      showEffortBarForItem(item);
-    } else if (activeEffortAnchor) {
-      scheduleHideEffortBar(260);
-    }
-  }
-
-  function onGlobalScrollOrClickForEffort(event) {
-    if (event.target instanceof Element && event.target.closest(`#${effortBarId}`)) return;
-    if (activeEffortAnchor && !document.contains(activeEffortAnchor)) {
-      hideEffortBarImmediate();
-    }
-  }
 
   function handleMessage(message, sender, respond) {
     if (sender.id !== chrome.runtime.id) return;
@@ -2180,6 +2421,11 @@
     if (message?.source === "gemini-auto-approval" && message.type === "open-usage-modal") {
       respond(openUsageModalInPage());
       return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "toggle-sidebar-pin") {
+      void toggleOfficialSidebarPin(message.id, message.pinned === true)
+        .then(respond, (error) => respond({ ok: false, syncedOfficial: false, reason: error?.message || "error" }));
+      return true;
     }
     if (message?.source === "command-approval-popup" && message.type === "approve-from-panel" &&
         sender.url === chrome.runtime.getURL("popup.html")) {
@@ -2217,9 +2463,6 @@
       clearActiveDeleteCountdown("");
       window.removeEventListener("popstate", onUrlChanged);
       window.removeEventListener("keydown", onGlobalKeyDown, true);
-      document.removeEventListener("mouseover", onGlobalMouseOverForEffort, true);
-      document.removeEventListener("click", onGlobalScrollOrClickForEffort, true);
-      hideEffortBarImmediate();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       globalThis.navigation?.removeEventListener("navigatesuccess", onUrlChanged);
       try {
@@ -2232,8 +2475,6 @@
   chrome.runtime.onMessage.addListener(handleMessage);
   window.addEventListener("popstate", onUrlChanged);
   window.addEventListener("keydown", onGlobalKeyDown, true);
-  document.addEventListener("mouseover", onGlobalMouseOverForEffort, true);
-  document.addEventListener("click", onGlobalScrollOrClickForEffort, true);
   document.addEventListener("visibilitychange", onVisibilityChange);
   globalThis.navigation?.addEventListener("navigatesuccess", onUrlChanged);
   void chrome.runtime.sendMessage({ source: "gemini-dashboard-content", type: "settings" })

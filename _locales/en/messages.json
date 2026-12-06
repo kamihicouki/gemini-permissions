@@ -154,6 +154,9 @@
   "groupNone": {
     "message": "Group: None"
   },
+  "sortSidebar": {
+    "message": "Sort: Official Sidebar"
+  },
   "sortRecent": {
     "message": "Sort: Recent"
   },
@@ -174,18 +177,6 @@
   },
   "badgeClosed": {
     "message": "Closed"
-  },
-  "effortLabel": {
-    "message": "Thinking"
-  },
-  "effortLow": {
-    "message": "Low"
-  },
-  "effortMedium": {
-    "message": "Medium"
-  },
-  "effortHigh": {
-    "message": "High"
   },
   "groupDesktop": {
     "message": "Group: Local Device"

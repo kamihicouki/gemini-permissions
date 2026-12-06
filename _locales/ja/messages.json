@@ -154,6 +154,9 @@
   "groupNone": {
     "message": "分類: なし"
   },
+  "sortSidebar": {
+    "message": "並び: 本家サイドバー順"
+  },
   "sortRecent": {
     "message": "並び: 最新順"
   },
@@ -174,18 +177,6 @@
   },
   "badgeClosed": {
     "message": "タブ外"
-  },
-  "effortLabel": {
-    "message": "思考レベル"
-  },
-  "effortLow": {
-    "message": "低"
-  },
-  "effortMedium": {
-    "message": "標準"
-  },
-  "effortHigh": {
-    "message": "高"
   },
   "groupDesktop": {
     "message": "分類: 接続端末別"
