@@ -658,6 +658,7 @@ const historyListEl = document.querySelector("#history-list");
 
 const uiState = {
   activeTab: "watch",
+  prevNonSettingsTab: "watch",
   groupBy: "timeline",
   filterConv: "all",
   filterOutcome: "all",
@@ -670,13 +671,18 @@ const uiState = {
 
 function renderMasterPauseButton(paused) {
   masterBtn.classList.toggle("is-paused", paused);
+  masterBtn.dataset.tipTitle = paused ? "一時停止中（クリックで再開）" : "すべての自動承認を一時停止";
+  masterBtn.dataset.tipSub = paused
+    ? "クリックすると全タブの Turbo 自動承認を再開します"
+    : "全タブの Turbo 自動承認を一括で停止 / 再開";
+  masterBtn.setAttribute("aria-label", paused ? "再開" : "一時停止");
   if (masterLabel) {
     showText(masterLabel, paused ? t("masterResume", "Resume") : t("masterPause", "Pause"));
   }
   if (masterIcon) {
     masterIcon.innerHTML = paused
-      ? '<polygon points="4,2.5 13.5,8 4,13.5"/>'
-      : '<rect x="3" y="2.5" width="3.5" height="11" rx="1"/><rect x="9.5" y="2.5" width="3.5" height="11" rx="1"/>';
+      ? '<polygon points="6,4 20,12 6,20"/>'
+      : '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
   }
 }
 
@@ -1112,6 +1118,7 @@ window.addEventListener("resize", () => {
 
 function setUiTab(tab) {
   closeModeMenu();
+  if (tab !== "settings") uiState.prevNonSettingsTab = tab;
   uiState.activeTab = tab;
   const isWatch = tab === "watch";
   const isDashboard = tab === "dashboard";
@@ -2084,20 +2091,42 @@ function createResourceChipButton(conv, currentGroupBy = "category") {
   return btn;
 }
 
+const M3_SVG_ICONS = {
+  pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
+  flag: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 21V4h9l.4 2H20v10h-7l-.4-2H6v7H4z"/></svg>',
+  laptop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>',
+  repo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>',
+  drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  host: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+  tag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>',
+  tabClosed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" stroke-dasharray="3 2"/><path d="M9 12h6"/></svg>'
+};
+
+function createM3MetaIcon(kind, cls, tipTitle, tipSub = "", asButton = false) {
+  const el = document.createElement(asButton ? "button" : "span");
+  if (asButton) el.type = "button";
+  el.className = `g-meta-icon ${cls}`;
+  el.innerHTML = M3_SVG_ICONS[kind] || "";
+  if (tipTitle) el.dataset.tipTitle = tipTitle;
+  if (tipSub) el.dataset.tipSub = tipSub;
+  return el;
+}
+
 function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, currentGroupBy = "category") {
   const wrapper = document.createElement("div");
   wrapper.className = "g-conv-item";
 
   const pill = document.createElement("div");
-  pill.className = "g-conv-pill" +
+  pill.className = "g-conv-pill is-m3-card" +
     (isWatchingStack ? " is-watching" : "") +
     (isWatchingStack && masterPaused ? " is-paused" : "");
   pill.dataset.convId = conv.id;
   pill.dataset.mode = conv.mode || (conv.watching ? "turbo" : "review");
   pill.dataset.tabState = conv.id === activeConvId ? "active" : (conv.openInTab ? "bg" : "closed");
 
-  const main = document.createElement("div");
-  main.className = "g-conv-main";
+  // Row 1: Title (+ pin & native status icons) + Mode Pill
+  const topRow = document.createElement("div");
+  topRow.className = "g-conv-top-row";
 
   const btn = document.createElement("button");
   btn.type = "button";
@@ -2118,84 +2147,95 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   const titleRow = document.createElement("div");
   titleRow.className = "g-conv-title-row";
   if (conv.pinned) {
-    const pinMark = document.createElement("span");
-    pinMark.className = "g-pin-mark" + (conv.nativePinned ? " is-native-pin" : "");
-    pinMark.textContent = "📌";
-    pinMark.title = conv.nativePinned
-      ? (conv.localPinned ? "ピン留め中（Gemini本家＋拡張）" : "Gemini本家でピン留め中")
-      : "拡張機能でピン留め中";
-    titleRow.append(pinMark);
+    const pinIcon = createM3MetaIcon(
+      "pin",
+      "is-pinned",
+      conv.nativePinned ? "本家サイドバー固定中" : "拡張機能でピン留め中",
+      conv.nativePinned ? "Gemini本家の左サイドバーと双方向同期されています" : "右下のピンアイコンから解除できます",
+      false
+    );
+    titleRow.append(pinIcon);
   }
+
   const titleEl = document.createElement("span");
   titleEl.className = "g-conv-title";
+  titleEl.dataset.tipTitle = conv.title;
+  titleEl.dataset.tipSub = conv.openInTab ? "クリックで1タブ表示スロットへ切替" : "クリックで会話タブを開く";
   if (conv.searchMatch?.matchedInTitle) {
     titleEl.replaceChildren(buildHighlightedFragment(conv.title, conv.searchMatch.tokens));
   } else {
     titleEl.textContent = conv.title;
   }
   titleRow.append(titleEl);
+
   if (conv.nativeStatus === "attention") {
-    const flag = document.createElement("span");
-    flag.className = "g-native-badge is-attention";
-    flag.textContent = "⚑";
-    flag.title = "Gemini本家で確認・フラグあり";
+    const flag = createM3MetaIcon("flag", "is-flag", "Gemini本家で確認・フラグあり", "承認待ちまたは通知フラグが付いています", false);
     titleRow.append(flag);
   } else if (conv.nativeStatus === "running") {
     const run = document.createElement("span");
     run.className = "g-native-badge is-running";
     run.textContent = "●";
-    run.title = "Gemini本家で実行中";
+    run.dataset.tipTitle = "Gemini本家で実行中";
+    run.dataset.tipSub = "応答またはツール処理が進行中です";
     titleRow.append(run);
   } else if (conv.nativeStatus === "unread") {
     const unread = document.createElement("span");
     unread.className = "g-native-badge is-unread";
     unread.textContent = "●";
-    unread.title = "Gemini本家で未読更新あり";
+    unread.dataset.tipTitle = "Gemini本家で未読更新あり";
+    unread.dataset.tipSub = "新しい応答が到着しています";
     titleRow.append(unread);
   }
 
-  if (conv.id === activeConvId) {
-    const badge = document.createElement("span");
-    badge.className = "g-status-pill is-active-tab";
-    badge.textContent = t("badgeActive", "Active");
-    titleRow.append(badge);
-  } else if (!conv.openInTab) {
-    const badge = document.createElement("span");
-    badge.className = "g-status-pill is-closed-tab";
-    badge.textContent = t("badgeClosed", "Closed");
-    titleRow.append(badge);
-  }
   btn.append(titleRow);
-  main.append(btn);
+  const modePill = createModePillButton(conv, masterPaused);
+  topRow.append(btn, modePill);
+
+  // Row 2: Clean Icon Meta Row + Hover Quick Actions
+  const bottomRow = document.createElement("div");
+  bottomRow.className = "g-conv-bottom-row";
+
+  const metaIconsRow = document.createElement("div");
+  metaIconsRow.className = "g-meta-icons-row";
+
+  if (conv.id === activeConvId) {
+    const activePill = document.createElement("span");
+    activePill.className = "g-status-pill is-active-tab";
+    activePill.textContent = t("badgeActive", "表示中");
+    activePill.dataset.tipTitle = "現在表示中のタブ";
+    activePill.dataset.tipSub = "1タブ集中モードの表示スロットでアクティブです";
+    metaIconsRow.append(activePill);
+  } else if (!conv.openInTab) {
+    const closedIcon = createM3MetaIcon(
+      "tabClosed",
+      "is-closed",
+      "タブ外（未起動）",
+      "会話タイトルをクリックすると1タブスロットで開きます",
+      false
+    );
+    metaIconsRow.append(closedIcon);
+  }
 
   const recent = conv.recentHistory ?? [];
   const latestItem = recent[0] ?? null;
   const isExpanded = recent.length > 0 && uiState.expandedConvIds.has(conv.id);
-
   const quotaState = uiState.lastPayload?.quotaState;
   const draftInfo = quotaState?.limited ? quotaState.draftConversations?.[conv.id] : null;
+
   if (conv.watching && quotaState?.limited && draftInfo?.hasDraft) {
-    const metaRow = document.createElement("div");
-    metaRow.className = "g-conv-meta-row";
     const waitChip = document.createElement("span");
     waitChip.className = "g-wait-chip";
     waitChip.textContent = "⏳ 再開待機";
-    const preview = document.createElement("span");
-    preview.className = "g-conv-cmd-preview";
-    preview.textContent = `下書き「${draftInfo.draftPreview}」待機中`;
-    metaRow.append(waitChip, preview);
-    main.append(metaRow);
+    waitChip.dataset.tipTitle = "クォータ回復後に自動再開予定";
+    waitChip.dataset.tipSub = `下書き「${draftInfo.draftPreview}」が待機中`;
+    metaIconsRow.append(waitChip);
   } else if (latestItem) {
-    const metaWrap = document.createElement("div");
-    metaWrap.className = "g-meta-scroll-wrap";
-    const metaRow = document.createElement("div");
-    metaRow.className = "g-conv-meta-row g-meta-scroll";
-
     const countChip = document.createElement("button");
     countChip.type = "button";
     countChip.className = "g-count-chip";
     countChip.setAttribute("aria-expanded", String(isExpanded));
-    countChip.title = "直近の承認履歴を表示";
+    countChip.dataset.tipTitle = `自動承認 ${conv.approvedCount} 回`;
+    countChip.dataset.tipSub = `最終承認 ${formatFullTime(latestItem.at)} · クリックで直近履歴を展開`;
     const countLabel = document.createElement("span");
     countLabel.textContent = `✓ ${conv.approvedCount}`;
     const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -2218,58 +2258,146 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
       }
       if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
     });
-
-    const timeEl = document.createElement("span");
-    timeEl.className = "g-conv-time";
-    timeEl.textContent = formatShortTime(latestItem.at);
-    timeEl.title = formatFullTime(latestItem.at);
-
-    const tagBtn = document.createElement("button");
-    tagBtn.type = "button";
-    tagBtn.className = "g-task-tag-chip" + (conv.hasCustomTags ? "" : " is-auto");
-    tagBtn.textContent = conv.tags[0] ? `#${conv.tags[0]}` : "🏷 分類";
-    tagBtn.title = "カテゴリ・タグ・ピン留めを編集";
-    tagBtn.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openTaskMetaPopover(tagBtn, conv);
-    });
-
-    const resChip = createResourceChipButton(conv, currentGroupBy);
-    if (resChip) {
-      metaRow.append(countChip, timeEl, tagBtn, resChip);
-    } else {
-      metaRow.append(countChip, timeEl, tagBtn);
-    }
-    metaWrap.append(metaRow);
-    main.append(metaWrap);
-  } else {
-    const metaWrap = document.createElement("div");
-    metaWrap.className = "g-meta-scroll-wrap";
-    const metaRow = document.createElement("div");
-    metaRow.className = "g-conv-meta-row g-meta-scroll";
-    const sub = document.createElement("span");
-    sub.className = "g-conv-sub";
-    sub.textContent = conv.watching
-      ? (masterPaused ? "一時停止中" : "待機中")
-      : "手動確認";
-    const tagBtn = document.createElement("button");
-    tagBtn.type = "button";
-    tagBtn.className = "g-task-tag-chip" + (conv.hasCustomTags ? "" : " is-auto");
-    tagBtn.textContent = conv.tags[0] ? `#${conv.tags[0]}` : "🏷 分類";
-    tagBtn.title = "カテゴリ・タグ・ピン留めを編集";
-    tagBtn.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openTaskMetaPopover(tagBtn, conv);
-    });
-    const resChip = createResourceChipButton(conv, currentGroupBy);
-    if (resChip) {
-      metaRow.append(sub, tagBtn, resChip);
-    } else {
-      metaRow.append(sub, tagBtn);
-    }
-    metaWrap.append(metaRow);
-    main.append(metaWrap);
+    metaIconsRow.append(countChip);
   }
+
+  // Resource icons (Desktop / Repo / Drive / Host) with rich Hover Tips
+  const res = conv.resources;
+  if (res) {
+    if (res.primaryDesktop && currentGroupBy !== "desktop") {
+      const desktopBtn = createM3MetaIcon(
+        "laptop",
+        "is-desktop",
+        `接続端末: ${res.primaryDesktop.label}`,
+        "クリックで接続先リンク一覧を表示",
+        true
+      );
+      desktopBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openTaskMetaPopover(desktopBtn, conv);
+      });
+      metaIconsRow.append(desktopBtn);
+    }
+    if (res.primaryRepo && currentGroupBy !== "repo") {
+      const repoBtn = createM3MetaIcon(
+        "repo",
+        "is-repo",
+        `リポジトリ: ${res.primaryRepo.label}`,
+        "クリックでリポジトリリンクを表示",
+        true
+      );
+      repoBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openTaskMetaPopover(repoBtn, conv);
+      });
+      metaIconsRow.append(repoBtn);
+    }
+    if (res.primaryDrive && currentGroupBy !== "resource") {
+      const driveBtn = createM3MetaIcon(
+        "drive",
+        "is-drive",
+        `Drive: ${res.primaryDrive.label}`,
+        "クリックで Google Drive リンクを表示",
+        true
+      );
+      driveBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openTaskMetaPopover(driveBtn, conv);
+      });
+      metaIconsRow.append(driveBtn);
+    }
+    if (res.primaryHost && !res.primaryDesktop) {
+      const hostBtn = createM3MetaIcon(
+        "host",
+        "is-host",
+        `接続先: ${res.primaryHost.kind} ${res.primaryHost.label}`,
+        "クリックで接続先詳細を表示",
+        true
+      );
+      hostBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openTaskMetaPopover(hostBtn, conv);
+      });
+      metaIconsRow.append(hostBtn);
+    }
+  }
+
+  // Tag & Meta Popover Icon Button
+  const tagText = conv.tags.length ? conv.tags.map((x) => `#${x}`).join(" ") : "未分類";
+  const tagIconBtn = createM3MetaIcon(
+    "tag",
+    "is-tag" + (conv.hasCustomTags ? " is-custom" : ""),
+    `分類・タグ: ${tagText}`,
+    "クリックでカテゴリ・タグ・ピン留めを編集",
+    true
+  );
+  tagIconBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openTaskMetaPopover(tagIconBtn, conv);
+  });
+  metaIconsRow.append(tagIconBtn);
+
+  // Right-side Quick Actions (Hover reveal: 1-click official pin toggle + optional open-bg)
+  const quickActions = document.createElement("div");
+  quickActions.className = "g-card-hover-actions";
+
+  if (conv.watching && !conv.openInTab) {
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "g-open-bg-btn";
+    openBtn.textContent = "裏で開く";
+    openBtn.dataset.tipTitle = "監視グループに裏タブ起動";
+    openBtn.dataset.tipSub = "現在の表示タブを切り替えずにバックグラウンドで開きます";
+    openBtn.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      openBtn.disabled = true;
+      try {
+        renderAutoApproval(await autoApprovalAction("open-background-tab", { id: conv.id }));
+      } catch (error) {
+        showText(autoFeedback, error.message);
+      } finally {
+        openBtn.disabled = false;
+      }
+    });
+    quickActions.append(openBtn);
+  }
+
+  const quickPinBtn = createM3MetaIcon(
+    "pin",
+    "g-quick-pin-btn" + (conv.pinned ? " is-on" : ""),
+    conv.pinned ? "本家の固定を解除" : "本家サイドバーに固定",
+    "1クリックで Gemini 本家の左サイドバーと連動します",
+    true
+  );
+  quickPinBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    const nextPinned = !conv.pinned;
+    quickPinBtn.disabled = true;
+    quickPinBtn.classList.add("is-syncing");
+    try {
+      const res = await autoApprovalAction("toggle-conversation-pin", {
+        id: conv.id,
+        pinned: nextPinned
+      });
+      renderAutoApproval(res);
+      if (res?.pinSync?.syncedOfficial) {
+        showText(autoFeedback, nextPinned ? "本家サイドバーに固定しました。" : "本家サイドバーの固定を解除しました。");
+      } else if (res?.pinSync?.appliedLocalFallback) {
+        showText(autoFeedback, nextPinned ? "拡張機能側でピン留めしました。" : "拡張機能側のピン留めを解除しました。");
+      } else {
+        showText(autoFeedback, `固定操作に失敗しました (${res?.pinSync?.reason || "unknown"})`);
+      }
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    } finally {
+      quickPinBtn.disabled = false;
+      quickPinBtn.classList.remove("is-syncing");
+    }
+  });
+  quickActions.append(quickPinBtn);
+
+  bottomRow.append(metaIconsRow, quickActions);
+  pill.append(topRow, bottomRow);
 
   if (conv.searchMatch?.snippet) {
     const snip = document.createElement("div");
@@ -2281,29 +2409,7 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
       snip.append(badge);
     }
     snip.append(buildHighlightedFragment(conv.searchMatch.snippet, conv.searchMatch.tokens));
-    main.append(snip);
-  }
-
-  const modePill = createModePillButton(conv, masterPaused);
-
-  if (conv.watching && !conv.openInTab) {
-    const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = "g-open-bg-btn";
-    openBtn.textContent = "裏で開く";
-    openBtn.addEventListener("click", async () => {
-      openBtn.disabled = true;
-      try {
-        renderAutoApproval(await autoApprovalAction("open-background-tab", { id: conv.id }));
-      } catch (error) {
-        showText(autoFeedback, error.message);
-      } finally {
-        openBtn.disabled = false;
-      }
-    });
-    pill.append(main, openBtn, modePill);
-  } else {
-    pill.append(main, modePill);
+    pill.append(snip);
   }
 
   wrapper.append(pill);
@@ -2644,7 +2750,8 @@ function renderAutoApproval(payload) {
   if (openDesktopAppBtn) {
     const resolvedDesktopUrl = resolveDesktopAppHref(desktopAppUrl, activeTab?.id || "");
     openDesktopAppBtn.href = resolvedDesktopUrl;
-    openDesktopAppBtn.title = `Gemini Desktop App を開く (${resolvedDesktopUrl})`;
+    openDesktopAppBtn.dataset.tipTitle = "Gemini Desktop App を開く";
+    openDesktopAppBtn.dataset.tipSub = `起動先: ${resolvedDesktopUrl}`;
   }
   if (openMissingBtn) {
     const hasMissing = watchingList.some((c) => !c.openInTab);
@@ -2908,7 +3015,7 @@ async function pollWatchedConversations() {
 tabWatchBtn.addEventListener("click", () => setUiTab("watch"));
 tabDashboardBtn?.addEventListener("click", () => setUiTab("dashboard"));
 tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
-tabSettingsBtn?.addEventListener("click", () => setUiTab("settings"));
+tabSettingsBtn?.addEventListener("click", () => setUiTab(uiState.activeTab === "settings" ? (uiState.prevNonSettingsTab || "watch") : "settings"));
 watchAddToggleBtn?.addEventListener("click", () => {
   if (!manualForm) return;
   manualForm.hidden = !manualForm.hidden;
@@ -4051,3 +4158,62 @@ watchFilterClearBtn?.addEventListener("click", () => {
   uiState.watchFilterQuery = "";
   if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
 });
+
+
+// ==================== v3.0.0: リッチ Hover Tips エンジン ====================
+const richTooltipEl = document.querySelector("#g-rich-tooltip");
+const richTooltipTitle = document.querySelector("#g-tt-title");
+const richTooltipSub = document.querySelector("#g-tt-sub");
+let richTooltipAnchor = null;
+
+function hideRichTooltip() {
+  richTooltipAnchor = null;
+  if (!richTooltipEl) return;
+  richTooltipEl.classList.remove("is-visible");
+  richTooltipEl.hidden = true;
+}
+
+function showRichTooltip(anchor) {
+  if (!richTooltipEl || !anchor) return;
+  const title = anchor.dataset?.tipTitle || "";
+  const sub = anchor.dataset?.tipSub || "";
+  if (!title && !sub) return;
+  richTooltipAnchor = anchor;
+  if (richTooltipTitle) richTooltipTitle.textContent = title;
+  if (richTooltipSub) {
+    richTooltipSub.textContent = sub;
+    richTooltipSub.hidden = !sub;
+  }
+  richTooltipEl.hidden = false;
+  richTooltipEl.style.left = "0px";
+  richTooltipEl.style.top = "0px";
+  const r = anchor.getBoundingClientRect();
+  const tw = richTooltipEl.offsetWidth || 180;
+  const th = richTooltipEl.offsetHeight || 40;
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  let left = r.left + r.width / 2 - tw / 2;
+  left = Math.max(8, Math.min(left, vw - tw - 8));
+  let top = r.top - th - 8;
+  if (top < 8) top = r.bottom + 8;
+  richTooltipEl.style.left = `${Math.round(left)}px`;
+  richTooltipEl.style.top = `${Math.round(top)}px`;
+  richTooltipEl.classList.add("is-visible");
+}
+
+document.addEventListener("pointerover", (event) => {
+  const target = event.target instanceof Element ? event.target.closest("[data-tip-title]") : null;
+  if (!target) return;
+  if (target === richTooltipAnchor) return;
+  showRichTooltip(target);
+});
+
+document.addEventListener("pointerout", (event) => {
+  if (!richTooltipAnchor) return;
+  const related = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+  if (related && richTooltipAnchor.contains(related)) return;
+  const leaving = event.target instanceof Element ? event.target.closest("[data-tip-title]") : null;
+  if (leaving === richTooltipAnchor) hideRichTooltip();
+});
+
+document.addEventListener("pointerdown", hideRichTooltip, true);
+window.addEventListener("scroll", hideRichTooltip, true);
