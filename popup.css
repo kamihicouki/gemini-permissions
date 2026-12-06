@@ -3853,3 +3853,12 @@ body {
   min-width: 0;
   overflow: hidden;
 }
+
+/* ==================== v3.0.3: Stable Task Click Feedback ==================== */
+.g-conv-pill.is-m3-card .g-conv-btn:active {
+  opacity: 0.72;
+}
+.g-conv-pill.is-m3-card .g-conv-btn.is-opening {
+  opacity: 0.6;
+  cursor: progress;
+}
