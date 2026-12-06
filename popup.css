@@ -3506,3 +3506,272 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   background: light-dark(rgba(217, 48, 37, 0.10), rgba(242, 139, 130, 0.16));
   color: light-dark(#b3261e, #f2b8b5);
 }
+
+/* ==================== v3.0.0: Proposal A (Gemini Material 3 Clean) ==================== */
+.g-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.g-icon-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--g-fg-muted);
+  cursor: pointer;
+  text-decoration: none;
+  flex-shrink: 0;
+  transition: background .14s ease, color .14s ease, border-color .14s ease;
+}
+
+.g-icon-action-btn:hover {
+  background: light-dark(rgba(31, 31, 31, 0.08), rgba(255, 255, 255, 0.10));
+  color: var(--g-fg);
+}
+
+.g-icon-action-btn.is-active {
+  background: light-dark(#d3e3fd, rgba(168, 199, 250, 0.22));
+  color: var(--g-accent);
+}
+
+.g-icon-action-btn.is-paused {
+  background: light-dark(#fce8e6, rgba(242, 139, 130, 0.20));
+  color: light-dark(#b3261e, #f28b82);
+}
+
+.g-icon-action-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.g-seg-tabs-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.g-seg-tab {
+  font-size: 12.5px;
+  padding: 7px 6px;
+}
+
+.g-pill-list {
+  gap: 8px;
+}
+
+.g-conv-pill.is-m3-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 16px;
+}
+
+.g-conv-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.g-conv-pill.is-m3-card .g-conv-btn {
+  flex: 1;
+  min-width: 0;
+}
+
+.g-conv-pill.is-m3-card .g-conv-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.g-conv-pill.is-m3-card .g-conv-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.005em;
+}
+
+.g-conv-bottom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.g-meta-icons-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.g-meta-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: none;
+  padding: 0;
+  background: light-dark(#edf2fa, rgba(255, 255, 255, 0.08));
+  color: var(--g-fg-muted);
+  flex-shrink: 0;
+  transition: background .12s ease, color .12s ease, transform .12s ease;
+}
+
+button.g-meta-icon {
+  cursor: pointer;
+}
+
+button.g-meta-icon:hover {
+  filter: brightness(0.95);
+  transform: translateY(-0.5px);
+}
+
+.g-meta-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.g-meta-icon.is-pinned {
+  background: light-dark(#d3e3fd, rgba(168, 199, 250, 0.20));
+  color: var(--g-accent);
+}
+
+.g-meta-icon.is-flag {
+  background: light-dark(#fce8e6, rgba(242, 139, 130, 0.20));
+  color: light-dark(#b3261e, #f28b82);
+}
+
+.g-meta-icon.is-desktop {
+  background: light-dark(#f3e8ff, rgba(216, 180, 254, 0.18));
+  color: light-dark(#6b21a8, #d8b4fe);
+}
+
+.g-meta-icon.is-repo {
+  background: light-dark(#e6f4ea, rgba(129, 201, 149, 0.18));
+  color: light-dark(#146c2e, #81c995);
+}
+
+.g-meta-icon.is-drive {
+  background: light-dark(#fef7e0, rgba(253, 214, 99, 0.16));
+  color: light-dark(#b06000, #fdd663);
+}
+
+.g-meta-icon.is-host {
+  background: light-dark(#e8f0fe, rgba(138, 180, 248, 0.18));
+  color: var(--g-accent);
+}
+
+.g-meta-icon.is-tag.is-custom {
+  color: var(--g-accent);
+}
+
+.g-conv-pill.is-m3-card .g-count-chip {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 8px;
+  height: 24px;
+}
+
+.g-conv-pill.is-m3-card .g-status-pill.is-active-tab {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 8px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.g-conv-pill.is-m3-card .g-mode-pill {
+  font-size: 12px;
+  padding: 5px 10px;
+}
+
+.g-card-hover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity .14s ease;
+  flex-shrink: 0;
+}
+
+.g-conv-pill.is-m3-card:hover .g-card-hover-actions,
+.g-conv-pill.is-m3-card:focus-within .g-card-hover-actions {
+  opacity: 1;
+}
+
+.g-quick-pin-btn {
+  background: transparent;
+}
+
+.g-quick-pin-btn:hover {
+  background: light-dark(rgba(11, 87, 208, 0.10), rgba(168, 199, 250, 0.18));
+  color: var(--g-accent);
+}
+
+.g-quick-pin-btn.is-on {
+  color: var(--g-accent);
+}
+
+.g-quick-pin-btn.is-syncing {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* Rich Floating Hover Tooltip */
+.g-rich-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  background: light-dark(#1f2937, #f1f5f9);
+  color: light-dark(#f8fafc, #0f172a);
+  padding: 7px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  max-width: 248px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity .12s ease, transform .12s ease;
+}
+
+.g-rich-tooltip.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.g-tt-title {
+  font-weight: 700;
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.g-tt-sub {
+  opacity: 0.84;
+  font-size: 11px;
+  margin-top: 2px;
+  word-break: break-word;
+}
