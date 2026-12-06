@@ -1,7 +1,7 @@
 {
-  "version": "3.0.1",
+  "version": "3.0.2",
   "files": {
-    "manifest.json": "deb6efaec2e8a31a408be17ad87beb1a892b31363c865d4406190f0fe38a92ef",
+    "manifest.json": "97ecb619eb23fda966affcb894f524f519c2c678a087dfb63bd1d853c374d22c",
     "background.js": "ad3c13064188cfa607256c4f40af865bf2b4db8dca07566e09c710e13efc0000",
     "page-bridge.js": "2cc3ca9f8ac337dd1369bdc487f87e0bb16d513b4b1d14aded59de4156095f0c",
     "content.js": "7b43095466e0083b0cbf67f5b11963fb10e4892da51f09f4d31e4832a61eb99b",
