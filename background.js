@@ -777,19 +777,29 @@ async function ensureBackgroundTabForConversation(target, configArg) {
   });
 }
 
+let suppressActivatedReconcileUntil = 0;
+
 async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "" } = {}) {
   return enqueueTabEnsure(async () => {
+    suppressActivatedReconcileUntil = Date.now() + 1200;
     const config = await getAutoApprovalConfig();
     const cid = extractConversationId(id || url);
     const targetUrl = cid ? normalizeTargetUrl(url, cid) : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
     const allTabs = await chrome.tabs.query({});
 
     let targetTab = null;
-    if (typeof tabId === "number") {
+    if (cid) {
+      const matchingTabs = allTabs.filter((t) => extractConversationId(t.url || t.pendingUrl) === cid);
+      if (typeof tabId === "number") {
+        targetTab = matchingTabs.find((t) => t.id === tabId) || null;
+      }
+      if (!targetTab && matchingTabs.length > 0) {
+        targetTab = matchingTabs.find((t) => !t.discarded && t.active)
+          || matchingTabs.find((t) => !t.discarded)
+          || matchingTabs[0];
+      }
+    } else if (typeof tabId === "number") {
       targetTab = allTabs.find((t) => t.id === tabId) || null;
-    }
-    if (!targetTab && cid) {
-      targetTab = allTabs.find((t) => extractConversationId(t.url || t.pendingUrl) === cid) || null;
     }
 
     const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
@@ -797,18 +807,31 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
 
     if (targetTab?.id !== undefined) {
       // 案A: 折りたたみグループ内のタブをアクティブ化する前にグループ外へ出して、グループ展開ちらつきを防ぐ
-      if (singleTabFocus && typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
-        await chrome.tabs.ungroup(targetTab.id).catch(() => {});
+      if (typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
+        if (singleTabFocus) {
+          await chrome.tabs.ungroup(targetTab.id).catch(() => {});
+        } else if (chrome.tabGroups?.update) {
+          await chrome.tabGroups.update(targetTab.groupId, { collapsed: false }).catch(() => {});
+        }
       }
-      if (targetTab.discarded) {
+      const activated = await chrome.tabs.update(targetTab.id, { active: true }).catch(() => null);
+      if (activated?.discarded || targetTab.discarded) {
         await chrome.tabs.reload(targetTab.id).catch(() => {});
       }
-      await chrome.tabs.update(targetTab.id, { active: true }).catch(() => {});
       if (targetTab.windowId != null) {
         await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
       }
     } else {
-      targetTab = await chrome.tabs.create({ url: targetUrl, active: true }).catch(() => null);
+      let targetWindowId;
+      try {
+        const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+        if (win?.id != null) targetWindowId = win.id;
+      } catch {
+        // fallback to default window
+      }
+      const createOpts = { url: targetUrl, active: true };
+      if (targetWindowId != null) createOpts.windowId = targetWindowId;
+      targetTab = await chrome.tabs.create(createOpts).catch(() => null);
       if (targetTab?.windowId != null) {
         await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
       }
@@ -2278,6 +2301,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 chrome.tabs.onActivated.addListener(() => {
+  if (Date.now() < suppressActivatedReconcileUntil) return;
   void (async () => {
     const config = await getAutoApprovalConfig();
     if (config.singleTabFocusMode !== false) {

@@ -248,10 +248,6 @@ document.addEventListener("visibilitychange", () => {
 window.setInterval(() => {
   if (!document.hidden) {
     void sync();
-    const cfg = uiState.lastPayload?.config;
-    if (cfg && !cfg.masterPaused && cfg.targets?.some((t) => t.watching)) {
-      void pollWatchedConversations();
-    }
   }
 }, 4000);
 
@@ -2131,18 +2127,9 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "g-conv-btn";
-  btn.addEventListener("click", async () => {
-    try {
-      const nextPayload = await autoApprovalAction("focus-conversation", {
-        id: conv.id,
-        tabId: conv.tabId ?? null,
-        url: conv.url || ""
-      });
-      renderAutoApproval(nextPayload);
-    } catch {
-      void refreshAutoApproval();
-    }
-  });
+  btn.dataset.convId = conv.id || "";
+  if (typeof conv.tabId === "number") btn.dataset.tabId = String(conv.tabId);
+  if (conv.url) btn.dataset.convUrl = conv.url;
 
   const titleRow = document.createElement("div");
   titleRow.className = "g-conv-title-row";
@@ -2710,8 +2697,132 @@ function renderUsageAndQuota(payload) {
   }
 }
 
+const listInteractionState = {
+  pointerDownInList: false,
+  pointerDownTimer: null,
+  pendingPayload: null,
+  lastTaskListRenderSig: "",
+  focusInFlight: false
+};
+
+function clearListPointerDown() {
+  if (listInteractionState.pointerDownTimer !== null) {
+    clearTimeout(listInteractionState.pointerDownTimer);
+    listInteractionState.pointerDownTimer = null;
+  }
+  if (!listInteractionState.pointerDownInList) return;
+  listInteractionState.pointerDownInList = false;
+  if (listInteractionState.pendingPayload) {
+    const queued = listInteractionState.pendingPayload;
+    listInteractionState.pendingPayload = null;
+    // Allow click event to finish dispatching before flushing deferred render
+    setTimeout(() => {
+      if (!listInteractionState.pointerDownInList && queued) {
+        renderAutoApproval(queued);
+      }
+    }, 0);
+  }
+}
+
+if (watchGroupedContainer) {
+  watchGroupedContainer.addEventListener("pointerdown", () => {
+    listInteractionState.pointerDownInList = true;
+    if (listInteractionState.pointerDownTimer !== null) {
+      clearTimeout(listInteractionState.pointerDownTimer);
+    }
+    listInteractionState.pointerDownTimer = setTimeout(clearListPointerDown, 1500);
+  }, true);
+
+  watchGroupedContainer.addEventListener("click", async (event) => {
+    const target = event.target instanceof Element ? event.target.closest(".g-conv-btn") : null;
+    if (!target || !watchGroupedContainer.contains(target)) return;
+    const convId = target.dataset.convId || "";
+    const tabIdRaw = target.dataset.tabId;
+    const tabId = tabIdRaw !== undefined && tabIdRaw !== "" && Number.isFinite(Number(tabIdRaw))
+      ? Number(tabIdRaw)
+      : null;
+    const url = target.dataset.convUrl || "";
+    if (!convId && tabId === null && !url) return;
+
+    hideRichTooltip();
+    target.classList.add("is-opening");
+    listInteractionState.focusInFlight = true;
+    try {
+      const nextPayload = await autoApprovalAction("focus-conversation", {
+        id: convId,
+        tabId,
+        url
+      });
+      listInteractionState.lastTaskListRenderSig = "";
+      renderAutoApproval(nextPayload);
+    } catch (error) {
+      showText(autoFeedback, error?.message || "会話タブを開けませんでした。");
+      void refreshAutoApproval();
+    } finally {
+      listInteractionState.focusInFlight = false;
+      target.classList.remove("is-opening");
+    }
+  });
+}
+
+window.addEventListener("pointerup", clearListPointerDown, true);
+window.addEventListener("pointercancel", clearListPointerDown, true);
+window.addEventListener("blur", clearListPointerDown);
+
+function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, activeFilterTag, queryRaw, quotaState) {
+  const parts = [
+    activeTabId || "",
+    masterPaused ? "1" : "0",
+    prefs.groupBy || "",
+    prefs.sortBy || "",
+    Array.isArray(prefs.collapsedGroups) ? prefs.collapsedGroups.join(",") : "",
+    activeFilterTag || "",
+    queryRaw || "",
+    quotaState?.limited ? "1" : "0"
+  ];
+  for (const sec of sections) {
+    parts.push(`#${sec.key}:${sec.label}:${sec.items.length}`);
+    for (const c of sec.items) {
+      const recent = c.recentHistory ?? [];
+      const latestAt = recent[0]?.at ?? 0;
+      const expanded = recent.length > 0 && uiState.expandedConvIds.has(c.id) ? "1" : "0";
+      const draft = quotaState?.limited && quotaState.draftConversations?.[c.id]?.hasDraft ? "1" : "0";
+      const res = c.resources || {};
+      const resSig = [
+        res.desktop ? "d" : "",
+        Array.isArray(res.repos) ? res.repos.join(",") : "",
+        Array.isArray(res.drives) ? res.drives.length : 0,
+        Array.isArray(res.hosts) ? res.hosts.join(",") : ""
+      ].join("|");
+      parts.push([
+        c.id,
+        c.title,
+        c.mode || "",
+        c.watching ? "1" : "0",
+        c.openInTab ? "1" : "0",
+        c.tabId ?? "",
+        c.pinned ? "1" : "0",
+        c.nativePinned ? "1" : "0",
+        c.nativeStatus || "",
+        c.approvedCount ?? 0,
+        latestAt,
+        expanded,
+        draft,
+        (c.tags || []).join(","),
+        resSig,
+        c.searchMatch?.matchedInTitle ? "m" : ""
+      ].join("~"));
+    }
+  }
+  return parts.join("\n");
+}
+
 function renderAutoApproval(payload) {
   if (!payload?.config) return;
+  if (listInteractionState.pointerDownInList) {
+    listInteractionState.pendingPayload = payload;
+    return;
+  }
   const openMenuCtx = modeMenuState.open && modeMenuState.targetConv
     ? {
         convId: modeMenuState.targetConv.id,
@@ -2888,7 +2999,12 @@ function renderAutoApproval(payload) {
           ? "監視対象の会話はまだありません"
           : `#${activeFilterTag} に一致する会話はありません`;
       }
-      watchGroupedContainer.replaceChildren(empty);
+      const emptySig = `EMPTY:${activeFilterTag}:${queryRaw.trim()}`;
+      if (listInteractionState.lastTaskListRenderSig !== emptySig) {
+        listInteractionState.lastTaskListRenderSig = emptySig;
+        watchGroupedContainer.replaceChildren(empty);
+        if (richTooltipAnchor && !richTooltipAnchor.isConnected) hideRichTooltip();
+      }
     } else {
       const sections = [];
       if (prefs.groupBy === "none" && prefs.sortBy === "sidebar") {
@@ -2906,7 +3022,18 @@ function renderAutoApproval(payload) {
         sections.push(...groupConversations(normalItems, prefs.groupBy));
       }
 
-      const groupNodes = sections.map((sec) => {
+      const nextTaskListSig = buildTaskListSignature(
+        sections,
+        activeTab?.id,
+        masterPaused,
+        prefs,
+        activeFilterTag,
+        queryRaw,
+        payload.quotaState
+      );
+      if (nextTaskListSig !== listInteractionState.lastTaskListRenderSig) {
+        listInteractionState.lastTaskListRenderSig = nextTaskListSig;
+        const groupNodes = sections.map((sec) => {
         const details = document.createElement("details");
         details.className = "g-task-group";
         details.dataset.groupKey = sec.key;
@@ -2954,7 +3081,9 @@ function renderAutoApproval(payload) {
         details.append(summary, listEl);
         return details;
       });
-      watchGroupedContainer.replaceChildren(...groupNodes);
+        watchGroupedContainer.replaceChildren(...groupNodes);
+        if (richTooltipAnchor && !richTooltipAnchor.isConnected) hideRichTooltip();
+      }
     }
   }
 
@@ -3199,7 +3328,7 @@ connectPanelKeepalive();
 
 void refreshAutoApproval();
 setInterval(() => {
-  if (!document.hidden && !modeMenuState.open) {
+  if (!document.hidden && !modeMenuState.open && !listInteractionState.pointerDownInList && !listInteractionState.focusInFlight) {
     void pollWatchedConversations();
   }
 }, 1500);
