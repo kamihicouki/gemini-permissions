@@ -5,6 +5,19 @@ on:
     branches:
       - production
   workflow_dispatch:
+    inputs:
+      cancel_pending_review:
+        description: "Cancel an existing PENDING_REVIEW submission before re-submitting"
+        type: boolean
+        default: true
+      skip_publish:
+        description: "Upload ZIP draft only without submitting for review"
+        type: boolean
+        default: false
+
+concurrency:
+  group: chrome-web-store-production
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -31,7 +44,7 @@ jobs:
             }
             console.log("Verified manifest version:", m.version);
           '
-          for f in background.js page-bridge.js content.js popup.js; do
+          for f in background.js page-bridge.js content.js popup.js scripts/cws-publish.mjs; do
             node --check "$f"
           done
 
@@ -72,52 +85,15 @@ jobs:
               --generate-notes
           fi
 
-      - name: Submit to Chrome Web Store (when secrets are configured)
+      - name: Submit or re-submit to Chrome Web Store (API v2)
         env:
+          CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID }}
           CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
           CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
           CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
           CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
           ZIP_FILE: ${{ steps.pkg.outputs.zip_name }}
-        run: |
-          if [ -z "$CHROME_EXTENSION_ID" ] || [ -z "$CHROME_CLIENT_ID" ] || [ -z "$CHROME_CLIENT_SECRET" ] || [ -z "$CHROME_REFRESH_TOKEN" ]; then
-            echo "Chrome Web Store secrets are not configured yet. Skipping store submission (GitHub Release & ZIP artifact created)."
-            exit 0
-          fi
-
-          ACCESS_TOKEN=$(curl -sSf -X POST "https://oauth2.googleapis.com/token" \
-            -d "client_id=${CHROME_CLIENT_ID}" \
-            -d "client_secret=${CHROME_CLIENT_SECRET}" \
-            -d "refresh_token=${CHROME_REFRESH_TOKEN}" \
-            -d "grant_type=refresh_token" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d.access_token) process.exit(1); console.log(d.access_token);')
-
-          echo "Uploading ${ZIP_FILE} to Chrome Web Store (${CHROME_EXTENSION_ID})..."
-          UPLOAD_RES=$(curl -sSf -X PUT \
-            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-            -H "x-goog-api-version: 2" \
-            -T "${ZIP_FILE}" \
-            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}")
-          echo "$UPLOAD_RES"
-          node -e '
-            const res = JSON.parse(process.argv[1]);
-            if (res.uploadState !== "SUCCESS") {
-              console.error("Upload failed:", res);
-              process.exit(1);
-            }
-          ' "$UPLOAD_RES"
-
-          echo "Publishing item ${CHROME_EXTENSION_ID} for review..."
-          PUB_RES=$(curl -sSf -X POST \
-            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-            -H "x-goog-api-version: 2" \
-            -H "Content-Length: 0" \
-            "https://www.googleapis.com/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}/publish")
-          echo "$PUB_RES"
-          node -e '
-            const res = JSON.parse(process.argv[1]);
-            const ok = Array.isArray(res.status) && res.status.some((s) => ["OK", "PUBLISHED", "PENDING_REVIEW", "IN_REVIEW"].includes(s));
-            if (!ok) {
-              console.error("Publish failed:", res);
-              process.exit(1);
-            }
-          ' "$PUB_RES"
+          MANIFEST_VERSION: ${{ steps.pkg.outputs.version }}
+          CANCEL_PENDING_REVIEW: ${{ inputs.cancel_pending_review != '' && inputs.cancel_pending_review || 'true' }}
+          SKIP_PUBLISH: ${{ inputs.skip_publish != '' && inputs.skip_publish || 'false' }}
+        run: node scripts/cws-publish.mjs
