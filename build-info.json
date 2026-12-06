@@ -1,12 +1,12 @@
 {
-  "version": "3.0.0",
+  "version": "3.0.1",
   "files": {
-    "manifest.json": "d80800aa26029b2e49f48a11a5125df0cafde9c23bd7c59b4a6d6353966ef167",
+    "manifest.json": "deb6efaec2e8a31a408be17ad87beb1a892b31363c865d4406190f0fe38a92ef",
     "background.js": "ad3c13064188cfa607256c4f40af865bf2b4db8dca07566e09c710e13efc0000",
     "page-bridge.js": "2cc3ca9f8ac337dd1369bdc487f87e0bb16d513b4b1d14aded59de4156095f0c",
     "content.js": "7b43095466e0083b0cbf67f5b11963fb10e4892da51f09f4d31e4832a61eb99b",
     "popup.html": "321129a107ac6769b344f9ac90bde0ed5540609a24d20664d37422fdf84327d2",
-    "popup.css": "3f06191454ea21395963eb4c223478de5feadb93400188aff9c80c08d1c0000e",
+    "popup.css": "0c2ea1a6db8383bb3666315b3acfe4b0fbd3fac991007119f759c5817ab117ad",
     "popup.js": "c8a43a0b148ec049d6286ab20537921e8f4060a71fdfaff8884a4ac77c13936e"
   }
 }
