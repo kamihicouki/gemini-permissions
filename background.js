@@ -1,3 +1,15 @@
+import {
+  initializeAgyOnInstalled,
+  initializeAgyOnStartup,
+  installAgyController
+} from "./agy/controller.mjs";
+
+installAgyController();
+
+function isPopupSenderUrl(url) {
+  return typeof url === "string" && url.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html");
+}
+
 const reloadAlarm = "gemini-check-local-build";
 const watchHeartbeatAlarm = "gemini-watch-heartbeat";
 const quotaResumeAlarm = "gemini-quota-resume";
@@ -24,7 +36,20 @@ const runtimeFiles = [
   "content.js",
   "popup.html",
   "popup.css",
-  "popup.js"
+  "popup.js",
+  "agy/controller.mjs",
+  "agy/remote.mjs",
+  "agy/pins.mjs",
+  "agy/attachment.mjs",
+  "agy/context.mjs",
+  "agy/markdown.mjs",
+  "agy/composer.js",
+  "agy/composer-menu.css",
+  "agy/attachment-settings.html",
+  "agy/attachment-settings.mjs",
+  "agy/panel.css",
+  "vendor/readability.js",
+  "vendor/turndown.js"
 ];
 const allPermissionModes = ["review", "default", "auto", "turbo"];
 const selectablePermissionModes = new Set(["review", "turbo"]);
@@ -240,7 +265,7 @@ async function activateOpenTabs() {
 chrome.runtime.onInstalled.addListener(async () => {
   const result = await Promise.allSettled([
     ensureMainWorldPageBridgeRegistered(),
-    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }),
+    initializeAgyOnInstalled(),
     chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }),
     activateOpenTabs(),
     getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config))
@@ -248,6 +273,10 @@ chrome.runtime.onInstalled.addListener(async () => {
   for (const item of result) {
     if (item.status === "rejected") console.error(item.reason);
   }
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void initializeAgyOnStartup();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -265,7 +294,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("popup.html") ||
+  if (sender.id !== chrome.runtime.id || !isPopupSenderUrl(sender.url) ||
       message?.source !== panelChannel) return;
   const run = async () => {
     if (message.type === "status") return await developerState();
@@ -335,7 +364,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         } });
       }
     }
-    if (message.source === "gemini-dashboard-panel" && sender.url === chrome.runtime.getURL("popup.html")) {
+    if (message.source === "gemini-dashboard-panel" && isPopupSenderUrl(sender.url)) {
       if (message.type === "toggle") {
         const enabled = message.enabled === true;
         await chrome.storage.local.set({ dashboardEnabled: enabled });
@@ -2067,7 +2096,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
 
-  if (message?.source === "gemini-auto-approval-panel" && sender.url === chrome.runtime.getURL("popup.html")) {
+  if (message?.source === "gemini-auto-approval-panel" && isPopupSenderUrl(sender.url)) {
     const run = async () => {
       if (message.type === "status") return await autoApprovalPanelState();
       if (message.type === "poll-watched") {

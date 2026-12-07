@@ -1,12 +1,25 @@
 {
-  "version": "3.0.3",
+  "version": "4.0.0",
   "files": {
-    "manifest.json": "edb9704b04882092107029e3ddbfd2c4504dc778eb84d8ba99f222ccad65d058",
-    "background.js": "2b3be4ee5cb23e293e5c38799db87cee878cc82b72d5bcff49e8fcbbfb9e1d4c",
+    "manifest.json": "6c6fe6ff8d74f7f34f852a594460c1929478a856dcbcde7f7dec3a63c0be45b6",
+    "background.js": "fda640224f04e698d2543626eb0216497f16cf6b0816f0c5f2c7d066fb6b7e75",
     "page-bridge.js": "2cc3ca9f8ac337dd1369bdc487f87e0bb16d513b4b1d14aded59de4156095f0c",
-    "content.js": "7b43095466e0083b0cbf67f5b11963fb10e4892da51f09f4d31e4832a61eb99b",
-    "popup.html": "321129a107ac6769b344f9ac90bde0ed5540609a24d20664d37422fdf84327d2",
-    "popup.css": "053817210862699a46829ebee5240fa11f0394f0b856fec81d86497c623de6b8",
-    "popup.js": "804cde474a72ca9d1a64b14d6525e7b9fe2e378a814ba1e41252acc1849af7b2"
+    "content.js": "5ca73cea84795f7fd84396954d850f794abb4874b5041c7620534b357c60ac12",
+    "popup.html": "9b3eefb655abceebe54ede155a03304880c2e8341de5d7bf7a298ed0eb2c634c",
+    "popup.css": "d97f6e54e6a1a24699776b51dbd2d8b3d4c618f9597f0e1ffb0b52b8c7bfdb07",
+    "popup.js": "0998e96330f8544b600809e17ff112c9191e8bc7da9be5d6cf4af7c68c57b199",
+    "agy/controller.mjs": "546c028eda1e67a233c63df24697736cc55cb4b1551280230143d9e67182d352",
+    "agy/remote.mjs": "6941a4bb018b4a19c433574f976feb84f81373934549af33f993414d81cb6372",
+    "agy/pins.mjs": "15c33a46316ac140958a7bbf4368286333020bac090992caa398e985ef654ddd",
+    "agy/attachment.mjs": "317182abcc3624ec2614a2c8e7f801c76efd86508962903549784e428186ede1",
+    "agy/context.mjs": "fc1f30b6a20d68264dfa1c2b7e4d056a5ddb692c737e7b080df54821caece1f2",
+    "agy/markdown.mjs": "e7187e7a542f157891ebea58e35699fb58317cf24fdae0ae68161d9540801a8d",
+    "agy/composer.js": "8a07bcd09615de78c49e267e1546892e6f7bd240636cba810e19c04eb424938c",
+    "agy/composer-menu.css": "751952bb20b497ca96a28634f3b821186ec666202dc4dff5c4e43c2d4de13974",
+    "agy/attachment-settings.html": "254a0d828d5530ad0be9e19cab9ab6e990a7b8a8db069d3a8666245f83a519f2",
+    "agy/attachment-settings.mjs": "eea468e83a61b3bf22e075777642a3406fd6ec0f28d0ad8984f0774ca2348cba",
+    "agy/panel.css": "183dcf9404054598248e21a19ced9d74932677aac0dc9e28722f9f20e8644ca1",
+    "vendor/readability.js": "34dcab3d0832d0019f02990eed6b6124e029e8c32b9f0c6f2550544ff8dff174",
+    "vendor/turndown.js": "f46330e27d6009ecc3b001237e735cf58293772d2a465436a61de6f536b59a81"
   }
 }

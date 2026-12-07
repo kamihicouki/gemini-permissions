@@ -1,0 +1,112 @@
+import { webcrypto } from 'node:crypto';
+globalThis.crypto ??= webcrypto;
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { test } from 'node:test';
+import { activateAgyRemotePanel, activateGravityPanel } from '../agy/controller.mjs';
+import { dashboard, gravityPanelPath, setSidePanelRemoteOrFallback } from '../agy/remote.mjs';
+
+test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requirements', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
+  const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
+
+  assert.equal(manifest.version, '4.0.0');
+  assert.equal(manifest.minimum_chrome_version, '130');
+  assert.equal(manifest.background.type, 'module');
+  assert.equal(manifest.action.default_title, 'Gemini Gravity in Chrome');
+  assert.equal(en.extName.message, 'Gemini Gravity in Chrome');
+  assert.equal(ja.extName.message, 'Gemini Gravity in Chrome');
+  for (const perm of ['sidePanel', 'alarms', 'scripting', 'storage', 'tabGroups', 'activeTab', 'contextMenus', 'clipboardWrite']) {
+    assert.ok(manifest.permissions.includes(perm), `missing permission: ${perm}`);
+  }
+  assert.deepEqual(manifest.optional_permissions, ['tabs']);
+});
+
+test('setSidePanelRemoteOrFallback falls back to a popup window on Chrome < 157 where external sidePanel URLs throw', async () => {
+  const panelOptions = [];
+  const createdWindows = [];
+  const chrome = {
+    sidePanel: {
+      setOptions: async (opts) => {
+        if (opts.path?.startsWith('https://')) {
+          throw new Error('Invalid path: external URLs require Chrome 157+');
+        }
+        panelOptions.push(opts);
+      }
+    },
+    storage: {
+      session: {
+        get: async () => ({}),
+        set: async () => {}
+      }
+    },
+    windows: {
+      get: async () => ({ id: 1, state: 'normal', left: 0, top: 0, width: 1200, height: 800 }),
+      create: async (opts) => {
+        createdWindows.push(opts);
+        return { id: 99, tabs: [{ id: 101 }] };
+      },
+      update: async () => {}
+    },
+    tabs: {
+      query: async () => [{ id: 101 }]
+    }
+  };
+
+  const outcome = await setSidePanelRemoteOrFallback(chrome, dashboard, 1, {
+    screen: { availLeft: 0, availWidth: 1440 }
+  });
+  assert.equal(outcome.mode, 'window');
+  assert.equal(outcome.fallback, true);
+  assert.deepEqual(panelOptions, [{ path: gravityPanelPath }]);
+  assert.equal(createdWindows.length, 1);
+  assert.equal(createdWindows[0].url, dashboard);
+});
+
+test('dual-surface switcher toggles cleanly between Gravity popup.html and Antigravity Remote Control', async () => {
+  const localStore = {};
+  const sessionStore = {};
+  let globalPath = gravityPanelPath;
+  const setCalls = [];
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          if (typeof keys === 'string') return { [keys]: localStore[keys] };
+          return Object.fromEntries((keys || []).map(k => [k, localStore[k]]));
+        },
+        set: async (obj) => Object.assign(localStore, obj)
+      },
+      session: {
+        get: async (key) => ({ [key]: sessionStore[key] }),
+        set: async (obj) => Object.assign(sessionStore, obj)
+      }
+    },
+    sidePanel: {
+      getOptions: async () => ({ path: globalPath }),
+      setOptions: async (opts) => {
+        setCalls.push(opts);
+        if (opts.tabId == null && opts.path) globalPath = opts.path;
+      }
+    },
+    tabs: {
+      get: async (id) => ({ id })
+    }
+  };
+
+  try {
+    const remoteRes = await activateAgyRemotePanel({ windowId: 1, tabId: 10 });
+    assert.equal(remoteRes.mode, 'panel');
+    assert.equal(globalPath, dashboard);
+    assert.equal(localStore.gravityPanelSurface, 'agy');
+
+    await activateGravityPanel({ tabId: 10, initialTab: 'agy' });
+    assert.equal(globalPath, gravityPanelPath);
+    assert.equal(localStore.gravityPanelSurface, 'gravity');
+    assert.equal(localStore.gravityInitialUiTab, 'agy');
+  } finally {
+    delete globalThis.chrome;
+  }
+});

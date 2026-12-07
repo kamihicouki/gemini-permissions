@@ -1,14 +1,17 @@
 {
   "extName": {
-    "message": "Gemini Permissions",
+    "message": "Gemini Gravity in Chrome",
     "description": "Extension name"
   },
   "extDescription": {
-    "message": "4-tier permission control & true background auto-approval for Gemini Web command cards in Chrome Side Panel.",
+    "message": "Unified Chrome Side Panel for Gemini Web 4-tier auto-approval and official Antigravity Remote Control with page context.",
     "description": "Extension description for Chrome Web Store and manifest"
   },
   "tabWatch": {
-    "message": "Watch"
+    "message": "Tasks"
+  },
+  "tabAgy": {
+    "message": "AGY"
   },
   "tabLogs": {
     "message": "History"

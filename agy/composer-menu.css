@@ -1,0 +1,189 @@
+.agy-microphone-notice {
+  margin-block: 0 6px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 8px;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.agy-context-extension {
+  min-width: 0;
+  margin-block-start: 4px;
+  padding-block-start: 4px;
+  border-block-start: 1px solid color-mix(in srgb, var(--agy-context-color, CanvasText) 22%, transparent);
+  color: var(--agy-context-color, CanvasText);
+  font-family: var(--agy-context-font-family, inherit);
+  font-size: var(--agy-context-font-size, inherit);
+  font-weight: var(--agy-context-font-weight, inherit);
+  line-height: var(--agy-context-line-height, inherit);
+  letter-spacing: var(--agy-context-tracking, inherit);
+}
+
+.agy-context-extension > .agy-context-heading {
+  padding-block: 3px 4px;
+  padding-inline: max(var(--agy-heading-padding-inline-start, 0px), var(--agy-context-inset-start, 8px))
+    max(var(--agy-heading-padding-inline-end, 0px), var(--agy-context-inset-end, 8px));
+  color: var(--agy-heading-color, color-mix(in srgb, currentColor 72%, transparent));
+  font-size: var(--agy-heading-font-size, 0.9em);
+  line-height: var(--agy-heading-line-height, 1.25);
+  font-weight: var(--agy-heading-font-weight, 600);
+  letter-spacing: var(--agy-heading-letter-spacing, inherit);
+}
+
+.agy-context-extension > .agy-context-item {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--agy-context-gap, 8px);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--agy-context-row-height, 28px);
+  padding-block: var(--agy-context-inset-top, 4px) var(--agy-context-inset-bottom, 4px);
+  padding-inline: var(--agy-context-inset-start, 8px) var(--agy-context-inset-end, 8px);
+  border: 0;
+  border-radius: var(--agy-context-radius, 4px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.agy-context-extension > .agy-context-item:is(:hover, :focus-visible) {
+  background-color: color-mix(in srgb, var(--agy-context-color, CanvasText) 13%, transparent);
+}
+
+.agy-context-extension > .agy-context-item:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}
+
+.agy-context-extension .agy-context-icon {
+  flex: none;
+  width: var(--agy-context-icon-width, 16px);
+  height: var(--agy-context-icon-height, 16px);
+}
+
+.agy-context-extension .agy-context-label {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (forced-colors: active) {
+  .agy-context-extension {
+    border-block-start-color: ButtonText;
+    color: ButtonText;
+  }
+  .agy-context-extension > .agy-context-item:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+.agy-pin-controls {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding-inline-start: 5px;
+  border-inline-start: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.agy-pin-toggle,
+.agy-gravity-toggle {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.agy-pin-toggle svg,
+.agy-gravity-toggle svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.agy-pin-toggle:disabled,
+.agy-gravity-toggle:disabled { opacity: 0.45; cursor: default; }
+.agy-pin-toggle:not(:disabled):hover,
+.agy-gravity-toggle:not(:disabled):hover,
+.agy-pin-toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+.agy-pin-toggle:focus-visible,
+.agy-gravity-toggle:focus-visible { outline: 1px solid currentColor; }
+
+.agy-pin-toggle[aria-pressed="true"] {
+  color: light-dark(#244b76, #b5d0f2);
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+.agy-pin-toggle[aria-pressed="true"] svg { fill: color-mix(in srgb, currentColor 30%, transparent); }
+
+.agy-pin-tip {
+  position: absolute;
+  z-index: 100;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  visibility: hidden;
+  padding: 5px 9px;
+  border: 1px solid color-mix(in srgb, CanvasText 9%, transparent);
+  border-radius: 12px;
+  box-shadow: 0 2px 8px #0002;
+  background: Canvas;
+  color: CanvasText;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.agy-pin-controls:not([data-dismissed]):is(:hover, :has(:focus-visible)) .agy-pin-tip {
+  visibility: visible;
+}
+
+.agy-action-notice {
+  box-sizing: border-box;
+  margin-block: 0 6px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, CanvasText 3%, Canvas);
+  color: CanvasText;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.agy-action-notice-error {
+  background: color-mix(in srgb, #9f7a40 7%, Canvas);
+}
+.agy-action-notice-floating {
+  position: fixed;
+  inset-block-start: 48px;
+  inset-inline: 12px;
+  z-index: 100;
+  pointer-events: none;
+}
+
+.agy-microphone-notice .agy-brand-chip {
+  display: inline-block;
+  margin-inline-end: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}

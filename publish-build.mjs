@@ -12,7 +12,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const base = new URL("./", import.meta.url);
@@ -55,11 +55,13 @@ function resolveDriveRepoDir() {
   return null;
 }
 
-function writeBuildBundle(targetDir, runtimeFiles, buildInfo) {
+function writeBuildBundle(targetDir, runtimeFiles, extraFiles, buildInfo) {
   rmSync(targetDir, { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
-  for (const name of runtimeFiles) {
-    copyFileSync(join(baseDir, name), join(targetDir, name));
+  for (const name of [...runtimeFiles, ...extraFiles]) {
+    const dest = join(targetDir, name);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(join(baseDir, name), dest);
   }
   for (const dir of ["_locales", "icons"]) {
     const srcDir = join(baseDir, dir);
@@ -67,6 +69,7 @@ function writeBuildBundle(targetDir, runtimeFiles, buildInfo) {
       cpSync(srcDir, join(targetDir, dir), { recursive: true });
     }
   }
+  // Write build-info.json LAST so dev auto-reloader never sees partial bundles
   writeFileSync(join(targetDir, "build-info.json"), buildInfo);
 }
 
@@ -77,12 +80,34 @@ const runtimeFiles = [
   "content.js",
   "popup.html",
   "popup.css",
-  "popup.js"
+  "popup.js",
+  "agy/controller.mjs",
+  "agy/remote.mjs",
+  "agy/pins.mjs",
+  "agy/attachment.mjs",
+  "agy/context.mjs",
+  "agy/markdown.mjs",
+  "agy/composer.js",
+  "agy/composer-menu.css",
+  "agy/attachment-settings.html",
+  "agy/attachment-settings.mjs",
+  "agy/panel.css",
+  "vendor/readability.js",
+  "vendor/turndown.js"
 ];
+
+const extraVendorFiles = [
+  "vendor/README.md",
+  "vendor/readability.LICENSE.md",
+  "vendor/turndown.LICENSE"
+].filter((name) => existsSync(join(baseDir, name)));
+
 const files = {};
 for (const name of runtimeFiles) {
   const path = fileURLToPath(new URL(name, base));
-  if (name.endsWith(".js")) execFileSync(process.execPath, ["--check", path], { stdio: "inherit" });
+  if (name.endsWith(".js") || name.endsWith(".mjs")) {
+    execFileSync(process.execPath, ["--check", path], { stdio: "inherit" });
+  }
   files[name] = createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
@@ -96,14 +121,14 @@ renameSync(temporary, marker);
 const branch = resolveBranchName();
 const safeBranch = branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "default";
 const distBranchDir = join(baseDir, "dist", safeBranch);
-writeBuildBundle(distBranchDir, runtimeFiles, buildInfo);
+writeBuildBundle(distBranchDir, runtimeFiles, extraVendorFiles, buildInfo);
 
 const driveRepoDir = resolveDriveRepoDir();
 if (driveRepoDir) {
   const sameDirectory = realpathSync(driveRepoDir) === realpathSync(baseDir);
   const driveDistBranchDir = join(driveRepoDir, "dist", safeBranch);
   if (!sameDirectory) {
-    writeBuildBundle(driveDistBranchDir, runtimeFiles, buildInfo);
+    writeBuildBundle(driveDistBranchDir, runtimeFiles, extraVendorFiles, buildInfo);
   }
   console.log(`ビルド ${manifest.version} を登録し、dist/${safeBranch}/ および Google Drive (${driveDistBranchDir}) へ反映しました。`);
 } else {

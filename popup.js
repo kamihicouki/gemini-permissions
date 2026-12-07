@@ -611,6 +611,10 @@ const quotaAutoResumeSwitch = document.querySelector("#quota-auto-resume");
 const resumeModeBtns = Array.from(document.querySelectorAll("[data-resume-mode]"));
 const resumePromptWrap = document.querySelector("#resume-prompt-wrap");
 const quotaResumePromptInput = document.querySelector("#quota-resume-prompt");
+const tabAgyBtn = document.querySelector("#tab-agy");
+const tabAgyBadge = document.querySelector("#tab-agy-badge");
+const panelAgy = document.querySelector("#panel-agy");
+const switchAgyPanelBtn = document.querySelector("#switch-agy-panel-btn");
 const tabDashboardBtn = document.querySelector("#tab-dashboard");
 const tabDashboardBadge = document.querySelector("#tab-dashboard-badge");
 const panelDashboard = document.querySelector("#panel-dashboard");
@@ -1117,22 +1121,27 @@ function setUiTab(tab) {
   if (tab !== "settings") uiState.prevNonSettingsTab = tab;
   uiState.activeTab = tab;
   const isWatch = tab === "watch";
+  const isAgy = tab === "agy";
   const isDashboard = tab === "dashboard";
   const isLogs = tab === "logs";
   const isSettings = tab === "settings";
   panelWatch.hidden = !isWatch;
+  if (panelAgy) panelAgy.hidden = !isAgy;
   if (panelDashboard) panelDashboard.hidden = !isDashboard;
   panelLogs.hidden = !isLogs;
   if (panelSettings) panelSettings.hidden = !isSettings;
   tabWatchBtn.classList.toggle("is-active", isWatch);
+  tabAgyBtn?.classList.toggle("is-active", isAgy);
   tabDashboardBtn?.classList.toggle("is-active", isDashboard);
   tabLogsBtn.classList.toggle("is-active", isLogs);
   tabSettingsBtn?.classList.toggle("is-active", isSettings);
   tabWatchBtn.setAttribute("aria-selected", String(isWatch));
+  tabAgyBtn?.setAttribute("aria-selected", String(isAgy));
   tabDashboardBtn?.setAttribute("aria-selected", String(isDashboard));
   tabLogsBtn.setAttribute("aria-selected", String(isLogs));
   tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
   if (isDashboard) renderDashboardTab();
+  if (isAgy && typeof refreshAgyState === "function") void refreshAgyState();
 }
 
 
@@ -3142,6 +3151,7 @@ async function pollWatchedConversations() {
 }
 
 tabWatchBtn.addEventListener("click", () => setUiTab("watch"));
+tabAgyBtn?.addEventListener("click", () => setUiTab("agy"));
 tabDashboardBtn?.addEventListener("click", () => setUiTab("dashboard"));
 tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
 tabSettingsBtn?.addEventListener("click", () => setUiTab(uiState.activeTab === "settings" ? (uiState.prevNonSettingsTab || "watch") : "settings"));
@@ -4346,3 +4356,365 @@ document.addEventListener("pointerout", (event) => {
 
 document.addEventListener("pointerdown", hideRichTooltip, true);
 window.addEventListener("scroll", hideRichTooltip, true);
+
+
+// ==================== v4.0.0: Antigravity Remote Control (AGY Tab & Dual-Surface Switcher) ====================
+const agyPanelChannel = "gemini-gravity-agy";
+const agyComposerPermRequest = {
+  origins: ["https://antigravity.google.com/*", "https://antigravity.static.usercontent.goog/*"],
+  permissions: ["tabs"]
+};
+const agyAllSitesPermRequest = {
+  origins: ["http://*/*", "https://*/*"]
+};
+const agyDiagLabels = {
+  connected: "通信を確認",
+  "unexpected-frame": "対象外のフレーム構成",
+  "needs-permission": "Chrome の許可が必要",
+  "no-editor": "会話の入力欄を未検出",
+  "editor-ready": "会話の入力欄を検出",
+  "capture-start": "取得を開始",
+  "draft-added": "直近の下書き追加を確認",
+  failed: "直近の操作が失敗",
+  "rejected-origin": "公式パネル外"
+};
+
+let agyWindowIdPromise = chrome.windows?.getCurrent
+  ? chrome.windows.getCurrent().then((w) => w?.id).catch(() => undefined)
+  : Promise.resolve(undefined);
+
+async function sendAgyAction(type, extra = {}) {
+  const windowId = await agyWindowIdPromise;
+  const response = await chrome.runtime.sendMessage({
+    source: agyPanelChannel,
+    type,
+    windowId,
+    ...extra
+  });
+  if (response?.ok === false) {
+    throw new Error(response.error || "AGY 操作に失敗しました。");
+  }
+  return response;
+}
+
+function setAgyFeedback(el, message, isError = false) {
+  if (!el) return;
+  const text = String(message || "").trim();
+  el.hidden = !text;
+  el.textContent = text;
+  el.classList.toggle("is-error", Boolean(text && isError));
+}
+
+function renderAgyState(state) {
+  if (!state) return;
+  const connChip = document.querySelector("#agy-conn-chip");
+  const targetUrlEl = document.querySelector("#agy-target-url");
+  const remoteInput = document.querySelector("#agy-remote-input");
+  const remoteClearBtn = document.querySelector("#agy-remote-clear");
+  const accountRow = document.querySelector("#agy-account-row");
+  const accountLabel = document.querySelector("#agy-account-label");
+  const stagedBox = document.querySelector("#agy-staged-box");
+  const stagedText = document.querySelector("#agy-staged-text");
+  const diagList = document.querySelector("#agy-diag-list");
+  const allowComposerBtn = document.querySelector("#agy-perm-allow-composer");
+  const allowSitesBtn = document.querySelector("#agy-perm-allow-sites");
+  const clickModeBtns = document.querySelectorAll("[data-agy-click-mode]");
+
+  const perms = state.permissions || {};
+  if (tabAgyBadge) {
+    if (state.staged) {
+      tabAgyBadge.hidden = false;
+      tabAgyBadge.textContent = "＋";
+    } else if (perms.composerReady) {
+      tabAgyBadge.hidden = false;
+      tabAgyBadge.textContent = "ON";
+    } else {
+      tabAgyBadge.hidden = true;
+    }
+  }
+
+  if (connChip) {
+    connChip.textContent = perms.composerReady
+      ? (perms.allSites ? "ワンタッチ＋全サイト有効" : "ワンタッチ連携有効")
+      : "基本モード";
+    connChip.classList.toggle("is-ready", Boolean(perms.composerReady));
+  }
+
+  if (targetUrlEl) {
+    targetUrlEl.textContent = state.preferredUrl || "https://antigravity.google.com/";
+  }
+
+  if (remoteInput && document.activeElement !== remoteInput) {
+    remoteInput.value = state.savedRemoteLink || "";
+  }
+  if (remoteClearBtn) {
+    remoteClearBtn.hidden = !state.savedRemoteLink;
+  }
+
+  if (accountRow && accountLabel) {
+    accountRow.hidden = !state.accountRoute;
+    if (state.accountRoute) {
+      accountLabel.textContent = `セッション接続アカウント: ${state.accountRoute}`;
+    }
+  }
+
+  for (const btn of clickModeBtns) {
+    const active = btn.dataset.agyClickMode === (state.actionClickMode || "last");
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+
+  if (stagedBox && stagedText) {
+    stagedBox.hidden = !state.staged;
+    if (state.staged) {
+      const kind = state.staged.format === "image" ? "画像" : "本文 Markdown";
+      stagedText.textContent = `待機中 (${kind}): ${state.staged.title || state.staged.name}`;
+    }
+  }
+
+  if (diagList) {
+    const fmtObs = (obs, label) => {
+      if (!obs) return `${label}: 未検出（公式サイドパネルを開くと更新）`;
+      const desc = agyDiagLabels[obs.status] || obs.status;
+      const counts = obs.editorCounts ? ` (入力欄 ${obs.editorCounts.matched}/${obs.editorCounts.visible})` : "";
+      return `${label}: ${desc}${counts}`;
+    };
+    const items = [
+      `公式パネル連携 (tabs + 2オリジン): ${perms.composerReady ? "有効" : "未許可"}`,
+      `全 HTTP/HTTPS サイト読み取り一括許可: ${perms.allSites ? "許可済み" : "サイト別 / 右クリック"}`,
+      fmtObs(state.observations?.outer, "外側フレーム"),
+      fmtObs(state.observations?.renderer, "入力フレーム")
+    ];
+    diagList.replaceChildren(...items.map((text) => {
+      const li = document.createElement("li");
+      li.textContent = text;
+      return li;
+    }));
+  }
+
+  if (allowComposerBtn) allowComposerBtn.hidden = Boolean(perms.composerReady);
+  if (allowSitesBtn) allowSitesBtn.hidden = Boolean(perms.allSites);
+}
+
+async function refreshAgyState() {
+  try {
+    const state = await sendAgyAction("get-state");
+    renderAgyState(state);
+  } catch (error) {
+    setAgyFeedback(document.querySelector("#agy-launch-feedback"), error.message, true);
+  }
+}
+
+async function openAgyRemoteMode(mode, chooseAgain = false) {
+  const feedbackEl = document.querySelector("#agy-launch-feedback");
+  setAgyFeedback(feedbackEl, "");
+  try {
+    const res = await sendAgyAction("open-remote", {
+      mode,
+      chooseAgain,
+      screen: {
+        availLeft: window.screen?.availLeft ?? 0,
+        availWidth: window.screen?.availWidth ?? 1440
+      }
+    });
+    if (res?.state) renderAgyState(res.state);
+    if (res?.outcome?.fallback) {
+      setAgyFeedback(
+        feedbackEl,
+        "この Chrome バージョンは外部 URL のサイドパネル表示 (Chrome 157+) に未対応のため、別ウィンドウで開きました。"
+      );
+    }
+  } catch (error) {
+    setAgyFeedback(feedbackEl, error.message, true);
+  }
+}
+
+switchAgyPanelBtn?.addEventListener("click", () => {
+  void openAgyRemoteMode("panel", false);
+});
+
+document.querySelector("#agy-launch-panel")?.addEventListener("click", () => {
+  void openAgyRemoteMode("panel", false);
+});
+document.querySelector("#agy-launch-split")?.addEventListener("click", () => {
+  void openAgyRemoteMode("split", false);
+});
+document.querySelector("#agy-launch-tab")?.addEventListener("click", () => {
+  void openAgyRemoteMode("tab", false);
+});
+document.querySelector("#agy-launch-window")?.addEventListener("click", () => {
+  void openAgyRemoteMode("window", false);
+});
+document.querySelector("#agy-launch-choose")?.addEventListener("click", () => {
+  void openAgyRemoteMode("panel", true);
+});
+
+document.querySelector("#agy-remote-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.querySelector("#agy-remote-input");
+  const feedback = document.querySelector("#agy-remote-feedback");
+  setAgyFeedback(feedback, "");
+  try {
+    const state = await sendAgyAction("save-remote-link", { value: input?.value || "" });
+    renderAgyState(state);
+    setAgyFeedback(feedback, input?.value?.trim() ? "接続先リンクを保存しました。" : "接続先リンクを解除しました。");
+  } catch (error) {
+    setAgyFeedback(feedback, error.message, true);
+  }
+});
+
+document.querySelector("#agy-remote-clear")?.addEventListener("click", async () => {
+  const feedback = document.querySelector("#agy-remote-feedback");
+  try {
+    const state = await sendAgyAction("save-remote-link", { value: "" });
+    renderAgyState(state);
+    setAgyFeedback(feedback, "保存した接続先を解除しました。");
+  } catch (error) {
+    setAgyFeedback(feedback, error.message, true);
+  }
+});
+
+document.querySelector("#agy-account-reset")?.addEventListener("click", async () => {
+  try {
+    const state = await sendAgyAction("clear-account-route");
+    renderAgyState(state);
+  } catch (error) {
+    setAgyFeedback(document.querySelector("#agy-remote-feedback"), error.message, true);
+  }
+});
+
+for (const btn of document.querySelectorAll("[data-agy-click-mode]")) {
+  btn.addEventListener("click", async () => {
+    try {
+      const state = await sendAgyAction("set-action-click-mode", { mode: btn.dataset.agyClickMode });
+      renderAgyState(state);
+    } catch (error) {
+      setAgyFeedback(document.querySelector("#agy-remote-feedback"), error.message, true);
+    }
+  });
+}
+
+async function runPopupContextCapture(format, includeViewport) {
+  const preview = document.querySelector("#agy-context-preview");
+  const copyBtn = document.querySelector("#agy-copy-context");
+  const statusEl = document.querySelector("#agy-context-status");
+  setAgyFeedback(statusEl, "表示中のタブから資料を取得中…");
+  try {
+    const res = await sendAgyAction("capture-active-context", { format, includeViewport });
+    if (preview) {
+      preview.value = res.text || "";
+      preview.hidden = false;
+    }
+    if (copyBtn) copyBtn.hidden = false;
+    setAgyFeedback(statusEl, "資料を取得しました。内容を確認してコピーできます。");
+  } catch (error) {
+    setAgyFeedback(
+      statusEl,
+      `${error.message}（未許可のサイトでは拡張アイコンクリック後、または一括許可後に取得できます）`,
+      true
+    );
+  }
+}
+
+document.querySelector("#agy-capture-selection")?.addEventListener("click", () => {
+  void runPopupContextCapture("text", false);
+});
+document.querySelector("#agy-capture-viewport")?.addEventListener("click", () => {
+  void runPopupContextCapture("text", true);
+});
+document.querySelector("#agy-capture-markdown")?.addEventListener("click", () => {
+  void runPopupContextCapture("markdown", true);
+});
+
+async function runPopupContextStage(format) {
+  const statusEl = document.querySelector("#agy-context-status");
+  setAgyFeedback(statusEl, "Add Context 用に資料を準備中…");
+  try {
+    const res = await sendAgyAction("stage-active-context", { format });
+    if (res?.state) renderAgyState(res.state);
+    setAgyFeedback(statusEl, "資料を待機させました。公式 AGY パネルの Add context から添付できます。");
+  } catch (error) {
+    setAgyFeedback(statusEl, error.message, true);
+  }
+}
+
+document.querySelector("#agy-stage-markdown")?.addEventListener("click", () => {
+  void runPopupContextStage("markdown");
+});
+document.querySelector("#agy-stage-image")?.addEventListener("click", () => {
+  void runPopupContextStage("image");
+});
+
+document.querySelector("#agy-copy-context")?.addEventListener("click", async () => {
+  const preview = document.querySelector("#agy-context-preview");
+  const statusEl = document.querySelector("#agy-context-status");
+  if (!preview?.value?.trim()) return;
+  try {
+    await navigator.clipboard.writeText(preview.value);
+    setAgyFeedback(statusEl, "クリップボードにコピーしました。公式会話の入力欄に貼り付けてください。");
+  } catch {
+    preview.focus();
+    preview.select();
+    setAgyFeedback(statusEl, "自動コピーできませんでした。選択テキストを手動でコピーしてください。", true);
+  }
+});
+
+document.querySelector("#agy-perm-allow-composer")?.addEventListener("click", async (event) => {
+  if (!event.isTrusted) return;
+  const statusEl = document.querySelector("#agy-perm-status");
+  setAgyFeedback(statusEl, "");
+  try {
+    const granted = await chrome.permissions.request(agyComposerPermRequest);
+    if (!granted) {
+      setAgyFeedback(statusEl, "許可がキャンセルされました。");
+      return;
+    }
+    const res = await sendAgyAction("sync-composer");
+    if (res?.state) renderAgyState(res.state);
+    setAgyFeedback(statusEl, "公式パネル連携が有効になりました。公式 AGY パネルへ切り替えると反映されます。");
+  } catch {
+    void sendAgyAction("open-attachment-settings").catch(() => {});
+  }
+});
+
+document.querySelector("#agy-perm-allow-sites")?.addEventListener("click", async (event) => {
+  if (!event.isTrusted) return;
+  const statusEl = document.querySelector("#agy-perm-status");
+  setAgyFeedback(statusEl, "");
+  try {
+    const granted = await chrome.permissions.request(agyAllSitesPermRequest);
+    await refreshAgyState();
+    setAgyFeedback(
+      statusEl,
+      granted ? "全 HTTP/HTTPS サイトの資料読み取りを一括許可しました。" : "一括許可を見送りました（サイト別許可で利用できます）。"
+    );
+  } catch {
+    void sendAgyAction("open-attachment-settings").catch(() => {});
+  }
+});
+
+document.querySelector("#agy-open-settings-tab")?.addEventListener("click", () => {
+  void sendAgyAction("open-attachment-settings").catch((err) => {
+    setAgyFeedback(document.querySelector("#agy-perm-status"), err.message, true);
+  });
+});
+
+document.querySelector("#agy-refresh-state")?.addEventListener("click", () => {
+  void refreshAgyState();
+});
+
+void (async () => {
+  if (location.hash === "#agy") {
+    setUiTab("agy");
+  } else {
+    try {
+      const initial = await sendAgyAction("consume-initial-tab");
+      if (initial?.tab && ["watch", "agy", "dashboard", "logs", "settings"].includes(initial.tab)) {
+        setUiTab(initial.tab);
+      }
+    } catch {
+      // ignore startup race
+    }
+  }
+  await refreshAgyState();
+})();
