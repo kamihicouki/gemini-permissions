@@ -202,6 +202,7 @@ async function recordPanelObservation(message, sender) {
 }
 
 async function handlePanelRequest(message, sender) {
+  if (message.action === 'is-sidepanel') return { ok: true, sidePanel: isPanelSender(sender) };
   if (message.action === 'observe') return recordPanelObservation(message, sender);
   if (isSwitchingAccount()) throw new Error('アカウントを切り替えています。');
   if (!isPanelSender(sender)) throw new Error('公式サイドパネルで操作してください。');

@@ -45,6 +45,8 @@ const runtimeFiles = [
   "agy/markdown.mjs",
   "agy/composer.js",
   "agy/composer-menu.css",
+  "agy/surface-bar.js",
+  "agy/surface-bar.css",
   "agy/attachment-settings.html",
   "agy/attachment-settings.mjs",
   "agy/panel.css",

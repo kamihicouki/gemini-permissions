@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "default_locale": "en",
   "description": "__MSG_extDescription__",
   "minimum_chrome_version": "130",
@@ -41,6 +41,18 @@
         "content.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://antigravity.google.com/*"
+      ],
+      "js": [
+        "agy/surface-bar.js"
+      ],
+      "css": [
+        "agy/surface-bar.css"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "permissions": [
@@ -69,5 +81,14 @@
   },
   "side_panel": {
     "default_path": "popup.html"
+  },
+  "commands": {
+    "toggle-gravity-surface": {
+      "suggested_key": {
+        "default": "Alt+Shift+G",
+        "mac": "Alt+Shift+G"
+      },
+      "description": "Toggle Side Panel between Gemini Gravity and Antigravity Remote Control"
+    }
   }
 }

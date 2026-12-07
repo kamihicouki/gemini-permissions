@@ -1,0 +1,84 @@
+/* Gemini Gravity in Chrome — Compact Side Panel & Return Switcher for Antigravity */
+html[data-gravity-sidepanel="true"],
+html[data-gravity-sidepanel="true"] body {
+  min-width: 0 !important;
+  overflow-x: hidden !important;
+}
+
+.gravity-return-bar {
+  position: fixed;
+  top: 7px;
+  right: 88px;
+  z-index: 2147483647;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: auto;
+}
+
+.gravity-return-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid rgba(168, 199, 250, 0.35);
+  background: rgba(24, 28, 38, 0.92);
+  color: #e3e8f4;
+  font: 600 11.5px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.gravity-return-btn:hover {
+  background: rgba(36, 52, 82, 0.96);
+  border-color: rgba(168, 199, 250, 0.72);
+  color: #ffffff;
+}
+
+.gravity-return-btn:active {
+  transform: scale(0.97);
+}
+
+.gravity-return-btn:focus-visible {
+  outline: 2px solid #a8c7fa;
+  outline-offset: 2px;
+}
+
+.gravity-return-btn svg {
+  width: 13px;
+  height: 13px;
+  fill: #a8c7fa;
+  flex-shrink: 0;
+}
+
+@media (prefers-color-scheme: light) {
+  .gravity-return-btn {
+    background: rgba(255, 255, 255, 0.94);
+    color: #0b57d0;
+    border-color: rgba(11, 87, 208, 0.28);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+  }
+  .gravity-return-btn:hover {
+    background: #eef4ff;
+    border-color: rgba(11, 87, 208, 0.58);
+    color: #0842a0;
+  }
+  .gravity-return-btn svg {
+    fill: #0b57d0;
+  }
+}
+
+@media (max-width: 440px) {
+  .gravity-return-bar {
+    right: 78px;
+  }
+  .gravity-return-btn {
+    padding: 0 8px;
+    font-size: 11px;
+  }
+}

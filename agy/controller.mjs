@@ -69,9 +69,7 @@ export async function activateGravityPanel({ tabId, initialTab } = {}) {
     const writes = { [panelSurfaceKey]: 'gravity' };
     if (initialTab) writes[gravityInitialTabKey] = initialTab;
     await chrome.storage.local.set(writes);
-    if ((await chrome.sidePanel.getOptions({})).path !== gravityPanelPath) {
-      await chrome.sidePanel.setOptions({ path: gravityPanelPath });
-    }
+    await chrome.sidePanel.setOptions({ path: gravityPanelPath, enabled: true });
     await syncTabOverridesWithSurface(gravityPanelPath, { surface: 'gravity' });
     if (Number.isInteger(tabId)) {
       const pin = await readPin(tabId);
@@ -252,7 +250,7 @@ export async function createAgyContextMenus() {
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({
     id: openGravityMenuId,
-    title: 'Gemini Gravity 管理パネルを開く',
+    title: '← Gemini Gravity 管理パネルへ戻る',
     contexts: ['action']
   });
   chrome.contextMenus.create({
@@ -414,6 +412,23 @@ export function installAgyController() {
       }
     }
   });
+
+
+  if (chrome.commands?.onCommand) {
+    chrome.commands.onCommand.addListener((command, tab) => {
+      if (command !== 'toggle-gravity-surface') return;
+      void (async () => {
+        const { surface } = await getSurfacePreference();
+        const windowId = tab?.windowId;
+        const tabId = tab?.id;
+        if (surface === 'agy') {
+          await activateGravityPanel({ tabId });
+        } else {
+          await activateAgyRemotePanel({ windowId, tabId });
+        }
+      })().catch(console.error);
+    });
+  }
 
   chrome.permissions.onRemoved.addListener(() => { registerComposer().catch(console.error); });
   if (chrome.permissions.onAdded) {
