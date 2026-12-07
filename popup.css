@@ -4025,3 +4025,9 @@ body {
   background: var(--g-warn-bg);
   color: var(--g-warn-text);
 }
+
+.g-agy-account-box[hidden],
+.g-agy-staged-box[hidden],
+.g-agy-feedback[hidden] {
+  display: none !important;
+}

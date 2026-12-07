@@ -11,7 +11,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.0.0');
+  assert.equal(manifest.version, '4.0.1');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
   assert.equal(manifest.action.default_title, 'Gemini Gravity in Chrome');
@@ -108,5 +108,49 @@ test('dual-surface switcher toggles cleanly between Gravity popup.html and Antig
     assert.equal(localStore.gravityInitialUiTab, 'agy');
   } finally {
     delete globalThis.chrome;
+  }
+});
+
+test('requestLock delegates to globalThis.navigator.locks.request when Web Locks API is present (Chrome runtime)', async () => {
+  const lockCalls = [];
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      locks: {
+        request: async (name, cb) => {
+          lockCalls.push(name);
+          return await cb();
+        }
+      }
+    }
+  });
+  let globalPath = gravityPanelPath;
+  const localStore = {};
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => typeof keys === 'string'
+          ? { [keys]: localStore[keys] }
+          : Object.fromEntries((keys || []).map(k => [k, localStore[k]])),
+        set: async (obj) => Object.assign(localStore, obj)
+      },
+      session: { get: async () => ({}), set: async () => {} }
+    },
+    sidePanel: {
+      getOptions: async () => ({ path: globalPath }),
+      setOptions: async (opts) => { if (opts.tabId == null && opts.path) globalPath = opts.path; }
+    },
+    tabs: { get: async (id) => ({ id }) }
+  };
+  try {
+    const res = await activateAgyRemotePanel({ windowId: 1 });
+    assert.equal(res.mode, 'panel');
+    assert.equal(globalPath, dashboard);
+    assert.ok(lockCalls.includes('agy-account-panel'));
+  } finally {
+    delete globalThis.chrome;
+    if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
+    else delete globalThis.navigator;
   }
 });

@@ -40,7 +40,7 @@ import {
 
 const requestLock = (name, callback) =>
   globalThis.navigator?.locks?.request
-    ? globalThis.requestLock(name, callback)
+    ? globalThis.navigator.locks.request(name, callback)
     : Promise.resolve().then(callback);
 
 export const agyPanelChannel = 'gemini-gravity-agy';

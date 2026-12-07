@@ -2,7 +2,7 @@ import { conversationLink, gravityPanelPath, instanceLink } from './remote.mjs';
 
 const requestLock = (name, callback) =>
   globalThis.navigator?.locks?.request
-    ? globalThis.requestLock(name, callback)
+    ? globalThis.navigator.locks.request(name, callback)
     : Promise.resolve().then(callback);
 
 export const pinKey = tabId => 'agy-conversation-pin-' + tabId;

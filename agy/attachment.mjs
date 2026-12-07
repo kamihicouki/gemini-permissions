@@ -3,7 +3,7 @@ import { isSwitchingAccount, panelPin, rememberPanelPin, sourceEpoch, togglePin 
 
 const requestLock = (name, callback) =>
   globalThis.navigator?.locks?.request
-    ? globalThis.requestLock(name, callback)
+    ? globalThis.navigator.locks.request(name, callback)
     : Promise.resolve().then(callback);
 
 const officialOrigin = 'https://antigravity.google.com';

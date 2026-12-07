@@ -1,6 +1,6 @@
 {
   "name": "gemini-gravity-in-chrome",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "private": true,
   "type": "module",
   "description": "Unified Chrome MV3 Side Panel extension for Gemini Web 4-tier permissions & official Antigravity Remote Control.",
