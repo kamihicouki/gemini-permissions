@@ -3862,3 +3862,126 @@ body {
   opacity: 0.6;
   cursor: progress;
 }
+
+/* ==================== v4.1.0: Gemini Gravity in Chrome (Unified M3 Icon-First AGY Settings) ==================== */
+.g-agy-card {
+  display: grid;
+  gap: 8px;
+}
+
+.g-agy-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.g-agy-icon-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.g-agy-icon-sm {
+  width: 28px;
+  height: 28px;
+}
+
+.g-agy-icon-sm svg {
+  width: 15px;
+  height: 15px;
+}
+
+.g-agy-status-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--g-surface);
+  color: var(--g-muted);
+  border: 1px solid var(--g-border);
+  white-space: nowrap;
+}
+
+.g-agy-status-chip.is-ready {
+  background: var(--g-ok-bg);
+  color: var(--g-ok-text);
+  border-color: transparent;
+}
+
+.g-agy-grid-actions,
+.g-agy-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.g-agy-textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-text);
+  font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}
+
+.g-agy-account-box,
+.g-agy-staged-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  font-size: 11.5px;
+}
+
+.g-agy-account-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g-agy-diag-list {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--g-muted);
+}
+
+.g-agy-feedback {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  background: var(--g-surface);
+  color: var(--g-text);
+}
+
+.g-agy-feedback.is-error {
+  background: var(--g-warn-bg);
+  color: var(--g-warn-text);
+}
+
+.g-agy-details {
+  margin-top: 2px;
+}
+
+.g-agy-account-box[hidden],
+.g-agy-staged-box[hidden],
+.g-agy-feedback[hidden] {
+  display: none !important;
+}

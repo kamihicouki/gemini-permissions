@@ -1,50 +1,39 @@
 [English](README.md) | [日本語](README.ja.md)
 
-# Gemini Permissions
+# Gemini Gravity in Chrome
 
-Google Gemini Web（`gemini.google.com/app/*` および `gemini.google.com/u/*/app/*`）で表示されるコマンド承認カードを検出し、Chrome サイドパネルから Antigravity 準拠の **4段階 Permission モード**・**完全バックグラウンド自動承認**・**承認履歴タイムライン** を管理する Manifest V3 Chrome 拡張機能です。
+**Gemini Gravity in Chrome**（`v4.0.0`：`gemini-permissions` と `agy-in-chrome` の統合拡張機能）は、**Google Gemini Web の4段階自動承認管理** と **公式 Antigravity Remote Control のサイドパネル表示・会話タブ固定・閲覧ページ資料添付** を 1 つの Chrome サイドパネルに統合した Manifest V3 拡張機能です。
 
-## 権限モード（Antigravity Permissions モデル）
+## デュアルサーフェス・サイドパネル
 
-各会話カードの右側にあるモードピル（`Review ▾` / `⚡ Turbo ▾`）から Material 3 メニューを開いてモードを選択できます（現在未実装の 2 モードは「準備中」としてグレーアウト表示されます）。
-
-| モード | 説明 | 状態 |
-| :--- | :--- | :--- |
-| **Request Review** | すべてのコマンドで手動承認を要求 | **選択可能**（デフォルト / 監視オフ） |
-| **Default** | センシティブな操作の前のみ確認 | **準備中**（グレーアウト） |
-| **Auto** | ルールや端末内 Gemini Nano で実行可否を自動判定 | **準備中**（グレーアウト） |
-| **Turbo** | 指定した会話で有効な［許可］/［Allow］を自動押下 | **選択可能**（実装済み） |
+1 つのサイドパネル枠をワンクリックで相互に行き来できます。
+- **Gravity 管理パネル（`popup.html`）**: **タスク** / **AGY** / **状態** / **履歴** の 4 タブ＋設定から、Gemini Web の自動承認・稼働状態ダッシュボード・Antigravity 接続先設定・閲覧ページの資料抽出を操作できます。
+- **公式 Antigravity Remote Control（`https://antigravity.google.com/...`）**: Chrome 157 以降ではサイドパネル内に公式 Web アプリを直接表示し、Chrome 130〜156 環境では自動的に横並びのポップアップウィンドウ（または分割表示／別タブ）へフォールバックします。公式画面上部の **✦ ボタン**（会話固定アイコンの隣）または拡張アイコンの右クリックメニューから、いつでも Gravity 管理パネルへ戻れます。
 
 ## 主な機能
 
-- **完全バックグラウンド＆即時・冪等な自動承認（Turbo モード）**
-  - `page-bridge.js`（`document_start` / MAIN ワールド）が監視対象タブに対して可視状態（`visibilityState: "visible"` / `hasFocus: true`）および `requestAnimationFrame`・`IntersectionObserver`・`ResizeObserver` をエミュレートするため、タスクタブを一切フォアグラウンドに表示しなくても裏で会話同期・カード描画・自動承認が完結します。
-  - 共有 Web Lock と Service Worker のパルス連携により Chromium のバックグラウンドスロットリング（Intensive Wake Up Throttling）を回避し、遅延なく即時承認します。
-  - 承認リクエスト発生後に裏タブを開いた場合や、同一コマンドが複数回実行される場合、センシティブ／ネットワークアクセス確認カード（上に「拒否」・下に「許可」が並ぶ構成）でも、文言解決と時間窓つきリース・自動リトライにより冪等に［許可］を実行します。
-- **Chrome タブグループ管理と自動サスペンド除外**
-  - `Turbo` モードの会話タブはウィンドウごとの Chrome タブグループ（`Gemini 監視中` / ブルー）へ集約され、`chrome.tabs.update(tabId, { autoDiscardable: false })` により Chrome の自動サスペンド対象から除外されます（`Request Review` に戻すとグループ解除・`autoDiscardable: true` に復帰）。
-- **監視カード内ミニタイムライン＆縦タイムライン承認履歴**
-  - 監視カードから直近3件のミニタイムラインを展開でき、［承認履歴］タブでは直近最大 200 件を `時系列` / `会話ごと` / `結果ごと` でグルーピング・検索できます。
-- **多言語対応（英語 / 日本語）**
-  - Chrome 標準の `_locales/`（既定: `en`、日本語: `ja`）に対応しています。
-- **100% ローカル完結・外部送信なし**
-  - 設定・履歴はすべて `chrome.storage.local` / `chrome.storage.session` 内に保存され、外部サーバーへの送信や計測は一切行いません。詳細は [PRIVACY.md](PRIVACY.md) をご覧ください。
+### 1. Gemini Web 4段階 Permission 制御・完全バックグラウンド自動承認
+- **4段階モード**: `Request Review`（手動承認／既定）、`Default`（準備中）、`Auto`（準備中）、`⚡ Turbo`（指定した会話で有効な［許可］/［Allow］を即時・冪等に自動押下）。
+- **裏タブ完全稼働**: `page-bridge.js`（`MAIN` ワールド）と共有 Web Lock 連携により、対象タブを一度もフォアグラウンドに出さずにカード描画・自動承認が完結します。
+- **Chrome タブグループ保護**: `Turbo` タブを `Gemini 監視中` グループへ集約し、`autoDiscardable: false` でメモリセーバーの自動破棄から保護します。
 
-## インストール・ビルド手順
+### 2. 公式 Antigravity Remote Control 連携・ページ資料添付（`AGY`）
+- **Chrome タブごとの公式会話固定**: 公式画面の検索アイコン横にあるタブ型ボタンで、閲覧中タブに特定の Antigravity 会話を固定できます（統合版では固定解除時もサイドパネルが無効化されず管理パネルへスムーズに復帰します）。
+- **Google アカウント切り替え**: `https://antigravity.google.com/u/*/remote` タブの右クリック「このアカウントでサイドパネルを開く」から、別アカウントをセッション単位でサイドパネルへ引き継げます。
+- **Add Context ワンタッチ資料添付**: 閲覧中ページの本文 Markdown（Readability + Turndown 抽出、URL のクエリ／フラグメント秘匿）や表示範囲の PNG 画像を、公式 `Add context` メニューや右クリックメニューから直接添付・下書き挿入・コピーできます。
 
-### GitHub Releases から導入する場合（推奨）
-1. [GitHub Releases](https://github.com/kamihicouki/gemini-permissions/releases) から最新の `gemini-permissions-vX.Y.Z.zip` をダウンロードして展開します。
-2. Chrome で `chrome://extensions/` を開き、「デベロッパーモード」を ON にして「パッケージ化されていない拡張機能を読み込む」から展開したフォルダを選択します。
-
-### ソースからビルドする場合
-ソースコードを変更した場合は、`manifest.json` の `version` を上げたうえで以下を実行します。構文チェック・`build-info.json` 更新・`dist/<branch>/` 出力（`_locales/` を含む）に加え、ローカルに Google Drive の同期先が存在する場合は自動でミラー反映します。
+## ビルド・テスト手順
 
 ```bash
+node --test tests/*.test.mjs
 node publish-build.mjs
 ```
+
+`node publish-build.mjs` を実行すると、全 JS/MJS ファイルの構文検証・`build-info.json` 更新・`dist/<branch>/` へのバンドル出力（およびローカル Google Drive マウントが存在する場合は `repo/gemini-permissions/dist/<branch>/` へのミラー同期）が行われます。
 
 ## プライバシー・ライセンス
 
 - プライバシーポリシー: [PRIVACY.md](PRIVACY.md)
-- ライセンス: [MIT License](LICENSE)
+- Chrome Web Store 掲載・審査情報: [CHROMEWEBSTORE.md](CHROMEWEBSTORE.md)
+- ライセンス: [MIT License](LICENSE)（`vendor/` 配下に Readability [Apache-2.0] および Turndown [MIT] を同梱）
 - 免責事項: 本拡張機能は独立したオープンソースプロジェクトであり、Google LLC の公式製品ではありません。
