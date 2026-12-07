@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "version": "4.0.2",
+  "version": "4.0.3",
   "default_locale": "en",
   "description": "__MSG_extDescription__",
   "minimum_chrome_version": "130",
@@ -39,18 +39,6 @@
       ],
       "js": [
         "content.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://antigravity.google.com/*"
-      ],
-      "js": [
-        "agy/surface-bar.js"
-      ],
-      "css": [
-        "agy/surface-bar.css"
       ],
       "run_at": "document_idle"
     }

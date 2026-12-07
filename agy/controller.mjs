@@ -9,6 +9,7 @@ import {
   installAttachmentMessaging,
   officialHosts,
   registerComposer,
+  registerSurfaceBar,
   stageContext,
   stageImageMenu,
   stageMarkdownMenu
@@ -81,6 +82,7 @@ export async function activateGravityPanel({ tabId, initialTab } = {}) {
 }
 
 export async function activateAgyRemotePanel({ windowId, tabId, chooseAgain = false, screen } = {}) {
+  await registerSurfaceBar().catch(() => {});
   return requestLock(accountPanelLock, async () => {
     const saved = await chrome.storage.local.get(remoteLinkKey);
     const savedRemote = normalizeRemoteLink(saved[remoteLinkKey]);

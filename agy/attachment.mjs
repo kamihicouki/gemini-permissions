@@ -20,6 +20,8 @@ export const stageMarkdownMenu = 'stage-antigravity-markdown';
 export const stageImageMenu = 'stage-antigravity-image';
 export const composerScriptPath = 'agy/composer.js';
 export const composerStylePath = 'agy/composer-menu.css';
+export const surfaceBarScriptPath = 'agy/surface-bar.js';
+export const surfaceBarStylePath = 'agy/surface-bar.css';
 export const attachmentSettingsPath = 'agy/attachment-settings.html';
 
 let switchToGravityHandler = null;
@@ -37,7 +39,32 @@ export function sourceHost(value) {
   return url.protocol + '//' + url.hostname + '/*';
 }
 
+export async function registerSurfaceBar() {
+  return requestLock('agy-surface-bar-registration', async () => {
+    if (!chrome.scripting?.registerContentScripts) return false;
+    const id = 'agy-surface-bar';
+    const [existing] = await chrome.scripting.getRegisteredContentScripts({ ids: [id] }).catch(() => []);
+    const granted = await chrome.permissions.contains({ origins: [officialOrigin + '/*'] }).catch(() => false);
+    if (!granted) {
+      if (existing) await chrome.scripting.unregisterContentScripts({ ids: [id] }).catch(() => {});
+      return false;
+    }
+    const js = [surfaceBarScriptPath];
+    const css = [surfaceBarStylePath];
+    if (!existing) {
+      await chrome.scripting.registerContentScripts([{
+        id, matches: [officialOrigin + '/*'], js, css, allFrames: false,
+        runAt: 'document_idle', persistAcrossSessions: true,
+      }]);
+    } else if (existing.css?.join() !== css.join() || existing.js?.join() !== js.join()) {
+      await chrome.scripting.updateContentScripts([{ id, js, css }]);
+    }
+    return true;
+  });
+}
+
 export async function registerComposer() {
+  await registerSurfaceBar().catch(console.error);
   return requestLock('agy-composer-registration', async () => {
     const id = 'agy-context-composer';
     const [existing] = await chrome.scripting.getRegisteredContentScripts({ ids: [id] });
