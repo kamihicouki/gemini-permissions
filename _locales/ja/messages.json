@@ -1,14 +1,17 @@
 {
   "extName": {
-    "message": "Gemini Permissions",
+    "message": "Gemini Gravity in Chrome",
     "description": "拡張機能名"
   },
   "extDescription": {
-    "message": "Gemini Web のコマンド承認カードを4段階の権限モードとバックグラウンド自動承認で管理する Chrome サイドパネル拡張機能。",
+    "message": "Gemini Web の4段階自動承認と公式 Antigravity Remote Control・ページ資料添付を統合した Chrome サイドパネル拡張機能。",
     "description": "拡張機能の説明"
   },
   "tabWatch": {
-    "message": "監視"
+    "message": "タスク"
+  },
+  "tabAgy": {
+    "message": "AGY"
   },
   "tabLogs": {
     "message": "履歴"
@@ -155,7 +158,7 @@
     "message": "分類: なし"
   },
   "sortSidebar": {
-    "message": "並び: 本家サイドバー順"
+    "message": "並び: 本家サイドパネル順"
   },
   "sortRecent": {
     "message": "並び: 最新順"

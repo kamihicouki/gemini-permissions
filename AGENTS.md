@@ -1,30 +1,28 @@
-# AGENTS.md — Gemini Permissions
+# AGENTS.md — Gemini Gravity in Chrome
 
 - **リポジトリ**: `kamihicouki/gemini-permissions`
-- **種別**: Chrome 拡張機能（Manifest V3 / Side Panel）
-- **対象サイト**: `https://gemini.google.com/app/*`, `https://gemini.google.com/u/*/app/*`
+- **拡張機能名**: **Gemini Gravity in Chrome**（`v4.0.0`：`gemini-permissions` + `agy-in-chrome` 統合）
+- **種別**: Chrome 拡張機能（Manifest V3 / Dual-Surface Side Panel / ES Module Service Worker）
+- **対象サイト**:
+  - 既定: `https://gemini.google.com/app/*`, `https://gemini.google.com/u/*/app/*`
+  - 任意許可（AGY ワンタッチ連携有効時）: `https://antigravity.google.com/*`, `https://antigravity.static.usercontent.goog/*`, および利用者が許可した HTTP/HTTPS ページ
 
-## 権限モデルと実装計画（Antigravity Permissions 準拠）
+## 統合アーキテクチャ（v4.0.0）
 
-本プロジェクトは、Antigravity（AGY）の Permissions 設定になぞらえて、Gemini Web のコマンド承認カードに対する動作を次の 4 段階で定義・実装する方針とする。
-
-| モード | AGY での定義 | Gemini Web における位置づけ | 実装状況 |
-| :--- | :--- | :--- | :--- |
-| **Request Review** | Every command requires approval. | Gemini Web 標準の挙動（本拡張の自動承認がオフの状態） | **選択可能（デフォルト）** |
-| **Default** | Ask before sensitive operations. | 危険・センシティブな操作の前のみ確認を求め、安全な定型操作を通すモード | **UIグレーアウト（今後実装予定）** |
-| **Auto** | Automatically decide if commands run. | 端末内 Gemini Nano やルールに基づき実行可否を自動判断するモード | **UIグレーアウト（今後実装予定）** |
-| **Turbo** | Run all commands without restrictions. | 指定した会話で有効な［許可］/［Allow］ボタンを制限なく自動押下するモード | **選択可能（実装済み v2.3.x）** |
-
-## 現行アーキテクチャ
-
-- `manifest.json`: MV3 構成。権限は `sidePanel`, `alarms`, `scripting`, `storage`, `tabGroups`。
-- `page-bridge.js`: `document_start` / `MAIN` ワールドで稼働し、監視対象タブ（Turbo）が非表示（バックグラウンド）状態にあっても `document.hidden = false` / `visibilityState = "visible"` / `hasFocus() = true`、`visibilitychange`・`blur` 遮断、および `requestAnimationFrame`・`IntersectionObserver`・`ResizeObserver` のフォールバック駆動によって Gemini Web のストリーミング更新・仮想スクロール・コンポーネント描画を止めずに維持する。
-- `background.js`: 会話ごとの 4 モード設定（`mode: "review" | "default" | "auto" | "turbo"`）・一括停止（`masterPaused`）・承認履歴（`autoApprovalHistory`）の永続管理、時間窓つきの冪等リース＆リトライ排他制御、未オープン会話の裏タブ（非アクティブ通常タブ）自動起動、監視 ON タブの Chrome タブグループ（`Gemini 監視中`）管理と自動サスペンド除外（`autoDiscardable: false`）、開発版ローカル自動更新を担当。
-- `content.js`: 承認カード（通常カードおよび「拒否が上・許可が下」のセンシティブ／ネットワーク確認カード）を文言ベースで正確に識別し、通しカードインデックスによる衝突回避と Pointer/Mouse/Click イベント送出・未確認時自動リトライで冪等に［許可］を押下する。
-- `popup.html` / `popup.css` / `popup.js`: Gemini App（Material 3）踏襲のサイドパネル UI（タイトルバーのバージョンピル＋自動更新ポップオーバー、各会話カードの 4 モード選択ピル＋M3 ポップオーバーメニュー、監視対象／承認履歴タブ、手動承認・Gemini Nano 補助判定）。
+- `manifest.json`: MV3 構成（`minimum_chrome_version: "130"`）。Service Worker は `"service_worker": "background.js", "type": "module"`。必須権限は `sidePanel`, `alarms`, `scripting`, `storage`, `tabGroups`, `activeTab`, `contextMenus`, `clipboardWrite`。任意権限として `optional_permissions: ["tabs"]` および `optional_host_permissions: ["https://*/*", "http://*/*"]`。
+- `background.js`: Gemini Web 会話ごとの 4 モード設定（`review` / `default` / `auto` / `turbo`）・裏タブ自動承認リース・`Gemini 監視中` タブグループ保護・ローカル開発ビルド自動更新に加え、`agy/controller.mjs` を `import` してデュアルサーフェス Side Panel を統合制御する。
+- `page-bridge.js` / `content.js`: Gemini Web 上のバックグラウンド描画維持（`MAIN` ワールド）と承認カード冪等クリック。
+- `popup.html` / `popup.css` / `popup.js`: Material 3 踏襲の 4 タブ構成（`タスク` / `AGY` / `状態` / `履歴` ＋ ヘッダー歯車 `設定` ＋ ヘッダー右上 AGY パネル切替ボタン）。旧 `agy-in-chrome/panel.html` の接続先保存・表示方式選択・資料抽出・ワンタッチ連携許可を `AGY` タブへ完全統合。
+- `agy/` モジュール群:
+  - `agy/controller.mjs`: `popup.html` と公式 `https://antigravity.google.com/...` の Side Panel 双方向切替、拡張アイコン／右クリックメニュー制御、`popup.js` 向け状態・資料抽出 RPC。
+  - `agy/remote.mjs`: 公式 Remote Control URL 検証、別窓／分割／タブ起動、Chrome 157 未満での外部 URL サイドパネル非対応時の自動別窓フォールバック。
+  - `agy/pins.mjs`: Chrome タブ単位の公式会話固定。固定解除時も `enabled: true` を維持して Gravity パネルへの切り替え不能を防ぐ。
+  - `agy/attachment.mjs` / `agy/context.mjs` / `agy/markdown.mjs` / `vendor/*`: 動的 Content Script 登録、Readability + Turndown によるページ本文 Markdown 抽出、表示範囲 PNG キャプチャ、時間窓つき添付リース。
+  - `agy/composer.js` / `agy/composer-menu.css`: 公式 Antigravity Remote Control 画面へのタブ固定ボタン・**✦ Gravity 管理パネル復帰ボタン**・`Add context` 添付メニュー・マイク権限案内の注入。
+  - `agy/attachment-settings.html` / `agy/attachment-settings.mjs` / `agy/panel.css`: サイト別・一括読み取り許可と接続フレーム診断ページ。
 
 ## 開発・ビルド・検証ルール
 
-1. ソースを変更したら `manifest.json` の `version` を上げ、`node publish-build.mjs` を実行する。これにより構文チェック・`build-info.json` 更新・ブランチ別の最新拡張ビルド出力（`dist/<branch>/`、`dist/` は `.gitignore` 対象）および Google Drive マウント先（`repo/gemini-permissions/dist/<branch>/`）へのミラー出力が行われる。
-2. `manifest.json` の `permissions` / `host_permissions` / `content_scripts.matches` は安易に増やさない（開発版自動更新が権限増加を検知して保留するため）。
-3. 変更後は隔離プロファイルの Chromium 実機 E2E テストで、非表示タブの完全バックグラウンド承認・途中オープン時の冪等承認・センシティブカード対応・4 モード UI・タブグループ制御に回帰がないことを確認する。
+1. ソースを変更したら `manifest.json` の `version` を上げ、`node --test tests/*.test.mjs` で全単体テストを通過させたうえで `node publish-build.mjs` を実行する。
+2. `publish-build.mjs` は全 `.js` / `.mjs` の構文チェック・`build-info.json` 更新・`dist/<safe-branch>/` 出力（`_locales/`, `icons/`, `agy/`, `vendor/` を含む、最後に `build-info.json` を書き出し）・Google Drive `repo/gemini-permissions/dist/<safe-branch>/` ミラーを行う。
+3. `manifest.json` の権限を増やす変更を行った直後の 1 回のみ、`addsChromeAccess()` により自動リロードが保留されるため `chrome://extensions` で手動更新する。

@@ -34,33 +34,35 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Syntax-check & verify manifest version
+      - name: Syntax-check, run unit tests & verify manifest version
         run: |
-          node -e '
-            const fs = require("node:fs");
+          node --input-type=module -e '
+            import fs from "node:fs";
             const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
             if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(m.version)) {
               throw new Error("Invalid 3-digit version in manifest.json: " + m.version);
             }
             console.log("Verified manifest version:", m.version);
           '
-          for f in background.js page-bridge.js content.js popup.js scripts/cws-publish.mjs; do
+          for f in background.js page-bridge.js content.js popup.js agy/*.mjs agy/*.js scripts/cws-publish.mjs; do
             node --check "$f"
           done
+          node --test tests/*.test.mjs
 
       - name: Build clean Chrome Web Store ZIP
         id: pkg
         run: |
-          VERSION=$(node -p 'JSON.parse(require("node:fs").readFileSync("manifest.json","utf8")).version')
-          ZIP_NAME="gemini-permissions-v${VERSION}.zip"
+          VERSION=$(node --input-type=module -e 'import fs from "node:fs"; console.log(JSON.parse(fs.readFileSync("manifest.json","utf8")).version)')
+          ZIP_NAME="gemini-gravity-in-chrome-v${VERSION}.zip"
           STAGE_DIR="store-pkg"
           rm -rf "$STAGE_DIR" "$ZIP_NAME"
           mkdir -p "$STAGE_DIR"
           for f in manifest.json background.js page-bridge.js content.js popup.html popup.css popup.js; do
             cp "$f" "$STAGE_DIR/"
           done
-          if [ -d "_locales" ]; then cp -R "_locales" "$STAGE_DIR/"; fi
-          if [ -d "icons" ]; then cp -R "icons" "$STAGE_DIR/"; fi
+          for d in _locales icons agy vendor; do
+            if [ -d "$d" ]; then cp -R "$d" "$STAGE_DIR/"; fi
+          done
           (cd "$STAGE_DIR" && zip -r "../${ZIP_NAME}" .)
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
@@ -68,7 +70,7 @@ jobs:
       - name: Upload ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gemini-permissions-v${{ steps.pkg.outputs.version }}
+          name: gemini-gravity-in-chrome-v${{ steps.pkg.outputs.version }}
           path: ${{ steps.pkg.outputs.zip_name }}
 
       - name: Create or update GitHub Release
@@ -81,7 +83,7 @@ jobs:
           else
             gh release create "$TAG" "${{ steps.pkg.outputs.zip_name }}" \
               --target "${{ github.sha }}" \
-              --title "Gemini Permissions ${TAG}" \
+              --title "Gemini Gravity in Chrome ${TAG}" \
               --generate-notes
           fi
 

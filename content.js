@@ -2428,7 +2428,7 @@
       return true;
     }
     if (message?.source === "command-approval-popup" && message.type === "approve-from-panel" &&
-        sender.url === chrome.runtime.getURL("popup.html")) {
+        typeof sender.url === "string" && sender.url.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html")) {
       respond(approveFromPanel(message));
       return;
     }
