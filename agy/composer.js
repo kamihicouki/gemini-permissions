@@ -140,21 +140,6 @@
     return chip;
   }
 
-  async function switchToGravityPanel() {
-    try {
-      const result = await chrome.runtime.sendMessage({
-        type: 'agy-context',
-        action: 'switch-to-gravity',
-        targetTab: 'watch'
-      });
-      if (!result?.ok) {
-        report(result?.error ?? 'Gemini Gravity パネルへ切り替えられませんでした。', true);
-      }
-    } catch (error) {
-      report(error.message, true);
-    }
-  }
-
   async function toggleConversationPin() {
     if (pinBusy) return;
     const editor = conversationEditor();
@@ -211,64 +196,29 @@
         svg.append(path);
         button.append(svg);
 
-        const gravityButton = document.createElement('button');
-        gravityButton.type = 'button';
-        gravityButton.className = 'agy-gravity-toggle';
-        gravityButton.setAttribute('aria-label', 'Gemini Gravity 管理パネルへ切替');
-        const gSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        gSvg.setAttribute('viewBox', '0 0 24 24');
-        gSvg.setAttribute('aria-hidden', 'true');
-        const gPath = document.createElementNS(gSvg.namespaceURI, 'path');
-        gPath.setAttribute('d', 'M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z');
-        gSvg.append(gPath);
-        gravityButton.append(gSvg);
-
         const tip = document.createElement('span');
         tip.className = 'agy-pin-tip';
         tip.setAttribute('aria-hidden', 'true');
 
-        const showPinHint = () => {
-          if (pinUI?.pinHint) tip.textContent = pinUI.pinHint;
-        };
-        const showGravityHint = () => {
-          tip.textContent = 'Gemini Gravity 管理パネルへ切替';
-        };
-
-        button.addEventListener('pointerenter', showPinHint);
-        button.addEventListener('focus', showPinHint);
-        gravityButton.addEventListener('pointerenter', showGravityHint);
-        gravityButton.addEventListener('focus', showGravityHint);
-
         button.addEventListener('click', event => {
           if (event.isTrusted) void toggleConversationPin();
         });
-        gravityButton.addEventListener('click', event => {
-          if (event.isTrusted) void switchToGravityPanel();
+        button.addEventListener('keydown', event => {
+          if (event.key === 'Escape') group.dataset.dismissed = 'true';
         });
-        for (const ctrl of [button, gravityButton]) {
-          ctrl.addEventListener('keydown', event => {
-            if (event.key === 'Escape') group.dataset.dismissed = 'true';
-          });
-          ctrl.addEventListener('blur', () => { delete group.dataset.dismissed; });
-        }
-        group.addEventListener('pointerleave', () => {
-          delete group.dataset.dismissed;
-          showPinHint();
-        });
+        group.addEventListener('pointerleave', () => { delete group.dataset.dismissed; });
+        button.addEventListener('blur', () => { delete group.dataset.dismissed; });
 
-        group.append(button, gravityButton, tip);
+        group.append(button, tip);
         search.after(group);
-        pinUI = { group, button, gravityButton, tip, search, pinHint: '' };
+        pinUI = { group, button, tip, search };
       }
       const pressed = state?.ok ? Boolean(state.pinned) : Boolean(view.pinToken);
       pinUI.view = view;
       if (pinUI.button.disabled === Boolean(state?.ready)) pinUI.button.disabled = !state?.ready;
       const hint = state?.ready ? (pressed ? 'このタブの固定を解除' : 'このタブに固定')
         : state?.error ?? '固定する公式会話を開いてください。';
-      pinUI.pinHint = hint;
-      if (document.activeElement !== pinUI.gravityButton && !pinUI.gravityButton.matches(':hover')) {
-        if (pinUI.tip.textContent !== hint) pinUI.tip.textContent = hint;
-      }
+      if (pinUI.tip.textContent !== hint) pinUI.tip.textContent = hint;
       if (pinUI.button.getAttribute('aria-pressed') !== String(pressed)) {
         pinUI.button.setAttribute('aria-pressed', String(pressed));
       }

@@ -47,10 +47,9 @@ const requestLock = (name, callback) =>
 export const agyPanelChannel = 'gemini-gravity-agy';
 export const gravityInitialTabKey = 'gravityInitialUiTab';
 
-const openGravityMenuId = 'open-gravity-panel';
-const openAgyRemoteMenuId = 'open-agy-remote-panel';
+const toggleSurfaceMenuId = 'toggle-gravity-surface-menu';
+const openAgySettingsMenuId = 'open-agy-settings-menu';
 const accountMenuId = 'open-antigravity-account-panel';
-const contextMenuId = 'page-context';
 const copySelectionId = 'copy-antigravity-selection';
 const copyViewportId = 'copy-antigravity-viewport';
 const saveFileId = 'save-antigravity-file';
@@ -251,13 +250,13 @@ async function readAgyDiagnosticsState(windowId) {
 export async function createAgyContextMenus() {
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({
-    id: openGravityMenuId,
-    title: '← Gemini Gravity 管理パネルへ戻る',
+    id: toggleSurfaceMenuId,
+    title: 'Gravity ⇄ Antigravity を切替',
     contexts: ['action']
   });
   chrome.contextMenus.create({
-    id: openAgyRemoteMenuId,
-    title: 'Antigravity 公式サイドパネルを開く',
+    id: openAgySettingsMenuId,
+    title: 'Antigravity 連携設定・診断',
     contexts: ['action']
   });
   chrome.contextMenus.create({
@@ -265,16 +264,6 @@ export async function createAgyContextMenus() {
     title: 'このアカウントでサイドパネルを開く',
     contexts: ['page', 'action'],
     documentUrlPatterns: ['https://antigravity.google.com/u/*/remote', 'https://antigravity.google.com/u/*/'],
-  });
-  chrome.contextMenus.create({
-    id: contextMenuId,
-    title: '接続先・資料プレビュー (AGY タブ)',
-    contexts: ['action']
-  });
-  chrome.contextMenus.create({
-    id: attachmentSetupMenu,
-    title: 'ワンタッチ連携の設定・診断',
-    contexts: ['action']
   });
 
   const documentUrlPatterns = ['http://*/*', 'https://*/*'];
@@ -362,18 +351,23 @@ export function installAgyController() {
   });
 
   chrome.contextMenus.onClicked.addListener(async ({ menuItemId, pageUrl }, tab) => {
-    if (menuItemId === openGravityMenuId) {
+    if (menuItemId === toggleSurfaceMenuId) {
       if (tab?.windowId != null) {
         void chrome.sidePanel.open({ windowId: tab.windowId }).catch(console.error);
       }
-      await activateGravityPanel({ tabId: tab?.id });
+      const { surface } = await getSurfacePreference();
+      if (surface === 'agy') {
+        await activateGravityPanel({ tabId: tab?.id });
+      } else {
+        await activateAgyRemotePanel({ windowId: tab?.windowId, tabId: tab?.id });
+      }
       return;
     }
-    if (menuItemId === openAgyRemoteMenuId) {
+    if (menuItemId === openAgySettingsMenuId) {
       if (tab?.windowId != null) {
         void chrome.sidePanel.open({ windowId: tab.windowId }).catch(console.error);
       }
-      await activateAgyRemotePanel({ windowId: tab?.windowId, tabId: tab?.id });
+      await activateGravityPanel({ tabId: tab?.id, initialTab: 'settings' });
       return;
     }
     if (tab?.id == null) return;
@@ -404,15 +398,7 @@ export function installAgyController() {
       await savePageContext(tab);
       return;
     }
-    if (menuItemId === contextMenuId && tab.windowId != null) {
-      try {
-        const opened = chrome.sidePanel.open({ windowId: tab.windowId });
-        await activateGravityPanel({ tabId: tab.id, initialTab: 'agy' });
-        await opened;
-      } catch (error) {
-        console.error('Could not open AGY tab in the side panel', error);
-      }
-    }
+
   });
 
 

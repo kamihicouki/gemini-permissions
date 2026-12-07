@@ -611,9 +611,6 @@ const quotaAutoResumeSwitch = document.querySelector("#quota-auto-resume");
 const resumeModeBtns = Array.from(document.querySelectorAll("[data-resume-mode]"));
 const resumePromptWrap = document.querySelector("#resume-prompt-wrap");
 const quotaResumePromptInput = document.querySelector("#quota-resume-prompt");
-const tabAgyBtn = document.querySelector("#tab-agy");
-const tabAgyBadge = document.querySelector("#tab-agy-badge");
-const panelAgy = document.querySelector("#panel-agy");
 const switchAgyPanelBtn = document.querySelector("#switch-agy-panel-btn");
 const tabDashboardBtn = document.querySelector("#tab-dashboard");
 const tabDashboardBadge = document.querySelector("#tab-dashboard-badge");
@@ -1121,27 +1118,23 @@ function setUiTab(tab) {
   if (tab !== "settings") uiState.prevNonSettingsTab = tab;
   uiState.activeTab = tab;
   const isWatch = tab === "watch";
-  const isAgy = tab === "agy";
   const isDashboard = tab === "dashboard";
   const isLogs = tab === "logs";
   const isSettings = tab === "settings";
   panelWatch.hidden = !isWatch;
-  if (panelAgy) panelAgy.hidden = !isAgy;
   if (panelDashboard) panelDashboard.hidden = !isDashboard;
   panelLogs.hidden = !isLogs;
   if (panelSettings) panelSettings.hidden = !isSettings;
   tabWatchBtn.classList.toggle("is-active", isWatch);
-  tabAgyBtn?.classList.toggle("is-active", isAgy);
   tabDashboardBtn?.classList.toggle("is-active", isDashboard);
   tabLogsBtn.classList.toggle("is-active", isLogs);
   tabSettingsBtn?.classList.toggle("is-active", isSettings);
   tabWatchBtn.setAttribute("aria-selected", String(isWatch));
-  tabAgyBtn?.setAttribute("aria-selected", String(isAgy));
   tabDashboardBtn?.setAttribute("aria-selected", String(isDashboard));
   tabLogsBtn.setAttribute("aria-selected", String(isLogs));
   tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
   if (isDashboard) renderDashboardTab();
-  if (isAgy && typeof refreshAgyState === "function") void refreshAgyState();
+  if (isSettings && typeof refreshAgyState === "function") void refreshAgyState();
 }
 
 
@@ -3151,7 +3144,6 @@ async function pollWatchedConversations() {
 }
 
 tabWatchBtn.addEventListener("click", () => setUiTab("watch"));
-tabAgyBtn?.addEventListener("click", () => setUiTab("agy"));
 tabDashboardBtn?.addEventListener("click", () => setUiTab("dashboard"));
 tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
 tabSettingsBtn?.addEventListener("click", () => setUiTab(uiState.activeTab === "settings" ? (uiState.prevNonSettingsTab || "watch") : "settings"));
@@ -4358,7 +4350,7 @@ document.addEventListener("pointerdown", hideRichTooltip, true);
 window.addEventListener("scroll", hideRichTooltip, true);
 
 
-// ==================== v4.0.0: Antigravity Remote Control (AGY Tab & Dual-Surface Switcher) ====================
+// ==================== v4.1.0: Antigravity Remote Control (Settings & Dual-Surface Switcher) ====================
 const agyPanelChannel = "gemini-gravity-agy";
 const agyComposerPermRequest = {
   origins: ["https://antigravity.google.com/*", "https://antigravity.static.usercontent.goog/*"],
@@ -4416,27 +4408,13 @@ function renderAgyState(state) {
   const stagedBox = document.querySelector("#agy-staged-box");
   const stagedText = document.querySelector("#agy-staged-text");
   const diagList = document.querySelector("#agy-diag-list");
-  const allowComposerBtn = document.querySelector("#agy-perm-allow-composer");
-  const allowSitesBtn = document.querySelector("#agy-perm-allow-sites");
+  const composerSwitch = document.querySelector("#agy-perm-composer-switch");
+  const sitesSwitch = document.querySelector("#agy-perm-sites-switch");
   const clickModeBtns = document.querySelectorAll("[data-agy-click-mode]");
 
   const perms = state.permissions || {};
-  if (tabAgyBadge) {
-    if (state.staged) {
-      tabAgyBadge.hidden = false;
-      tabAgyBadge.textContent = "＋";
-    } else if (perms.composerReady) {
-      tabAgyBadge.hidden = false;
-      tabAgyBadge.textContent = "ON";
-    } else {
-      tabAgyBadge.hidden = true;
-    }
-  }
-
   if (connChip) {
-    connChip.textContent = perms.composerReady
-      ? (perms.allSites ? "ワンタッチ＋全サイト有効" : "ワンタッチ連携有効")
-      : "基本モード";
+    connChip.textContent = perms.composerReady ? "連携中" : "基本";
     connChip.classList.toggle("is-ready", Boolean(perms.composerReady));
   }
 
@@ -4464,6 +4442,13 @@ function renderAgyState(state) {
     btn.setAttribute("aria-pressed", String(active));
   }
 
+  if (composerSwitch) {
+    composerSwitch.setAttribute("aria-checked", String(Boolean(perms.composerReady)));
+  }
+  if (sitesSwitch) {
+    sitesSwitch.setAttribute("aria-checked", String(Boolean(perms.allSites)));
+  }
+
   if (stagedBox && stagedText) {
     stagedBox.hidden = !state.staged;
     if (state.staged) {
@@ -4480,8 +4465,8 @@ function renderAgyState(state) {
       return `${label}: ${desc}${counts}`;
     };
     const items = [
-      `公式パネル連携 (tabs + 2オリジン): ${perms.composerReady ? "有効" : "未許可"}`,
-      `全 HTTP/HTTPS サイト読み取り一括許可: ${perms.allSites ? "許可済み" : "サイト別 / 右クリック"}`,
+      `公式パネル連携: ${perms.composerReady ? "有効" : "未許可"}`,
+      `全サイト読み取り一括許可: ${perms.allSites ? "許可済み" : "サイト別 / 右クリック"}`,
       fmtObs(state.observations?.outer, "外側フレーム"),
       fmtObs(state.observations?.renderer, "入力フレーム")
     ];
@@ -4491,9 +4476,6 @@ function renderAgyState(state) {
       return li;
     }));
   }
-
-  if (allowComposerBtn) allowComposerBtn.hidden = Boolean(perms.composerReady);
-  if (allowSitesBtn) allowSitesBtn.hidden = Boolean(perms.allSites);
 }
 
 async function refreshAgyState() {
@@ -4532,7 +4514,6 @@ async function openAgyRemoteMode(mode, chooseAgain = false) {
 switchAgyPanelBtn?.addEventListener("click", () => {
   void openAgyRemoteMode("panel", false);
 });
-
 document.querySelector("#agy-launch-panel")?.addEventListener("click", () => {
   void openAgyRemoteMode("panel", false);
 });
@@ -4594,6 +4575,57 @@ for (const btn of document.querySelectorAll("[data-agy-click-mode]")) {
   });
 }
 
+document.querySelector("#agy-perm-composer-switch")?.addEventListener("click", async (event) => {
+  if (!event.isTrusted) return;
+  const sw = event.currentTarget;
+  const currentlyOn = sw.getAttribute("aria-checked") === "true";
+  const statusEl = document.querySelector("#agy-perm-status");
+  setAgyFeedback(statusEl, "");
+  try {
+    if (currentlyOn) {
+      await chrome.permissions.remove(agyComposerPermRequest).catch(() => {});
+      const res = await sendAgyAction("sync-composer");
+      if (res?.state) renderAgyState(res.state);
+      setAgyFeedback(statusEl, "公式パネル連携をオフにしました。");
+    } else {
+      const granted = await chrome.permissions.request(agyComposerPermRequest);
+      if (!granted) {
+        setAgyFeedback(statusEl, "許可がキャンセルされました。");
+        return;
+      }
+      const res = await sendAgyAction("sync-composer");
+      if (res?.state) renderAgyState(res.state);
+      setAgyFeedback(statusEl, "公式パネル連携が有効になりました。");
+    }
+  } catch {
+    void sendAgyAction("open-attachment-settings").catch(() => {});
+  }
+});
+
+document.querySelector("#agy-perm-sites-switch")?.addEventListener("click", async (event) => {
+  if (!event.isTrusted) return;
+  const sw = event.currentTarget;
+  const currentlyOn = sw.getAttribute("aria-checked") === "true";
+  const statusEl = document.querySelector("#agy-perm-status");
+  setAgyFeedback(statusEl, "");
+  try {
+    if (currentlyOn) {
+      await chrome.permissions.remove(agyAllSitesPermRequest).catch(() => {});
+      await refreshAgyState();
+      setAgyFeedback(statusEl, "全サイト一括許可を解除しました（サイト別許可に戻ります）。");
+    } else {
+      const granted = await chrome.permissions.request(agyAllSitesPermRequest);
+      await refreshAgyState();
+      setAgyFeedback(
+        statusEl,
+        granted ? "全 HTTP/HTTPS サイトの資料読み取りを一括許可しました。" : "一括許可を見送りました。"
+      );
+    }
+  } catch {
+    void sendAgyAction("open-attachment-settings").catch(() => {});
+  }
+});
+
 async function runPopupContextCapture(format, includeViewport) {
   const preview = document.querySelector("#agy-context-preview");
   const copyBtn = document.querySelector("#agy-copy-context");
@@ -4608,11 +4640,7 @@ async function runPopupContextCapture(format, includeViewport) {
     if (copyBtn) copyBtn.hidden = false;
     setAgyFeedback(statusEl, "資料を取得しました。内容を確認してコピーできます。");
   } catch (error) {
-    setAgyFeedback(
-      statusEl,
-      `${error.message}（未許可のサイトでは拡張アイコンクリック後、または一括許可後に取得できます）`,
-      true
-    );
+    setAgyFeedback(statusEl, error.message, true);
   }
 }
 
@@ -4651,52 +4679,12 @@ document.querySelector("#agy-copy-context")?.addEventListener("click", async () 
   if (!preview?.value?.trim()) return;
   try {
     await navigator.clipboard.writeText(preview.value);
-    setAgyFeedback(statusEl, "クリップボードにコピーしました。公式会話の入力欄に貼り付けてください。");
+    setAgyFeedback(statusEl, "クリップボードにコピーしました。");
   } catch {
     preview.focus();
     preview.select();
-    setAgyFeedback(statusEl, "自動コピーできませんでした。選択テキストを手動でコピーしてください。", true);
+    setAgyFeedback(statusEl, "自動コピーできませんでした。手動でコピーしてください。", true);
   }
-});
-
-document.querySelector("#agy-perm-allow-composer")?.addEventListener("click", async (event) => {
-  if (!event.isTrusted) return;
-  const statusEl = document.querySelector("#agy-perm-status");
-  setAgyFeedback(statusEl, "");
-  try {
-    const granted = await chrome.permissions.request(agyComposerPermRequest);
-    if (!granted) {
-      setAgyFeedback(statusEl, "許可がキャンセルされました。");
-      return;
-    }
-    const res = await sendAgyAction("sync-composer");
-    if (res?.state) renderAgyState(res.state);
-    setAgyFeedback(statusEl, "公式パネル連携が有効になりました。公式 AGY パネルへ切り替えると反映されます。");
-  } catch {
-    void sendAgyAction("open-attachment-settings").catch(() => {});
-  }
-});
-
-document.querySelector("#agy-perm-allow-sites")?.addEventListener("click", async (event) => {
-  if (!event.isTrusted) return;
-  const statusEl = document.querySelector("#agy-perm-status");
-  setAgyFeedback(statusEl, "");
-  try {
-    const granted = await chrome.permissions.request(agyAllSitesPermRequest);
-    await refreshAgyState();
-    setAgyFeedback(
-      statusEl,
-      granted ? "全 HTTP/HTTPS サイトの資料読み取りを一括許可しました。" : "一括許可を見送りました（サイト別許可で利用できます）。"
-    );
-  } catch {
-    void sendAgyAction("open-attachment-settings").catch(() => {});
-  }
-});
-
-document.querySelector("#agy-open-settings-tab")?.addEventListener("click", () => {
-  void sendAgyAction("open-attachment-settings").catch((err) => {
-    setAgyFeedback(document.querySelector("#agy-perm-status"), err.message, true);
-  });
 });
 
 document.querySelector("#agy-refresh-state")?.addEventListener("click", () => {
@@ -4704,17 +4692,13 @@ document.querySelector("#agy-refresh-state")?.addEventListener("click", () => {
 });
 
 void (async () => {
-  if (location.hash === "#agy") {
-    setUiTab("agy");
-  } else {
-    try {
-      const initial = await sendAgyAction("consume-initial-tab");
-      if (initial?.tab && ["watch", "agy", "dashboard", "logs", "settings"].includes(initial.tab)) {
-        setUiTab(initial.tab);
-      }
-    } catch {
-      // ignore startup race
+  try {
+    const initial = await sendAgyAction("consume-initial-tab");
+    if (initial?.tab && ["watch", "dashboard", "logs", "settings"].includes(initial.tab)) {
+      setUiTab(initial.tab);
     }
+  } catch {
+    // ignore startup race
   }
   await refreshAgyState();
 })();

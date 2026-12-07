@@ -14,10 +14,10 @@
         <svg class="g-sparkle" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
         </svg>
-        <h1>Gemini Gravity in Chrome</h1>
+        <h1>Gemini Gravity</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" data-tip-title="バージョンと自動更新設定" data-tip-sub="クリックしてローカルビルドの自動更新を確認">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v4.0.3</span>
+          <span id="dev-version-label">v4.1.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -25,7 +25,7 @@
       </div>
 
       <div class="g-header-actions">
-        <button id="switch-agy-panel-btn" type="button" class="g-icon-action-btn" aria-label="Antigravity Remote Control へ切替" data-tip-title="Antigravity 公式パネルへ切替" data-tip-sub="サイドパネルを Antigravity Remote Control に切替 (Chrome 157+)">
+        <button id="switch-agy-panel-btn" type="button" class="g-icon-action-btn" aria-label="Antigravity Remote Control へ切替" data-tip-title="Antigravity 公式パネルへ切替" data-tip-sub="Antigravity Remote Control へ切替 (⌥⇧G でいつでも往復)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2.5"/>
             <line x1="14" y1="3" x2="14" y2="21"/>
@@ -45,7 +45,7 @@
           </svg>
           <span id="auto-approval-master-label" class="g-sr-only" data-i18n="masterPause">一時停止</span>
         </button>
-        <button id="tab-settings" type="button" role="tab" aria-selected="false" aria-label="設定" class="g-icon-action-btn" data-tip-title="設定" data-tip-sub="1タブ管理・Desktop App URL・通知音・自動更新">
+        <button id="tab-settings" type="button" role="tab" aria-selected="false" aria-label="設定" class="g-icon-action-btn" data-tip-title="設定" data-tip-sub="Antigravity 連携・1タブ管理・Desktop App・通知音">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -55,7 +55,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.0.3</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.1.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -79,15 +79,11 @@
       </div>
     </div>
 
-    <!-- v4.0.3: 4セグメントタブ（タスク / AGY / 状態 / 履歴）＋設定はヘッダー歯車へ集約 -->
-    <div class="g-seg-tabs g-seg-tabs-4" role="tablist" aria-label="表示切替">
+    <!-- v4.1.0: 3セグメントタブ（タスク / 状態 / 履歴）＋AGY＆設定はヘッダーアイコンへ集約 -->
+    <div class="g-seg-tabs g-seg-tabs-3" role="tablist" aria-label="表示切替">
       <button id="tab-watch" type="button" role="tab" aria-selected="true" class="g-seg-tab is-active">
         <span data-i18n="tabWatch">タスク</span>
         <span id="tab-watch-badge" class="g-tab-badge">0</span>
-      </button>
-      <button id="tab-agy" type="button" role="tab" aria-selected="false" class="g-seg-tab">
-        <span data-i18n="tabAgy">AGY</span>
-        <span id="tab-agy-badge" class="g-tab-badge" hidden>ON</span>
       </button>
       <button id="tab-dashboard" type="button" role="tab" aria-selected="false" class="g-seg-tab">
         <span data-i18n="tabDashboard">状態</span>
@@ -101,94 +97,6 @@
   </header>
 
   <main class="g-main">
-    <!-- ==================== AGY タブ（Antigravity Remote Control & ページ資料連携） ==================== -->
-    <section id="panel-agy" role="tabpanel" aria-labelledby="tab-agy" class="g-tab-panel" hidden>
-      <section class="g-card g-agy-card" aria-labelledby="agy-hero-title">
-        <div class="g-card-head">
-          <h2 id="agy-hero-title">Antigravity Remote Control</h2>
-          <span id="agy-conn-chip" class="g-agy-status-chip">確認中</span>
-        </div>
-        <p class="g-agy-desc">Desktop と同じ Google アカウントで公式 Remote Control を開きます。公式画面の右上 ✦ ボタン、または拡張アイコンの右クリックからいつでもこの管理画面へ戻れます。</p>
-        <div id="agy-target-url" class="g-agy-url-pill" title="現在の接続先 URL">https://antigravity.google.com/</div>
-        <button id="agy-launch-panel" type="button" class="g-agy-primary-btn">このサイドパネルを公式 AGY に切替 ↗</button>
-        <div class="g-agy-grid-actions">
-          <button id="agy-launch-split" type="button" class="g-mini-btn">分割表示</button>
-          <button id="agy-launch-tab" type="button" class="g-mini-btn">別タブ</button>
-          <button id="agy-launch-window" type="button" class="g-mini-btn">別ウィンドウ</button>
-          <button id="agy-launch-choose" type="button" class="g-mini-btn">接続先を選び直す</button>
-        </div>
-        <p id="agy-launch-feedback" class="g-agy-feedback" role="status" hidden></p>
-      </section>
-
-      <section class="g-card g-agy-card" aria-labelledby="agy-link-title">
-        <div class="g-card-head">
-          <h2 id="agy-link-title">接続先リンク ＆ アイコン動作</h2>
-        </div>
-        <form id="agy-remote-form" class="g-agy-form" novalidate>
-          <label for="agy-remote-input" class="g-usage-box-title">公式の端末・会話リンク（任意）</label>
-          <input id="agy-remote-input" type="url" class="g-agy-input" placeholder="https://antigravity.google.com/r/…" maxlength="2048">
-          <div class="g-agy-inline-actions">
-            <button id="agy-remote-save" type="submit" class="g-mini-btn gd-btn-primary">接続先を保存</button>
-            <button id="agy-remote-clear" type="button" class="g-mini-btn" hidden>保存を解除</button>
-          </div>
-          <p id="agy-remote-feedback" class="g-agy-feedback" role="status" hidden></p>
-        </form>
-
-        <div id="agy-account-row" class="g-agy-account-box" hidden>
-          <span id="agy-account-label" class="g-agy-account-text"></span>
-          <button id="agy-account-reset" type="button" class="g-mini-btn">解除</button>
-        </div>
-
-        <div class="g-agy-click-pref">
-          <div class="g-usage-box-title">拡張アイコン左クリック時の既定画面</div>
-          <div class="g-delete-sec-pills" role="group" aria-label="アイコンクリック時の既定画面">
-            <button type="button" data-agy-click-mode="last" class="g-chip-btn is-active">前回の画面</button>
-            <button type="button" data-agy-click-mode="gravity" class="g-chip-btn">Gravity 管理</button>
-            <button type="button" data-agy-click-mode="agy" class="g-chip-btn">AGY 公式</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="g-card g-agy-card" aria-labelledby="agy-context-title">
-        <div class="g-card-head">
-          <h2 id="agy-context-title">このページの資料取得・待機</h2>
-        </div>
-        <div id="agy-staged-box" class="g-agy-staged-box" hidden>
-          <span id="agy-staged-text"></span>
-        </div>
-        <div class="g-usage-box-title">プレビュー抽出（確認してコピー）</div>
-        <div class="g-agy-grid-actions">
-          <button id="agy-capture-selection" type="button" class="g-mini-btn">選択テキスト</button>
-          <button id="agy-capture-viewport" type="button" class="g-mini-btn">表示領域も含める</button>
-          <button id="agy-capture-markdown" type="button" class="g-mini-btn">記事 Markdown</button>
-        </div>
-        <div class="g-usage-box-title">公式 Add Context 用にステージング待機</div>
-        <div class="g-agy-inline-actions">
-          <button id="agy-stage-markdown" type="button" class="g-mini-btn">＋ 本文を待機</button>
-          <button id="agy-stage-image" type="button" class="g-mini-btn">＋ 表示範囲の画像を待機</button>
-        </div>
-        <textarea id="agy-context-preview" class="g-agy-textarea" aria-label="コピーする資料" rows="6" hidden></textarea>
-        <div class="g-agy-inline-actions">
-          <button id="agy-copy-context" type="button" class="g-mini-btn gd-btn-primary" hidden>資料をコピー</button>
-        </div>
-        <p id="agy-context-status" class="g-agy-feedback" role="status" hidden></p>
-      </section>
-
-      <section class="g-card g-agy-card" aria-labelledby="agy-diag-title">
-        <div class="g-card-head">
-          <h2 id="agy-diag-title">ワンタッチ連携の許可・診断</h2>
-          <button id="agy-refresh-state" type="button" class="g-mini-btn">再確認</button>
-        </div>
-        <ul id="agy-diag-list" class="g-agy-diag-list"></ul>
-        <div class="g-agy-inline-actions">
-          <button id="agy-perm-allow-composer" type="button" class="g-mini-btn gd-btn-primary">公式パネル連携を許可</button>
-          <button id="agy-perm-allow-sites" type="button" class="g-mini-btn">全サイト読み取り一括許可</button>
-          <button id="agy-open-settings-tab" type="button" class="g-mini-btn">設定・診断タブ ↗</button>
-        </div>
-        <p id="agy-perm-status" class="g-agy-feedback" role="status" hidden></p>
-      </section>
-    </section>
-
     <!-- ==================== 0. 状態ダッシュボードタブ（Pattern A: Braun 計器パネル本実装） ==================== -->
     <section id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" class="g-tab-panel" hidden>
       <div id="gd-dashboard-root" class="gd-root"></div>
@@ -396,6 +304,104 @@
 
     <!-- ==================== 3. 設定タブ（自動再開・通知音・手動ツール） ==================== -->
     <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="g-tab-panel" hidden>
+      <section class="g-card g-agy-card" aria-label="Antigravity Remote Control 連携">
+        <div class="g-card-head">
+          <div class="g-agy-head-left">
+            <h2>Antigravity 連携</h2>
+            <span id="agy-conn-chip" class="g-agy-status-chip">確認中</span>
+          </div>
+          <div class="g-agy-icon-bar" role="group" aria-label="Antigravity の表示方法">
+            <button id="agy-launch-panel" type="button" class="g-icon-action-btn g-agy-icon-sm" aria-label="サイドパネルで開く" data-tip-title="サイドパネルで開く" data-tip-sub="このサイドパネルを公式 AGY に切替 (⌥⇧G)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5"/><line x1="14" y1="3" x2="14" y2="21"/><polyline points="7.5 9 10.5 12 7.5 15"/></svg>
+            </button>
+            <button id="agy-launch-split" type="button" class="g-icon-action-btn g-agy-icon-sm" aria-label="分割表示で開く" data-tip-title="分割表示で開く" data-tip-sub="現在のタブと左右分割で公式画面を表示">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+            </button>
+            <button id="agy-launch-tab" type="button" class="g-icon-action-btn g-agy-icon-sm" aria-label="別タブで開く" data-tip-title="別タブで開く" data-tip-sub="通常のブラウザタブで公式画面を開く">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            </button>
+            <button id="agy-launch-window" type="button" class="g-icon-action-btn g-agy-icon-sm" aria-label="別ウィンドウで開く" data-tip-title="別ウィンドウで開く" data-tip-sub="横並びの専用ポップアップウィンドウで開く">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+            </button>
+            <button id="agy-launch-choose" type="button" class="g-icon-action-btn g-agy-icon-sm" aria-label="接続先を選び直す" data-tip-title="接続先を選び直す" data-tip-sub="公式ホームから端末・会話を再選択">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
+          </div>
+        </div>
+        <p id="agy-launch-feedback" class="g-agy-feedback" role="status" hidden></p>
+
+        <form id="agy-remote-form" class="g-desktop-url-row" novalidate>
+          <div class="g-dev-switch-label">
+            <span class="g-dev-switch-title">接続先リンク（任意）</span>
+            <span id="agy-target-url" class="g-dev-switch-sub">https://antigravity.google.com/</span>
+          </div>
+          <div class="g-desktop-url-controls">
+            <input id="agy-remote-input" type="url" class="g-input g-desktop-url-input" placeholder="https://antigravity.google.com/r/…" maxlength="2048">
+            <button id="agy-remote-save" type="submit" class="g-mini-btn">保存</button>
+            <button id="agy-remote-clear" type="button" class="g-mini-btn" aria-label="保存を解除" title="保存を解除" hidden>×</button>
+          </div>
+          <p id="agy-remote-feedback" class="g-agy-feedback" role="status" hidden></p>
+        </form>
+
+        <div id="agy-account-row" class="g-agy-account-box" hidden>
+          <span id="agy-account-label" class="g-agy-account-text"></span>
+          <button id="agy-account-reset" type="button" class="g-mini-btn">解除</button>
+        </div>
+
+        <div class="g-delete-sec-row" role="group" aria-label="アイコン左クリック時の既定画面">
+          <span class="g-usage-box-title">アイコン起動</span>
+          <div class="g-delete-sec-pills">
+            <button type="button" data-agy-click-mode="last" class="g-chip-btn is-active">前回の画面</button>
+            <button type="button" data-agy-click-mode="gravity" class="g-chip-btn">Gravity</button>
+            <button type="button" data-agy-click-mode="agy" class="g-chip-btn">AGY</button>
+          </div>
+        </div>
+
+        <div class="g-usage-switch-row">
+          <div class="g-dev-switch-label">
+            <span class="g-dev-switch-title">公式パネル連携（Add Context・タブ固定）</span>
+            <span class="g-dev-switch-sub">tabs 権限と Antigravity 2オリジンへの連携を有効化</span>
+          </div>
+          <button id="agy-perm-composer-switch" type="button" role="switch" aria-checked="false" class="m3-switch" title="公式パネル連携 ON/OFF"></button>
+        </div>
+
+        <div class="g-usage-switch-row">
+          <div class="g-dev-switch-label">
+            <span class="g-dev-switch-title">全サイト読み取り一括許可</span>
+            <span class="g-dev-switch-sub">Add Context 添付時のサイトごとの確認を省略</span>
+          </div>
+          <button id="agy-perm-sites-switch" type="button" role="switch" aria-checked="false" class="m3-switch" title="全サイト読み取り一括許可 ON/OFF"></button>
+        </div>
+        <p id="agy-perm-status" class="g-agy-feedback" role="status" hidden></p>
+
+        <details class="g-legacy-details g-agy-details">
+          <summary>ページ資料プレビュー・接続診断</summary>
+          <div class="g-legacy-body">
+            <div id="agy-staged-box" class="g-agy-staged-box" hidden>
+              <span id="agy-staged-text"></span>
+            </div>
+            <div class="g-agy-grid-actions">
+              <button id="agy-capture-selection" type="button" class="g-mini-btn">選択</button>
+              <button id="agy-capture-viewport" type="button" class="g-mini-btn">表示領域</button>
+              <button id="agy-capture-markdown" type="button" class="g-mini-btn">Markdown</button>
+              <button id="agy-stage-markdown" type="button" class="g-mini-btn">＋本文待機</button>
+              <button id="agy-stage-image" type="button" class="g-mini-btn">＋画像待機</button>
+            </div>
+            <textarea id="agy-context-preview" class="g-agy-textarea" aria-label="コピーする資料" rows="5" hidden></textarea>
+            <div class="g-agy-inline-actions">
+              <button id="agy-copy-context" type="button" class="g-mini-btn" hidden>資料をコピー</button>
+            </div>
+            <p id="agy-context-status" class="g-agy-feedback" role="status" hidden></p>
+
+            <div class="g-card-head">
+              <span class="g-usage-box-title">接続診断</span>
+              <button id="agy-refresh-state" type="button" class="g-mini-btn">再確認</button>
+            </div>
+            <ul id="agy-diag-list" class="g-agy-diag-list"></ul>
+          </div>
+        </details>
+      </section>
+
       <section class="g-card" aria-label="会話削除アシスタント">
         <div class="g-usage-switch-row">
           <div class="g-dev-switch-label">

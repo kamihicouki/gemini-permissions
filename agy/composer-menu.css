@@ -93,8 +93,7 @@
   border-inline-start: 1px solid color-mix(in srgb, currentColor 22%, transparent);
 }
 
-.agy-pin-toggle,
-.agy-gravity-toggle {
+.agy-pin-toggle {
   display: grid;
   place-items: center;
   width: 28px;
@@ -107,8 +106,7 @@
   cursor: pointer;
 }
 
-.agy-pin-toggle svg,
-.agy-gravity-toggle svg {
+.agy-pin-toggle svg svg {
   width: 18px;
   height: 18px;
   fill: none;
@@ -118,15 +116,12 @@
   stroke-linejoin: round;
 }
 
-.agy-pin-toggle:disabled,
-.agy-gravity-toggle:disabled { opacity: 0.45; cursor: default; }
-.agy-pin-toggle:not(:disabled):hover,
-.agy-gravity-toggle:not(:disabled):hover,
+.agy-pin-toggle:disabled:disabled { opacity: 0.45; cursor: default; }
+.agy-pin-toggle:not(:disabled):hover:not(:disabled):hover,
 .agy-pin-toggle[aria-pressed="true"] {
   background: color-mix(in srgb, currentColor 13%, transparent);
 }
-.agy-pin-toggle:focus-visible,
-.agy-gravity-toggle:focus-visible { outline: 1px solid currentColor; }
+.agy-pin-toggle:focus-visible:focus-visible { outline: 1px solid currentColor; }
 
 .agy-pin-toggle[aria-pressed="true"] {
   color: light-dark(#244b76, #b5d0f2);
