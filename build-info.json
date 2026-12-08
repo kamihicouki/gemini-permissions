@@ -1,11 +1,11 @@
 {
-  "version": "4.1.0",
+  "version": "4.1.1",
   "files": {
-    "manifest.json": "b4d8247a47fbb116c3437a4562fce01b6dae95139da56c2d27f9e313e97fd4c0",
+    "manifest.json": "3bc16e468eacfa5c12e70d9c2753462cf199984ee3773f9171b1fb8403366291",
     "background.js": "93f5d9fcb3feaef8402d552270b5c336311f28737c19bde9a8fabf54eb572ab9",
     "page-bridge.js": "2cc3ca9f8ac337dd1369bdc487f87e0bb16d513b4b1d14aded59de4156095f0c",
     "content.js": "5ca73cea84795f7fd84396954d850f794abb4874b5041c7620534b357c60ac12",
-    "popup.html": "6c56cf2e93ac6060d8e66fea94be92f167ad062804d5a3fd09f7957b9f9f0bed",
+    "popup.html": "dc8d420fb2dadc6039058ceb49682c2b07aa0f23caf1798dae28958104ce8a8b",
     "popup.css": "590fc88b7675ca7d79da6ce027c556bfca18564a4dac4f01c2e037349967f556",
     "popup.js": "37af1ad8a36ca9e054695a0908471a50181330ba6081fce1531675295057dcbb",
     "agy/controller.mjs": "216248f5e8784e5abb4ce937cd2af351406c48b3089ad73d5f64bb279c692468",
