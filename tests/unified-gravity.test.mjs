@@ -11,12 +11,12 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.1.0');
+  assert.equal(manifest.version, '4.1.1');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
   assert.equal(manifest.action.default_title, 'Gemini Gravity in Chrome');
-  assert.equal(en.extName.message, 'Gemini Gravity in Chrome');
-  assert.equal(ja.extName.message, 'Gemini Gravity in Chrome');
+  assert.equal(en.extName.message, 'Gemini Gravity in Chrome — Antigravity Remote Control / AGY RC');
+  assert.equal(ja.extName.message, 'Gemini Gravity in Chrome — Antigravity Remote Control / AGY RC');
   for (const perm of ['sidePanel', 'alarms', 'scripting', 'storage', 'tabGroups', 'activeTab', 'contextMenus', 'clipboardWrite']) {
     assert.ok(manifest.permissions.includes(perm), `missing permission: ${perm}`);
   }

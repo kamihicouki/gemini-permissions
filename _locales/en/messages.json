@@ -1,10 +1,10 @@
 {
   "extName": {
-    "message": "Gemini Gravity in Chrome",
+    "message": "Gemini Gravity in Chrome — Antigravity Remote Control / AGY RC",
     "description": "Extension name"
   },
   "extDescription": {
-    "message": "Unified Chrome Side Panel for Gemini Web 4-tier auto-approval and official Antigravity Remote Control with page context.",
+    "message": "Chrome Side Panel for Gemini Web 4-tier auto-approval and Antigravity (AGY / Anti-Gravity) Remote Control with page context.",
     "description": "Extension description for Chrome Web Store and manifest"
   },
   "tabWatch": {
