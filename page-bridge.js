@@ -471,9 +471,64 @@
     pulseForegroundWakeup();
   });
 
+  // 6. Gemini Gravity v5: MAIN ワールド SPA ナビゲーションヘルパー
+  // 公式サイドバー DOM にまだ描画されていない古い会話への遷移時に Angular Router / History API 経由で SPA 遷移を試みる
+  function trySpaNavigateInMainWorld(targetUrl) {
+    try {
+      const parsed = new URL(targetUrl, location.origin);
+      if (parsed.origin !== location.origin) return { ok: false, method: "origin-mismatch" };
+      const relPath = parsed.pathname + parsed.search + parsed.hash;
+      if (location.pathname + location.search + location.hash === relPath) {
+        return { ok: true, method: "already-there" };
+      }
+
+      // 1) Angular Router が公開されている場合は直接 navigateByUrl を呼ぶ
+      const ng = globalThis.ng;
+      if (ng && typeof ng.getComponent === "function") {
+        const roots = [document.querySelector("chat-app"), document.querySelector("app-root"), document.body];
+        for (const root of roots) {
+          if (!root) continue;
+          try {
+            const comp = ng.getComponent(root);
+            const router = comp?.router || comp?._router;
+            if (router && typeof router.navigateByUrl === "function") {
+              router.navigateByUrl(relPath);
+              return { ok: true, method: "ng-router" };
+            }
+          } catch {}
+        }
+      }
+
+      // 2) History API + popstate によるクライアントサイドルーティング試行
+      const before = location.pathname;
+      history.pushState(history.state, "", relPath);
+      window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+      if (location.pathname !== before) {
+        return { ok: true, method: "history-popstate" };
+      }
+      return { ok: false, method: "no-change" };
+    } catch (err) {
+      return { ok: false, method: "error", detail: String(err?.message || err) };
+    }
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || data.source !== "gemini-gravity-content" || data.type !== "spa-navigate-request") return;
+    const result = trySpaNavigateInMainWorld(String(data.url || ""));
+    window.postMessage({
+      source: "gemini-gravity-page-bridge",
+      type: "spa-navigate-response",
+      reqId: data.reqId,
+      ...result
+    }, location.origin);
+  });
+
   globalThis[bridgeKey] = {
     pulse: pulseForegroundWakeup,
     syncKeepaliveLock,
+    trySpaNavigate: trySpaNavigateInMainWorld,
     isLockHeld: () => keepaliveLockHeld
   };
 })();
