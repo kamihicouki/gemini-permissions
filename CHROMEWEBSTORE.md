@@ -1,12 +1,12 @@
 # Chrome Web Store 掲載・審査情報 — Gemini Gravity in Chrome
 
-更新日: 2026-12-07（`v4.0.0` 統合リリース用）
+更新日: 2026-12-07（`v4.1.1` 統合リリース用）
 
 | 項目 | 入力内容 |
 | :--- | :--- |
-| **名前** | Gemini Gravity in Chrome |
-| **短い説明 (EN)** | Unified Chrome Side Panel for Gemini Web 4-tier auto-approval and official Antigravity Remote Control with page context. |
-| **短い説明 (JA)** | Gemini Web の4段階自動承認と公式 Antigravity Remote Control・ページ資料添付を統合した Chrome サイドパネル拡張機能。 |
+| **名前** | Gemini Gravity in Chrome — Antigravity Remote Control / AGY RC |
+| **短い説明 (EN)** | Chrome Side Panel for Gemini Web 4-tier auto-approval and Antigravity (AGY / Anti-Gravity) Remote Control with page context. |
+| **短い説明 (JA)** | Gemini Web の4段階自動承認と Antigravity（AGY / Anti-Gravity）Remote Control・ページ資料添付を統合した Chrome サイドパネル拡張機能。 |
 | **カテゴリ** | Developer Tools |
 | **単一の目的 (Single Purpose)** | Chrome のサイドパネルから Google の AI エージェント（Gemini Web および公式 Antigravity Remote Control）の実行権限・会話タブ固定・閲覧ページのコンテキスト連携を一元管理する。 |
 | **プライバシーポリシー** | https://github.com/kamihicouki/gemini-permissions/blob/main/PRIVACY.md |
