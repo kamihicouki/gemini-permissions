@@ -17,7 +17,7 @@
         <h1>Gemini Gravity</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" data-tip-title="バージョンと自動更新設定" data-tip-sub="クリックしてローカルビルドの自動更新を確認">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v5.1.0</span>
+          <span id="dev-version-label">v5.2.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -63,7 +63,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v5.1.0</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v5.2.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -87,23 +87,19 @@
       </div>
     </div>
 
-    <!-- v5.1.0: 1段プライマリナビ（Relations / Index / Split）— 補助パネルはヘッダーアイコンへ集約 -->
+    <!-- v5.2.0: 独立トグル（Index / Relations）— Split廃止、両方ON時は幅に応じて左右2カラム/上下ドックへ自動切替 -->
     <button id="tab-watch" type="button" role="tab" aria-selected="true" hidden>
       <span id="tab-watch-badge">0</span>
     </button>
-    <div id="v5-pane-switcher" class="g-v5-switcher g-v5-header-switcher" role="tablist" aria-label="3ペイン表示切替">
-      <button id="v5-mode-relations" type="button" role="tab" data-pane-mode="relations" aria-selected="true" class="g-v5-sw-btn is-active" data-tip-title="Relations（関係性）" data-tip-sub="現在フォーカス中の会話のタグ・属性・関連タスク">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
-        <span>Relations</span>
-      </button>
-      <button id="v5-mode-index" type="button" role="tab" data-pane-mode="index" aria-selected="false" class="g-v5-sw-btn" data-tip-title="Index（一覧・アーカイブ）" data-tip-sub="全会話の検索・タグ絞り込み・アーカイブ管理・SPA遷移">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+    <div id="v5-pane-switcher" class="g-v5-switcher g-v5-header-switcher g-v5-toggles-2" role="group" aria-label="表示ペイン切替">
+      <button id="v5-toggle-index" type="button" data-pane-toggle="index" aria-pressed="true" class="g-v5-sw-btn is-active" data-tip-title="Index（高密度1行一覧）" data-tip-sub="クリックで表示/非表示を切替（Relationsと同時ONで自動2ペイン化）">
+        <span class="g-v5-toggle-dot" aria-hidden="true"></span>
         <span>Index</span>
         <span id="v5-index-count" class="g-v5-sw-badge">0</span>
       </button>
-      <button id="v5-mode-split" type="button" role="tab" data-pane-mode="split" aria-selected="false" class="g-v5-sw-btn" data-tip-title="Split（Index + Relations 並列）" data-tip-sub="Side Panel 内で Index と Relations を水平並列表示">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
-        <span>Split</span>
+      <button id="v5-toggle-relations" type="button" data-pane-toggle="relations" aria-pressed="true" class="g-v5-sw-btn is-active" data-tip-title="Relations（属性・タグ・関連タスク）" data-tip-sub="クリックで表示/非表示を切替（幅が狭いと下段ドック、広いと右カラムに表示）">
+        <span class="g-v5-toggle-dot" aria-hidden="true"></span>
+        <span>Relations</span>
       </button>
     </div>
   </header>
@@ -194,12 +190,12 @@
 
       <p id="auto-approval-feedback" class="g-feedback" role="status"></p>
 
-      <!-- v5.1.0: 0D Focus Strip（現在フォーカス中の会話・権限・裏タブオプトイン・アーカイブ） -->
+      <!-- v5.2.0: 0D Focus Strip（現在フォーカス中の会話・権限・裏タブオプトイン・アーカイブ） -->
       <section id="v5-focus-strip" class="g-v5-focus" aria-label="フォーカス中の会話" hidden></section>
 
 
 
-      <div id="v5-workspace" class="g-v5-workspace" data-pane-mode="relations">
+      <div id="v5-workspace" class="g-v5-workspace" data-show-index="true" data-show-relations="true" data-layout="stacked">
         <!-- 1D Index Pane -->
         <div id="v5-pane-index" class="g-v5-pane g-v5-pane-index">
           <div class="g-v5-archive-seg" role="group" aria-label="アクティブとアーカイブ切替">
@@ -288,6 +284,7 @@
 
         <!-- 2D+ Relations Pane -->
         <div id="v5-pane-relations" class="g-v5-pane g-v5-pane-relations"></div>
+        <div id="v5-empty-both-off" class="g-v5-both-off" hidden>Focus のみ表示中 — 上の <strong>Index</strong> または <strong>Relations</strong> を ON にして展開</div>
       </div><!-- /#v5-workspace -->
 
       <!-- 互換用非表示カウント -->

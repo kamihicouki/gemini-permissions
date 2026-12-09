@@ -1134,11 +1134,14 @@ function setUiTab(tab) {
   tabLogsBtn.setAttribute("aria-selected", String(isLogs));
   tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
   if (typeof v5PaneSwitcherEl !== "undefined" && v5PaneSwitcherEl) {
-    const activePane = uiState.lastPayload?.watchViewPrefs?.paneMode || "relations";
+    const prefs = uiState.lastPayload?.watchViewPrefs || {};
+    const showIdx = prefs.showIndex !== false;
+    const showRel = prefs.showRelations !== false;
     for (const btn of v5PaneSwitcherEl.querySelectorAll(".g-v5-sw-btn")) {
-      const active = isWatch && btn.dataset.paneMode === activePane;
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-selected", String(active));
+      const key = btn.dataset.paneToggle;
+      const on = isWatch && (key === "index" ? showIdx : showRel);
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
     }
   }
   if (isDashboard) renderDashboardTab();
@@ -2149,6 +2152,14 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
 
   const titleRow = document.createElement("div");
   titleRow.className = "g-conv-title-row";
+  const v52Dot = document.createElement("span");
+  v52Dot.className = "g-v52-status-dot" + (
+    conv.nativeStatus === "running" ? " is-running"
+      : (conv.mode === "turbo" ? " is-turbo"
+        : (conv.mode === "auto" ? " is-auto" : " is-review"))
+  );
+  v52Dot.setAttribute("aria-hidden", "true");
+  titleRow.append(v52Dot);
   if (conv.pinned) {
     const pinIcon = createM3MetaIcon(
       "pin",
@@ -2192,7 +2203,10 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
 
   btn.append(titleRow);
   const modePill = createModePillButton(conv, masterPaused);
-  topRow.append(btn, modePill);
+  const rowHoverOverlay = document.createElement("div");
+  rowHoverOverlay.className = "g-v52-row-hover-overlay";
+  rowHoverOverlay.append(modePill);
+  topRow.append(btn, rowHoverOverlay);
 
   // Row 2: Clean Icon Meta Row + Hover Quick Actions
   const bottomRow = document.createElement("div");
@@ -2425,6 +2439,7 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   });
   quickActions.append(quickPinBtn);
 
+  rowHoverOverlay.append(quickArchBtn, quickPinBtn);
   bottomRow.append(metaIconsRow, quickActions);
   pill.append(topRow, bottomRow);
 
@@ -2822,7 +2837,7 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
     prefs.groupBy || "",
     prefs.sortBy || "",
     prefs.showArchived ? "1" : "0",
-    prefs.paneMode || "relations",
+    `${prefs.showIndex !== false ? 1 : 0}:${prefs.showRelations !== false ? 1 : 0}`,
     Array.isArray(prefs.collapsedGroups) ? prefs.collapsedGroups.join(",") : "",
     activeFilterTag || "",
     queryRaw || "",
@@ -4894,17 +4909,42 @@ function computeV5RelatedConversations(focusConv, allConvs, limit = 10) {
   return out.slice(0, limit);
 }
 
+const V52_SIDE_BY_SIDE_MIN_WIDTH = 440;
+const v5EmptyBothOffEl = document.getElementById("v5-empty-both-off");
+
+function syncV5ResponsiveLayout() {
+  if (!v5WorkspaceEl) return;
+  const showIdx = v5WorkspaceEl.getAttribute("data-show-index") === "true";
+  const showRel = v5WorkspaceEl.getAttribute("data-show-relations") === "true";
+  const bothOn = showIdx && showRel;
+  const layout = bothOn
+    ? (window.innerWidth >= V52_SIDE_BY_SIDE_MIN_WIDTH ? "columns" : "stacked")
+    : "single";
+  v5WorkspaceEl.setAttribute("data-layout", layout);
+  if (v5EmptyBothOffEl) {
+    v5EmptyBothOffEl.hidden = showIdx || showRel;
+  }
+}
+
+window.addEventListener("resize", () => {
+  syncV5ResponsiveLayout();
+});
+
 function renderV5WorkspaceShell(payload, merged, activeConvs, archivedConvs, prefs, masterPaused) {
-  const paneMode = prefs.paneMode || "relations";
+  const showIndex = prefs.showIndex !== false;
+  const showRelations = prefs.showRelations !== false;
   if (v5WorkspaceEl) {
-    v5WorkspaceEl.setAttribute("data-pane-mode", paneMode);
+    v5WorkspaceEl.setAttribute("data-show-index", String(showIndex));
+    v5WorkspaceEl.setAttribute("data-show-relations", String(showRelations));
+    syncV5ResponsiveLayout();
   }
   if (v5PaneSwitcherEl) {
     const isWatchActive = uiState.activeTab === "watch";
     for (const btn of v5PaneSwitcherEl.querySelectorAll(".g-v5-sw-btn")) {
-      const active = isWatchActive && btn.dataset.paneMode === paneMode;
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-selected", String(active));
+      const key = btn.dataset.paneToggle;
+      const on = isWatchActive && (key === "index" ? showIndex : showRelations);
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
     }
   }
   if (v5IndexCountEl) v5IndexCountEl.textContent = String(activeConvs.length);
@@ -5039,7 +5079,7 @@ function renderV5WorkspaceShell(payload, merged, activeConvs, archivedConvs, pre
   }
 
   // Render 2D+ Relations Pane
-  if (v5PaneRelationsEl && (paneMode === "relations" || paneMode === "split")) {
+  if (v5PaneRelationsEl && showRelations) {
     v5PaneRelationsEl.textContent = "";
     if (!focusConv) {
       const empty = document.createElement("div");
@@ -5084,9 +5124,8 @@ function renderV5WorkspaceShell(payload, merged, activeConvs, archivedConvs, pre
       lbl.textContent = f.label;
       chip.appendChild(lbl);
       chip.addEventListener("click", () => {
-        const nextPane = paneMode === "split" ? "split" : "index";
         void autoApprovalAction("update-watch-view-prefs", {
-          prefs: { filterTag: f.filterValue, paneMode: nextPane }
+          prefs: { filterTag: f.filterValue, showIndex: true }
         }).then(renderAutoApproval);
       });
       if (f.kind === "user-tag") {
@@ -5240,12 +5279,21 @@ if (v5PaneSwitcherEl) {
   v5PaneSwitcherEl.addEventListener("click", (event) => {
     const btn = event.target.closest(".g-v5-sw-btn");
     if (!btn) return;
-    const mode = btn.dataset.paneMode;
-    if (!mode) return;
-    if (uiState.activeTab !== "watch") setUiTab("watch");
-    void autoApprovalAction("update-watch-view-prefs", {
-      prefs: { paneMode: mode }
-    }).then(renderAutoApproval);
+    const key = btn.dataset.paneToggle;
+    if (!key) return;
+    const curPrefs = uiState.lastPayload?.watchViewPrefs || {};
+    const curIdx = curPrefs.showIndex !== false;
+    const curRel = curPrefs.showRelations !== false;
+    if (uiState.activeTab !== "watch") {
+      setUiTab("watch");
+      const patch = key === "index" ? { showIndex: true } : { showRelations: true };
+      void autoApprovalAction("update-watch-view-prefs", { prefs: patch }).then(renderAutoApproval);
+      return;
+    }
+    const patch = key === "index"
+      ? { showIndex: !curIdx }
+      : { showRelations: !curRel };
+    void autoApprovalAction("update-watch-view-prefs", { prefs: patch }).then(renderAutoApproval);
   });
 }
 

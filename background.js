@@ -1304,7 +1304,7 @@ function defaultQuotaState() {
 const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
 const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "mode", "tag", "status", "none"]);
 const validSortByModes = new Set(["sidebar", "recent", "count", "title"]);
-const watchViewPrefsSchemaVersion = 3;
+const watchViewPrefsSchemaVersion = 4;
 
 function defaultWatchViewPrefs() {
   return {
@@ -1313,7 +1313,9 @@ function defaultWatchViewPrefs() {
     sortBy: "sidebar",
     filterTag: "all",
     showArchived: false,
-    paneMode: "relations",
+    paneMode: "split",
+    showIndex: true,
+    showRelations: true,
     collapsedGroups: []
   };
 }
@@ -1325,13 +1327,26 @@ function normalizeWatchViewPrefs(raw) {
   const migratedSortBy = ver < 2
     ? "sidebar"
     : (validSortByModes.has(raw.sortBy) ? raw.sortBy : base.sortBy);
+  const legacyMode = VALID_PANE_MODES.has(raw.paneMode) ? raw.paneMode : base.paneMode;
+  const hasExplicitBooleans = typeof raw.showIndex === "boolean" || typeof raw.showRelations === "boolean";
+  const showIndex = typeof raw.showIndex === "boolean"
+    ? raw.showIndex
+    : (ver < 4 ? (legacyMode === "index" || legacyMode === "split" || legacyMode === "relations") : base.showIndex);
+  const showRelations = typeof raw.showRelations === "boolean"
+    ? raw.showRelations
+    : (ver < 4 ? (legacyMode === "relations" || legacyMode === "split") : base.showRelations);
+  const derivedPaneMode = (showIndex && showRelations)
+    ? "split"
+    : (showIndex ? "index" : "relations");
   return {
     prefsVersion: watchViewPrefsSchemaVersion,
     groupBy: validGroupByModes.has(raw.groupBy) ? raw.groupBy : base.groupBy,
     sortBy: migratedSortBy,
     filterTag: typeof raw.filterTag === "string" && raw.filterTag.trim() ? raw.filterTag.trim() : "all",
     showArchived: raw.showArchived === true,
-    paneMode: VALID_PANE_MODES.has(raw.paneMode) ? raw.paneMode : base.paneMode,
+    paneMode: hasExplicitBooleans ? derivedPaneMode : legacyMode,
+    showIndex,
+    showRelations,
     collapsedGroups: Array.isArray(raw.collapsedGroups)
       ? Array.from(new Set(raw.collapsedGroups.filter((k) => typeof k === "string" && k.length <= 80))).slice(0, 60)
       : []
