@@ -17,7 +17,7 @@
         <h1>Gemini Gravity</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" data-tip-title="バージョンと自動更新設定" data-tip-sub="クリックしてローカルビルドの自動更新を確認">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v5.0.0</span>
+          <span id="dev-version-label">v5.1.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -32,13 +32,20 @@
             <polyline points="7.5 9 10.5 12 7.5 15"/>
           </svg>
         </button>
-        <a id="open-desktop-app-btn" class="g-icon-action-btn" href="gemini://" aria-label="Gemini Desktop App を開く" data-tip-title="Gemini Desktop App を開く" data-tip-sub="設定した URL スキーム (gemini://) で起動">
+        <button id="tab-logs" type="button" role="tab" aria-selected="false" aria-label="承認履歴" class="g-icon-action-btn" data-tip-title="承認履歴" data-tip-sub="自動承認ログを表示（再クリックで戻る）">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="12" rx="2"/>
-            <path d="M2 20h20"/>
+            <circle cx="12" cy="12" r="9"/>
+            <polyline points="12 7 12 12 15 14"/>
           </svg>
-        </a>
-        <button id="auto-approval-master" type="button" class="g-icon-action-btn" aria-label="一時停止" data-tip-title="すべての自動承認を一時停止" data-tip-sub="全タブの Turbo 自動承認を一括で停止 / 再開">
+          <span id="tab-logs-badge" class="g-sr-only">0</span>
+        </button>
+        <button id="tab-dashboard" type="button" role="tab" aria-selected="false" aria-label="状態" class="g-icon-action-btn" data-tip-title="状態・使用状況" data-tip-sub="Spark/Cloud 状態ダッシュボードを表示（再クリックで戻る）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+          </svg>
+          <span id="tab-dashboard-badge" class="g-sr-only">1</span>
+        </button>
+        <button id="auto-approval-master" type="button" class="g-icon-action-btn" aria-label="一時停止" data-tip-title="すべての自動承認を一時停止" data-tip-sub="自動承認を一括で停止 / 再開">
           <svg id="auto-approval-master-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <rect x="6" y="4" width="4" height="16" rx="1"/>
             <rect x="14" y="4" width="4" height="16" rx="1"/>
@@ -51,11 +58,12 @@
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
         </button>
+        <a id="open-desktop-app-btn" href="gemini://" hidden aria-hidden="true"></a>
       </div>
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v5.0.0</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v5.1.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -79,19 +87,23 @@
       </div>
     </div>
 
-    <!-- v5.0.0: 3セグメントタブ（タスク / 状態 / 履歴）＋AGY＆設定はヘッダーアイコンへ集約 -->
-    <div class="g-seg-tabs g-seg-tabs-3" role="tablist" aria-label="表示切替">
-      <button id="tab-watch" type="button" role="tab" aria-selected="true" class="g-seg-tab is-active">
-        <span data-i18n="tabWatch">タスク</span>
-        <span id="tab-watch-badge" class="g-tab-badge">0</span>
+    <!-- v5.1.0: 1段プライマリナビ（Relations / Index / Split）— 補助パネルはヘッダーアイコンへ集約 -->
+    <button id="tab-watch" type="button" role="tab" aria-selected="true" hidden>
+      <span id="tab-watch-badge">0</span>
+    </button>
+    <div id="v5-pane-switcher" class="g-v5-switcher g-v5-header-switcher" role="tablist" aria-label="3ペイン表示切替">
+      <button id="v5-mode-relations" type="button" role="tab" data-pane-mode="relations" aria-selected="true" class="g-v5-sw-btn is-active" data-tip-title="Relations（関係性）" data-tip-sub="現在フォーカス中の会話のタグ・属性・関連タスク">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        <span>Relations</span>
       </button>
-      <button id="tab-dashboard" type="button" role="tab" aria-selected="false" class="g-seg-tab">
-        <span data-i18n="tabDashboard">状態</span>
-        <span id="tab-dashboard-badge" class="g-tab-badge">1</span>
+      <button id="v5-mode-index" type="button" role="tab" data-pane-mode="index" aria-selected="false" class="g-v5-sw-btn" data-tip-title="Index（一覧・アーカイブ）" data-tip-sub="全会話の検索・タグ絞り込み・アーカイブ管理・SPA遷移">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+        <span>Index</span>
+        <span id="v5-index-count" class="g-v5-sw-badge">0</span>
       </button>
-      <button id="tab-logs" type="button" role="tab" aria-selected="false" class="g-seg-tab">
-        <span data-i18n="tabLogs">履歴</span>
-        <span id="tab-logs-badge" class="g-tab-badge">0</span>
+      <button id="v5-mode-split" type="button" role="tab" data-pane-mode="split" aria-selected="false" class="g-v5-sw-btn" data-tip-title="Split（Index + Relations 並列）" data-tip-sub="Side Panel 内で Index と Relations を水平並列表示">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+        <span>Split</span>
       </button>
     </div>
   </header>
@@ -119,7 +131,7 @@
     <!-- ==================== 1. 監視タブ（案3ベース ＋ 案1使用状況ストリップ） ==================== -->
     <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="g-tab-panel">
       <!-- 案1: スリム使用状況ストリップ（上限時はアンバー警告＋カウントダウン） -->
-      <div id="usage-wrap" class="g-usage-wrap">
+      <div id="usage-wrap" class="g-usage-wrap" hidden>
         <button id="usage-strip" type="button" class="g-usage-strip" aria-expanded="false" aria-controls="usage-panel">
           <div class="g-usage-strip-main">
             <div class="g-usage-strip-top">
@@ -182,25 +194,10 @@
 
       <p id="auto-approval-feedback" class="g-feedback" role="status"></p>
 
-      <!-- v5.0.0: 0D Focus Strip（現在フォーカス中の会話・権限・裏タブオプトイン・アーカイブ） -->
+      <!-- v5.1.0: 0D Focus Strip（現在フォーカス中の会話・権限・裏タブオプトイン・アーカイブ） -->
       <section id="v5-focus-strip" class="g-v5-focus" aria-label="フォーカス中の会話" hidden></section>
 
-      <!-- v5.0.0: 水平3ペイン ハイブリッド切替（Relations / Index / Split） -->
-      <div id="v5-pane-switcher" class="g-v5-switcher" role="tablist" aria-label="3ペイン表示切替">
-        <button id="v5-mode-relations" type="button" role="tab" data-pane-mode="relations" aria-selected="true" class="g-v5-sw-btn is-active" data-tip-title="Relations（関係性・右ペイン）" data-tip-sub="左に公式サイドバー(Index)・中央に会話(Focus)・右にRelationsで3ペイン構成">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
-          <span>Relations</span>
-        </button>
-        <button id="v5-mode-index" type="button" role="tab" data-pane-mode="index" aria-selected="false" class="g-v5-sw-btn" data-tip-title="Index（単一次元リスト）" data-tip-sub="公式サイドバーを閉じている時やアーカイブ・タグ検索に最適">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-          <span>Index</span>
-          <span id="v5-index-count" class="g-v5-sw-badge">0</span>
-        </button>
-        <button id="v5-mode-split" type="button" role="tab" data-pane-mode="split" aria-selected="false" class="g-v5-sw-btn" data-tip-title="Split（Index + Relations 並列）" data-tip-sub="Side Panel 内で Index と Relations を水平並列表示">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
-          <span>Split</span>
-        </button>
-      </div>
+
 
       <div id="v5-workspace" class="g-v5-workspace" data-pane-mode="relations">
         <!-- 1D Index Pane -->
@@ -241,7 +238,7 @@
           <span id="watch-tag-filter-label">#</span>
         </button>
 
-        <button id="watch-add-toggle" type="button" class="g-toolbar-icon-btn is-accent" data-tip-title="URL / 会話 ID で追加" data-tip-sub="監視したい会話を手動登録して Turbo を開始">＋</button>
+        <button id="watch-add-toggle" type="button" class="g-toolbar-icon-btn is-accent" hidden data-tip-title="URL / 会話 ID で追加" data-tip-sub="監視したい会話を手動登録して Turbo を開始">＋</button>
       </div>
 
       <!-- v2.15.0: タスク横断フィルタ（タイトル・本文・タグ・リソース・履歴コマンド） -->

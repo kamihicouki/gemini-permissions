@@ -1,13 +1,13 @@
 {
-  "version": "5.0.0",
+  "version": "5.1.0",
   "files": {
-    "manifest.json": "44b1cb4757616a15ef91282107cba788f26969e64283fc83af5ad9448fc972d5",
+    "manifest.json": "9c88b5e7b339ec8e6e0f2311cd8dc3bd8df25771c3ca9694d486f2cde78291fb",
     "background.js": "fe16a6c93b09f2b22876aebdea8575c4043f05fac6bc1d561b8918c980552d31",
     "page-bridge.js": "8876de274d67bb39b652bc06eefc0b4fd8f7dd682f5d174a49654ae9336e508a",
     "content.js": "cbd2ca2ed86ca1e696d51457f1ff3b974703ad9c6ab7bb063a173d8931c6cba0",
-    "popup.html": "3a2dcc5d9f19bcd5e0496ff7f1643ed23aeb489bd46317ca9f217eabe70919be",
-    "popup.css": "83a84854048a7981a17ead6635d7cc4b49061b1e6a5dc291950ec95ede0c5b61",
-    "popup.js": "2efdc29cc2d7e68de8447a89e11df6bbcf28f39d985bc7bd72e6291e81b859cc",
+    "popup.html": "6469e5ce34dc922c92b1a093685e544748143fd6f0d65cc95b752be6c4a3b518",
+    "popup.css": "480f3aab55c6879b3f9cc6b5c5af0b81d3575fb2675beac05a36f23fd3e29fae",
+    "popup.js": "35450f6653515458d9d27729ef08a510793b939bbb7fa40397dad0c1f3df7f17",
     "gravity/model.mjs": "85598b6c81d28210a97034a1b515c05b966a03ed8885a7cb6472a1ae755f94da",
     "agy/controller.mjs": "216248f5e8784e5abb4ce937cd2af351406c48b3089ad73d5f64bb279c692468",
     "agy/remote.mjs": "6941a4bb018b4a19c433574f976feb84f81373934549af33f993414d81cb6372",

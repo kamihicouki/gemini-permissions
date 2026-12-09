@@ -1133,6 +1133,14 @@ function setUiTab(tab) {
   tabDashboardBtn?.setAttribute("aria-selected", String(isDashboard));
   tabLogsBtn.setAttribute("aria-selected", String(isLogs));
   tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
+  if (typeof v5PaneSwitcherEl !== "undefined" && v5PaneSwitcherEl) {
+    const activePane = uiState.lastPayload?.watchViewPrefs?.paneMode || "relations";
+    for (const btn of v5PaneSwitcherEl.querySelectorAll(".g-v5-sw-btn")) {
+      const active = isWatch && btn.dataset.paneMode === activePane;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+  }
   if (isDashboard) renderDashboardTab();
   if (isSettings && typeof refreshAgyState === "function") void refreshAgyState();
 }
@@ -2665,6 +2673,10 @@ function renderUsageAndQuota(payload) {
   };
   const stats = payload.usageStats ?? { lastHourCount: 0, todayCount: 0, pacePerHour: 0, byConversation: [] };
   const isLimited = quotaState.limited === true;
+  const usageWrapEl = document.getElementById("usage-wrap");
+  if (usageWrapEl) {
+    usageWrapEl.hidden = !isLimited && !uiState.usagePanelOpen;
+  }
 
   usageStripBtn.classList.toggle("is-limited", isLimited);
   usageStripDot.classList.toggle("is-warn", isLimited);
@@ -2917,8 +2929,8 @@ function renderAutoApproval(payload) {
   title.className = "g-current-title";
 
   const activeAlreadyListed = Boolean(activeTab && merged.some((c) => c.id === activeTab.id));
-  if (activeTab && !activeAlreadyListed) {
-    if (addCardEl) addCardEl.hidden = false;
+  if (addCardEl) addCardEl.hidden = true;
+  if (false && activeTab && !activeAlreadyListed) {
     title.textContent = activeTab.title;
     meta.append(label, title);
     const activeConv = {
@@ -3199,8 +3211,8 @@ async function pollWatchedConversations() {
 }
 
 tabWatchBtn.addEventListener("click", () => setUiTab("watch"));
-tabDashboardBtn?.addEventListener("click", () => setUiTab("dashboard"));
-tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
+tabDashboardBtn?.addEventListener("click", () => setUiTab(uiState.activeTab === "dashboard" ? "watch" : "dashboard"));
+tabLogsBtn.addEventListener("click", () => setUiTab(uiState.activeTab === "logs" ? "watch" : "logs"));
 tabSettingsBtn?.addEventListener("click", () => setUiTab(uiState.activeTab === "settings" ? (uiState.prevNonSettingsTab || "watch") : "settings"));
 watchAddToggleBtn?.addEventListener("click", () => {
   if (!manualForm) return;
@@ -4888,8 +4900,9 @@ function renderV5WorkspaceShell(payload, merged, activeConvs, archivedConvs, pre
     v5WorkspaceEl.setAttribute("data-pane-mode", paneMode);
   }
   if (v5PaneSwitcherEl) {
+    const isWatchActive = uiState.activeTab === "watch";
     for (const btn of v5PaneSwitcherEl.querySelectorAll(".g-v5-sw-btn")) {
-      const active = btn.dataset.paneMode === paneMode;
+      const active = isWatchActive && btn.dataset.paneMode === paneMode;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-selected", String(active));
     }
@@ -5051,7 +5064,15 @@ function renderV5WorkspaceShell(payload, merged, activeConvs, archivedConvs, pre
     const facetCnt = document.createElement("span");
     facetCnt.className = "g-v5-lane-count";
     facetCnt.textContent = String(facets.length);
-    facetHead.append(facetTitle, facetCnt);
+    const facetHeadRight = document.createElement("div");
+    facetHeadRight.className = "g-v5-lane-head-right";
+    const tagRevealBtn = document.createElement("button");
+    tagRevealBtn.type = "button";
+    tagRevealBtn.className = "g-v5-lane-add-btn";
+    tagRevealBtn.textContent = "+ タグ";
+    tagRevealBtn.title = "任意タグを追加";
+    facetHeadRight.append(facetCnt, tagRevealBtn);
+    facetHead.append(facetTitle, facetHeadRight);
 
     const facetWrap = document.createElement("div");
     facetWrap.className = "g-v5-facet-wrap";
@@ -5089,7 +5110,12 @@ function renderV5WorkspaceShell(payload, merged, activeConvs, archivedConvs, pre
 
     const tagForm = document.createElement("form");
     tagForm.className = "g-v5-tag-form";
+    tagForm.hidden = true;
     const tagInput = document.createElement("input");
+    tagRevealBtn.addEventListener("click", () => {
+      tagForm.hidden = !tagForm.hidden;
+      if (!tagForm.hidden) tagInput.focus();
+    });
     tagInput.type = "text";
     tagInput.className = "g-v5-tag-input";
     tagInput.placeholder = "+ 任意タグを追加 (例: sprint, infra)…";
@@ -5216,6 +5242,7 @@ if (v5PaneSwitcherEl) {
     if (!btn) return;
     const mode = btn.dataset.paneMode;
     if (!mode) return;
+    if (uiState.activeTab !== "watch") setUiTab("watch");
     void autoApprovalAction("update-watch-view-prefs", {
       prefs: { paneMode: mode }
     }).then(renderAutoApproval);

@@ -4376,3 +4376,36 @@ body {
 .g-v5-row-arch-btn.is-archived {
   color: var(--g-warn-text);
 }
+
+/* ==================== Gemini Gravity v5.1.0: Minimal 1-Tier Header & On-Demand Controls ==================== */
+.g-v5-header-switcher {
+  margin-bottom: 0;
+}
+
+.g-v5-lane-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.g-v5-lane-add-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.g-v5-lane-add-btn:hover {
+  background: var(--g-surface);
+  color: var(--g-text);
+  border-color: var(--g-border);
+}
+
+.g-v5-tag-form[hidden] {
+  display: none;
+}
