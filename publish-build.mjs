@@ -81,6 +81,7 @@ const runtimeFiles = [
   "popup.html",
   "popup.css",
   "popup.js",
+  "gravity/model.mjs",
   "agy/controller.mjs",
   "agy/remote.mjs",
   "agy/pins.mjs",

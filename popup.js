@@ -1133,6 +1133,17 @@ function setUiTab(tab) {
   tabDashboardBtn?.setAttribute("aria-selected", String(isDashboard));
   tabLogsBtn.setAttribute("aria-selected", String(isLogs));
   tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
+  if (typeof v5PaneSwitcherEl !== "undefined" && v5PaneSwitcherEl) {
+    const prefs = uiState.lastPayload?.watchViewPrefs || {};
+    const showIdx = prefs.showIndex !== false;
+    const showRel = prefs.showRelations !== false;
+    for (const btn of v5PaneSwitcherEl.querySelectorAll(".g-v5-sw-btn")) {
+      const key = btn.dataset.paneToggle;
+      const on = isWatch && (key === "index" ? showIdx : showRel);
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+  }
   if (isDashboard) renderDashboardTab();
   if (isSettings && typeof refreshAgyState === "function") void refreshAgyState();
 }
@@ -1922,6 +1933,11 @@ function buildMergedConversations(payload) {
       autoTags,
       tags: mergedTags,
       hasCustomTags: customTags.length > 0,
+      userTags: customTags,
+      category: effectiveCategory,
+      archived: tax.archived === true,
+      archivedAt: tax.archivedAt || 0,
+      backgroundWatch: tax.backgroundWatch === true || base.backgroundWatch === true,
       lastActivityAt
     };
   }
@@ -1938,6 +1954,7 @@ function buildMergedConversations(payload) {
       title: open?.title || target.title,
       mode,
       watching: mode !== "review",
+      backgroundWatch: target.backgroundWatch === true,
       openInTab: Boolean(open),
       tabId: open?.tabId ?? null,
       grouped: Boolean(open?.grouped),
@@ -2135,6 +2152,14 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
 
   const titleRow = document.createElement("div");
   titleRow.className = "g-conv-title-row";
+  const v52Dot = document.createElement("span");
+  v52Dot.className = "g-v52-status-dot" + (
+    conv.nativeStatus === "running" ? " is-running"
+      : (conv.mode === "turbo" ? " is-turbo"
+        : (conv.mode === "auto" ? " is-auto" : " is-review"))
+  );
+  v52Dot.setAttribute("aria-hidden", "true");
+  titleRow.append(v52Dot);
   if (conv.pinned) {
     const pinIcon = createM3MetaIcon(
       "pin",
@@ -2178,7 +2203,10 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
 
   btn.append(titleRow);
   const modePill = createModePillButton(conv, masterPaused);
-  topRow.append(btn, modePill);
+  const rowHoverOverlay = document.createElement("div");
+  rowHoverOverlay.className = "g-v52-row-hover-overlay";
+  rowHoverOverlay.append(modePill);
+  topRow.append(btn, rowHoverOverlay);
 
   // Row 2: Clean Icon Meta Row + Hover Quick Actions
   const bottomRow = document.createElement("div");
@@ -2351,6 +2379,32 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     quickActions.append(openBtn);
   }
 
+  const quickArchBtn = document.createElement("button");
+  quickArchBtn.type = "button";
+  quickArchBtn.className = "g-v5-row-arch-btn" + (conv.archived ? " is-archived" : "");
+  quickArchBtn.dataset.tipTitle = conv.archived ? "アーカイブを解除" : "アーカイブして隠す";
+  quickArchBtn.dataset.tipSub = conv.archived
+    ? "アクティブ一覧および公式サイドバーに復元します"
+    : "公式サイドバーと Index から非表示にします（いつでも復元可能）";
+  quickArchBtn.innerHTML = conv.archived
+    ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><polyline points="17 11 12 6 7 11"/><line x1="12" y1="6" x2="12" y2="18"/></svg>'
+    : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><line x1="10" y1="12" x2="14" y2="12"/></svg>';
+  quickArchBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    quickArchBtn.disabled = true;
+    try {
+      renderAutoApproval(await autoApprovalAction("toggle-archive", {
+        id: conv.id,
+        archived: !conv.archived
+      }));
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    } finally {
+      quickArchBtn.disabled = false;
+    }
+  });
+  quickActions.append(quickArchBtn);
+
   const quickPinBtn = createM3MetaIcon(
     "pin",
     "g-quick-pin-btn" + (conv.pinned ? " is-on" : ""),
@@ -2385,6 +2439,7 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   });
   quickActions.append(quickPinBtn);
 
+  rowHoverOverlay.append(quickArchBtn, quickPinBtn);
   bottomRow.append(metaIconsRow, quickActions);
   pill.append(topRow, bottomRow);
 
@@ -2633,6 +2688,10 @@ function renderUsageAndQuota(payload) {
   };
   const stats = payload.usageStats ?? { lastHourCount: 0, todayCount: 0, pacePerHour: 0, byConversation: [] };
   const isLimited = quotaState.limited === true;
+  const usageWrapEl = document.getElementById("usage-wrap");
+  if (usageWrapEl) {
+    usageWrapEl.hidden = !isLimited && !uiState.usagePanelOpen;
+  }
 
   usageStripBtn.classList.toggle("is-limited", isLimited);
   usageStripDot.classList.toggle("is-warn", isLimited);
@@ -2777,6 +2836,8 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
     masterPaused ? "1" : "0",
     prefs.groupBy || "",
     prefs.sortBy || "",
+    prefs.showArchived ? "1" : "0",
+    `${prefs.showIndex !== false ? 1 : 0}:${prefs.showRelations !== false ? 1 : 0}`,
     Array.isArray(prefs.collapsedGroups) ? prefs.collapsedGroups.join(",") : "",
     activeFilterTag || "",
     queryRaw || "",
@@ -2805,6 +2866,8 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
         c.tabId ?? "",
         c.pinned ? "1" : "0",
         c.nativePinned ? "1" : "0",
+        c.archived ? "1" : "0",
+        c.backgroundWatch ? "1" : "0",
         c.nativeStatus || "",
         c.approvedCount ?? 0,
         latestAt,
@@ -2843,7 +2906,7 @@ function renderAutoApproval(payload) {
   showText(tabWatchBadge, masterPaused ? "停止" : String(watchingList.length));
   showText(tabLogsBadge, String(history.length));
   if (autoOpenCheckbox) {
-    const autoOpenOn = config.autoOpenBackgroundTab !== false;
+    const autoOpenOn = config.autoOpenBackgroundTab === true;
     if (autoOpenCheckbox.getAttribute("role") === "switch") {
       autoOpenCheckbox.setAttribute("aria-checked", String(autoOpenOn));
     } else {
@@ -2881,8 +2944,8 @@ function renderAutoApproval(payload) {
   title.className = "g-current-title";
 
   const activeAlreadyListed = Boolean(activeTab && merged.some((c) => c.id === activeTab.id));
-  if (activeTab && !activeAlreadyListed) {
-    if (addCardEl) addCardEl.hidden = false;
+  if (addCardEl) addCardEl.hidden = true;
+  if (false && activeTab && !activeAlreadyListed) {
     title.textContent = activeTab.title;
     meta.append(label, title);
     const activeConv = {
@@ -2898,16 +2961,30 @@ function renderAutoApproval(payload) {
     addCardEl.hidden = true;
   }
 
-  // 互換カウント＆未オープン監視タブ行
+  // 互換カウント＆未オープン監視タブ行（v5: 明示的 backgroundWatch 指定かつタブ外のもののみ案内）
   showText(activeCountEl, String(watchingList.length));
   if (offCountEl) showText(offCountEl, String(offList.length));
   if (watchMissingRowEl) {
-    watchMissingRowEl.hidden = !watchingList.some((c) => !c.openInTab);
+    watchMissingRowEl.hidden = !watchingList.some((c) => c.backgroundWatch && !c.openInTab);
   }
 
-  // 案C: ツールバー・タグフィルター・ピン留め＋折りたたみグルーピング描画
-  const prefs = payload.watchViewPrefs ?? { groupBy: "category", sortBy: "sidebar", filterTag: "all", collapsedGroups: [] };
+  // v5.0.0: 3-Pane (Index / Focus / Relations) & 擬似アーカイブ状態
+  const prefs = payload.watchViewPrefs ?? {
+    groupBy: "category",
+    sortBy: "sidebar",
+    filterTag: "all",
+    showArchived: false,
+    paneMode: "relations",
+    collapsedGroups: []
+  };
   const collapsedSet = new Set(prefs.collapsedGroups ?? []);
+
+  const activeConvsAll = merged.filter((c) => !c.archived);
+  const archivedConvsAll = merged.filter((c) => c.archived);
+  const showingArchived = prefs.showArchived === true;
+  const scopedMerged = showingArchived ? archivedConvsAll : activeConvsAll;
+
+  renderV5WorkspaceShell(payload, merged, activeConvsAll, archivedConvsAll, prefs, masterPaused);
 
   if (watchGroupBySelect && watchGroupBySelect.value !== prefs.groupBy) {
     watchGroupBySelect.value = prefs.groupBy;
@@ -2917,15 +2994,20 @@ function renderAutoApproval(payload) {
   }
   renderWatchViewControls(prefs);
 
-  // 全タグを収集してタグフィルターバーを構築
+  // 全タグ・属性ファセットを収集してタグフィルターバーを構築
   const tagCounts = new Map();
-  for (const conv of merged) {
+  for (const conv of scopedMerged) {
     for (const tag of conv.tags) {
       tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
     }
+    for (const repo of conv.resources?.repos || []) {
+      if (repo?.key) tagCounts.set(`repo:${repo.key}`, (tagCounts.get(`repo:${repo.key}`) ?? 0) + 1);
+    }
   }
-  const activeFilterTag = prefs.filterTag && prefs.filterTag !== "all" && tagCounts.has(prefs.filterTag)
-    ? prefs.filterTag
+  const rawFilterTag = prefs.filterTag || "all";
+  const isFacetFilter = /^(repo|env|host|cat):/.test(rawFilterTag);
+  const activeFilterTag = rawFilterTag !== "all" && (tagCounts.has(rawFilterTag) || isFacetFilter)
+    ? rawFilterTag
     : "all";
 
   if (watchTagFilterToggle) {
@@ -2942,7 +3024,7 @@ function renderAutoApproval(payload) {
       const allBtn = document.createElement("button");
       allBtn.type = "button";
       allBtn.className = "g-chip-btn" + (activeFilterTag === "all" ? " is-active" : "");
-      allBtn.textContent = `すべて (${merged.length})`;
+      allBtn.textContent = `すべて (${scopedMerged.length})`;
       allBtn.addEventListener("click", () => {
         void autoApprovalAction("update-watch-view-prefs", { prefs: { filterTag: "all" } }).then(renderAutoApproval);
       });
@@ -2964,8 +3046,8 @@ function renderAutoApproval(payload) {
   }
 
   const tagFilteredConvs = activeFilterTag === "all"
-    ? merged
-    : merged.filter((c) => c.tags.includes(activeFilterTag));
+    ? scopedMerged
+    : scopedMerged.filter((c) => matchesV5FacetFilter(c, activeFilterTag));
 
   const queryRaw = uiState.watchFilterQuery || "";
   const queryTokens = tokenizeSearchQuery(queryRaw);
@@ -3144,8 +3226,8 @@ async function pollWatchedConversations() {
 }
 
 tabWatchBtn.addEventListener("click", () => setUiTab("watch"));
-tabDashboardBtn?.addEventListener("click", () => setUiTab("dashboard"));
-tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
+tabDashboardBtn?.addEventListener("click", () => setUiTab(uiState.activeTab === "dashboard" ? "watch" : "dashboard"));
+tabLogsBtn.addEventListener("click", () => setUiTab(uiState.activeTab === "logs" ? "watch" : "logs"));
 tabSettingsBtn?.addEventListener("click", () => setUiTab(uiState.activeTab === "settings" ? (uiState.prevNonSettingsTab || "watch") : "settings"));
 watchAddToggleBtn?.addEventListener("click", () => {
   if (!manualForm) return;
@@ -4702,3 +4784,531 @@ void (async () => {
   }
   await refreshAgyState();
 })();
+
+
+// ==================== Gemini Gravity v5.0.0: Horizontal 3-Pane (Index / Focus / Relations) ====================
+const v5FocusStripEl = document.getElementById("v5-focus-strip");
+const v5PaneSwitcherEl = document.getElementById("v5-pane-switcher");
+const v5WorkspaceEl = document.getElementById("v5-workspace");
+const v5PaneRelationsEl = document.getElementById("v5-pane-relations");
+const v5IndexCountEl = document.getElementById("v5-index-count");
+const v5FilterActiveBtn = document.getElementById("v5-filter-active");
+const v5FilterArchivedBtn = document.getElementById("v5-filter-archived");
+const v5ActiveTotalEl = document.getElementById("v5-active-total");
+const v5ArchivedTotalEl = document.getElementById("v5-archived-total");
+
+function matchesV5FacetFilter(conv, filterValue) {
+  if (!filterValue || filterValue === "all") return true;
+  const f = String(filterValue).trim().toLowerCase();
+  if (!f || f === "all") return true;
+  if (f.startsWith("repo:")) {
+    const key = f.slice(5);
+    return (conv.resources?.repos || []).some((r) => String(r?.key || "").toLowerCase() === key);
+  }
+  if (f.startsWith("env:")) {
+    const key = f.slice(4);
+    return (conv.resources?.desktops || []).some((d) => String(d?.key || "").toLowerCase() === key);
+  }
+  if (f.startsWith("host:")) {
+    const key = f.slice(5);
+    return (conv.resources?.hosts || []).some((h) => String(h?.key || "").toLowerCase() === key);
+  }
+  if (f.startsWith("cat:")) {
+    const key = f.slice(4);
+    return String(conv.effectiveCategory || conv.category || "").toLowerCase() === key;
+  }
+  return (conv.tags || []).some((t) => String(t).toLowerCase() === f)
+    || (conv.userTags || []).some((t) => String(t).toLowerCase() === f);
+}
+
+function buildV5FacetsForConv(conv) {
+  const facets = [];
+  const seen = new Set();
+  const push = (item) => {
+    if (!item?.key || seen.has(item.key)) return;
+    seen.add(item.key);
+    facets.push(item);
+  };
+  for (const tag of conv.userTags || []) {
+    push({ key: `tag:${tag}`, kind: "user-tag", label: `#${tag}`, rawTag: tag, filterValue: tag });
+  }
+  for (const repo of conv.resources?.repos || []) {
+    if (!repo?.key) continue;
+    push({ key: `repo:${repo.key}`, kind: "repo", label: `repo:${repo.label || repo.key}`, filterValue: `repo:${repo.key}`, url: repo.url || "" });
+  }
+  for (const desk of conv.resources?.desktops || []) {
+    if (!desk?.key) continue;
+    push({ key: `env:${desk.key}`, kind: "env", label: desk.label || desk.key, filterValue: `env:${desk.key}` });
+  }
+  for (const host of conv.resources?.hosts || []) {
+    if (!host?.key) continue;
+    push({ key: `host:${host.key}`, kind: "host", label: host.label || host.key, filterValue: `host:${host.key}` });
+  }
+  for (const tag of conv.autoTags || []) {
+    push({ key: `tag:${tag}`, kind: "auto-tag", label: `#${tag}`, filterValue: tag });
+  }
+  if (conv.effectiveCategory && conv.effectiveCategory !== "other") {
+    push({ key: `cat:${conv.effectiveCategory}`, kind: "category", label: conv.effectiveCategory, filterValue: `cat:${conv.effectiveCategory}` });
+  }
+  return facets;
+}
+
+function computeV5RelatedConversations(focusConv, allConvs, limit = 10) {
+  if (!focusConv?.id) return [];
+  const focusUserTags = new Set(focusConv.userTags || []);
+  const focusAutoTags = new Set(focusConv.autoTags || []);
+  const focusRepos = new Set((focusConv.resources?.repos || []).map((r) => r.key).filter(Boolean));
+  const focusDesktops = new Set((focusConv.resources?.desktops || []).map((d) => d.key).filter(Boolean));
+  const focusHosts = new Set((focusConv.resources?.hosts || []).map((h) => h.key).filter(Boolean));
+  const focusCat = focusConv.effectiveCategory || "";
+
+  const out = [];
+  for (const cand of allConvs) {
+    if (!cand?.id || cand.id === focusConv.id || cand.archived) continue;
+    let score = 0;
+    const reasons = [];
+    for (const r of cand.resources?.repos || []) {
+      if (r?.key && focusRepos.has(r.key)) {
+        score += 5;
+        reasons.push(r.label || r.key);
+      }
+    }
+    for (const t of cand.userTags || []) {
+      if (focusUserTags.has(t)) {
+        score += 4;
+        reasons.push(`#${t}`);
+      }
+    }
+    for (const d of cand.resources?.desktops || []) {
+      if (d?.key && focusDesktops.has(d.key)) {
+        score += 3;
+        reasons.push(d.label || d.key);
+      }
+    }
+    for (const h of cand.resources?.hosts || []) {
+      if (h?.key && focusHosts.has(h.key)) {
+        score += 2.5;
+        reasons.push(h.label || h.key);
+      }
+    }
+    for (const t of cand.autoTags || []) {
+      if ((focusAutoTags.has(t) || focusUserTags.has(t)) && !reasons.includes(`#${t}`)) {
+        score += 2;
+        reasons.push(`#${t}`);
+      }
+    }
+    if (focusCat && focusCat !== "other" && cand.effectiveCategory === focusCat) {
+      score += 1;
+      reasons.push(focusCat);
+    }
+    if (score > 0) {
+      out.push({ conv: cand, score, reasons: reasons.slice(0, 3) });
+    }
+  }
+  out.sort((a, b) => (b.score - a.score) || ((b.conv.lastActivityAt || 0) - (a.conv.lastActivityAt || 0)));
+  return out.slice(0, limit);
+}
+
+const V52_SIDE_BY_SIDE_MIN_WIDTH = 440;
+const v5EmptyBothOffEl = document.getElementById("v5-empty-both-off");
+
+function syncV5ResponsiveLayout() {
+  if (!v5WorkspaceEl) return;
+  const showIdx = v5WorkspaceEl.getAttribute("data-show-index") === "true";
+  const showRel = v5WorkspaceEl.getAttribute("data-show-relations") === "true";
+  const bothOn = showIdx && showRel;
+  const layout = bothOn
+    ? (window.innerWidth >= V52_SIDE_BY_SIDE_MIN_WIDTH ? "columns" : "stacked")
+    : "single";
+  v5WorkspaceEl.setAttribute("data-layout", layout);
+  if (v5EmptyBothOffEl) {
+    v5EmptyBothOffEl.hidden = showIdx || showRel;
+  }
+}
+
+window.addEventListener("resize", () => {
+  syncV5ResponsiveLayout();
+});
+
+function renderV5WorkspaceShell(payload, merged, activeConvs, archivedConvs, prefs, masterPaused) {
+  const showIndex = prefs.showIndex !== false;
+  const showRelations = prefs.showRelations !== false;
+  if (v5WorkspaceEl) {
+    v5WorkspaceEl.setAttribute("data-show-index", String(showIndex));
+    v5WorkspaceEl.setAttribute("data-show-relations", String(showRelations));
+    syncV5ResponsiveLayout();
+  }
+  if (v5PaneSwitcherEl) {
+    const isWatchActive = uiState.activeTab === "watch";
+    for (const btn of v5PaneSwitcherEl.querySelectorAll(".g-v5-sw-btn")) {
+      const key = btn.dataset.paneToggle;
+      const on = isWatchActive && (key === "index" ? showIndex : showRelations);
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+  }
+  if (v5IndexCountEl) v5IndexCountEl.textContent = String(activeConvs.length);
+  if (v5ActiveTotalEl) v5ActiveTotalEl.textContent = String(activeConvs.length);
+  if (v5ArchivedTotalEl) v5ArchivedTotalEl.textContent = String(archivedConvs.length);
+  if (v5FilterActiveBtn && v5FilterArchivedBtn) {
+    const showArch = prefs.showArchived === true;
+    v5FilterActiveBtn.classList.toggle("is-active", !showArch);
+    v5FilterActiveBtn.setAttribute("aria-pressed", String(!showArch));
+    v5FilterArchivedBtn.classList.toggle("is-active", showArch);
+    v5FilterArchivedBtn.setAttribute("aria-pressed", String(showArch));
+  }
+
+  // Resolve 0D Focus Entity (Active tab conversation > manually focused > first active conversation)
+  const activeId = payload.activeTab?.id || "";
+  let focusConv = (activeId && merged.find((c) => c.id === activeId))
+    || (uiState.v5FocusId && merged.find((c) => c.id === uiState.v5FocusId))
+    || activeConvs[0]
+    || merged[0]
+    || null;
+
+  if (!focusConv && payload.activeTab) {
+    focusConv = {
+      id: payload.activeTab.id,
+      url: payload.activeTab.url,
+      title: payload.activeTab.title,
+      mode: "review",
+      watching: false,
+      archived: false,
+      backgroundWatch: false,
+      userTags: [],
+      autoTags: [],
+      tags: [],
+      resources: { repos: [], drives: [], hosts: [], desktops: [] },
+      recentHistory: [],
+      effectiveCategory: "other"
+    };
+  }
+  if (focusConv) {
+    uiState.v5FocusId = focusConv.id;
+  }
+
+  // Render 0D Focus Strip
+  if (v5FocusStripEl) {
+    if (!focusConv) {
+      v5FocusStripEl.hidden = true;
+    } else {
+      v5FocusStripEl.hidden = false;
+      v5FocusStripEl.textContent = "";
+
+      const head = document.createElement("div");
+      head.className = "g-v5-focus-head";
+      const kicker = document.createElement("div");
+      kicker.className = "g-v5-focus-kicker";
+      const dot = document.createElement("span");
+      dot.className = "g-v5-focus-dot" + (
+        focusConv.archived ? " is-archived"
+          : (focusConv.nativeStatus === "running" ? " is-running"
+            : (focusConv.id === activeId ? " is-active" : ""))
+      );
+      const kickerText = document.createElement("span");
+      kickerText.textContent = focusConv.archived
+        ? "Focus · Archived"
+        : (focusConv.id === activeId ? "Focus · Active Tab" : "Focus · Single-Tab SPA");
+      kicker.append(dot, kickerText);
+      head.append(kicker);
+
+      const titleEl = document.createElement("div");
+      titleEl.className = "g-v5-focus-title";
+      titleEl.textContent = focusConv.title;
+      titleEl.title = "クリックして 1 タブ内で SPA 遷移";
+      titleEl.addEventListener("click", () => {
+        void autoApprovalAction("focus-conversation", {
+          id: focusConv.id,
+          url: focusConv.url
+        }).then(renderAutoApproval);
+      });
+
+      const actions = document.createElement("div");
+      actions.className = "g-v5-focus-actions";
+
+      const modePill = createModePillButton(focusConv, masterPaused);
+      const btnGroup = document.createElement("div");
+      btnGroup.className = "g-v5-focus-btn-group";
+
+      // Explicit Opt-in Background Watch Pin
+      const bgBtn = document.createElement("button");
+      bgBtn.type = "button";
+      bgBtn.className = "g-v5-icon-pill" + (focusConv.backgroundWatch ? " is-on" : "");
+      bgBtn.textContent = focusConv.backgroundWatch ? "BG監視中" : "BG監視";
+      bgBtn.dataset.tipTitle = focusConv.backgroundWatch
+        ? "裏タブ自動承認を解除（1タブ運用へ戻す）"
+        : "このタスクのみ裏タブ自動承認を許可";
+      bgBtn.dataset.tipSub = "v5 では明示的に ON にしたタスクだけ裏タブを維持します";
+      bgBtn.addEventListener("click", async () => {
+        bgBtn.disabled = true;
+        try {
+          renderAutoApproval(await autoApprovalAction("toggle-background-watch", {
+            id: focusConv.id,
+            url: focusConv.url,
+            title: focusConv.title,
+            enabled: !focusConv.backgroundWatch
+          }));
+        } finally {
+          bgBtn.disabled = false;
+        }
+      });
+
+      // Archive / Restore toggle
+      const archBtn = document.createElement("button");
+      archBtn.type = "button";
+      archBtn.className = "g-v5-icon-pill" + (focusConv.archived ? " is-warn" : "");
+      archBtn.textContent = focusConv.archived ? "復元" : "アーカイブ";
+      archBtn.dataset.tipTitle = focusConv.archived ? "アーカイブを解除" : "擬似アーカイブして隠す";
+      archBtn.dataset.tipSub = "公式サイドバーと Index の両方から即座に非表示にします";
+      archBtn.addEventListener("click", async () => {
+        archBtn.disabled = true;
+        try {
+          renderAutoApproval(await autoApprovalAction("toggle-archive", {
+            id: focusConv.id,
+            archived: !focusConv.archived
+          }));
+        } finally {
+          archBtn.disabled = false;
+        }
+      });
+
+      btnGroup.append(bgBtn, archBtn);
+      actions.append(modePill, btnGroup);
+      v5FocusStripEl.append(head, titleEl, actions);
+    }
+  }
+
+  // Render 2D+ Relations Pane
+  if (v5PaneRelationsEl && showRelations) {
+    v5PaneRelationsEl.textContent = "";
+    if (!focusConv) {
+      const empty = document.createElement("div");
+      empty.className = "g-v5-empty";
+      empty.textContent = "Gemini の会話を開くと、ここに属性・タグ・関連タスクが表示されます。";
+      v5PaneRelationsEl.appendChild(empty);
+      return;
+    }
+
+    const stack = document.createElement("div");
+    stack.className = "g-v5-rel-stack";
+
+    // Lane 1: Facets & User Tags
+    const facetLane = document.createElement("section");
+    facetLane.className = "g-v5-lane";
+    const facetHead = document.createElement("div");
+    facetHead.className = "g-v5-lane-head";
+    const facetTitle = document.createElement("span");
+    facetTitle.className = "g-v5-lane-title";
+    facetTitle.textContent = "Attributes & Tags";
+    const facets = buildV5FacetsForConv(focusConv);
+    const facetCnt = document.createElement("span");
+    facetCnt.className = "g-v5-lane-count";
+    facetCnt.textContent = String(facets.length);
+    const facetHeadRight = document.createElement("div");
+    facetHeadRight.className = "g-v5-lane-head-right";
+    const tagRevealBtn = document.createElement("button");
+    tagRevealBtn.type = "button";
+    tagRevealBtn.className = "g-v5-lane-add-btn";
+    tagRevealBtn.textContent = "+ タグ";
+    tagRevealBtn.title = "任意タグを追加";
+    facetHeadRight.append(facetCnt, tagRevealBtn);
+    facetHead.append(facetTitle, facetHeadRight);
+
+    const facetWrap = document.createElement("div");
+    facetWrap.className = "g-v5-facet-wrap";
+    for (const f of facets) {
+      const chip = document.createElement("span");
+      chip.className = `g-v5-facet-chip is-${f.kind}`;
+      chip.title = `${f.label} で Index を絞り込む`;
+      const lbl = document.createElement("span");
+      lbl.textContent = f.label;
+      chip.appendChild(lbl);
+      chip.addEventListener("click", () => {
+        void autoApprovalAction("update-watch-view-prefs", {
+          prefs: { filterTag: f.filterValue, showIndex: true }
+        }).then(renderAutoApproval);
+      });
+      if (f.kind === "user-tag") {
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "g-v5-facet-rm";
+        rm.textContent = "×";
+        rm.title = `タグ #${f.rawTag} を削除`;
+        rm.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          const nextTags = (focusConv.userTags || []).filter((t) => t !== f.rawTag);
+          renderAutoApproval(await autoApprovalAction("update-task-taxonomy", {
+            id: focusConv.id,
+            patch: { tags: nextTags }
+          }));
+        });
+        chip.appendChild(rm);
+      }
+      facetWrap.appendChild(chip);
+    }
+
+    const tagForm = document.createElement("form");
+    tagForm.className = "g-v5-tag-form";
+    tagForm.hidden = true;
+    const tagInput = document.createElement("input");
+    tagRevealBtn.addEventListener("click", () => {
+      tagForm.hidden = !tagForm.hidden;
+      if (!tagForm.hidden) tagInput.focus();
+    });
+    tagInput.type = "text";
+    tagInput.className = "g-v5-tag-input";
+    tagInput.placeholder = "+ 任意タグを追加 (例: sprint, infra)…";
+    const tagAddBtn = document.createElement("button");
+    tagAddBtn.type = "submit";
+    tagAddBtn.className = "g-v5-tag-add";
+    tagAddBtn.textContent = "追加";
+    tagForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const raw = tagInput.value.trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase().slice(0, 24);
+      if (!raw) return;
+      const nextTags = Array.from(new Set([...(focusConv.userTags || []), raw]));
+      tagInput.value = "";
+      renderAutoApproval(await autoApprovalAction("update-task-taxonomy", {
+        id: focusConv.id,
+        patch: { tags: nextTags }
+      }));
+    });
+    tagForm.append(tagInput, tagAddBtn);
+
+    facetLane.append(facetHead, facetWrap, tagForm);
+    stack.appendChild(facetLane);
+
+    // Lane 2: Related Conversations (Graph Neighbors — 1-Tab SPA Jump)
+    const relLane = document.createElement("section");
+    relLane.className = "g-v5-lane";
+    const relHead = document.createElement("div");
+    relHead.className = "g-v5-lane-head";
+    const relTitle = document.createElement("span");
+    relTitle.className = "g-v5-lane-title";
+    relTitle.textContent = "Related Tasks";
+    const related = computeV5RelatedConversations(focusConv, merged, 10);
+    const relCnt = document.createElement("span");
+    relCnt.className = "g-v5-lane-count";
+    relCnt.textContent = `${related.length}件`;
+    relHead.append(relTitle, relCnt);
+    relLane.appendChild(relHead);
+
+    if (related.length === 0) {
+      const emptyRel = document.createElement("div");
+      emptyRel.className = "g-v5-empty";
+      emptyRel.textContent = "共通のタグ・リポジトリを持つタスクはまだありません。上でタグを付けると自動で繋がります。";
+      relLane.appendChild(emptyRel);
+    } else {
+      const relList = document.createElement("div");
+      relList.className = "g-v5-rel-list";
+      for (const item of related) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "g-v5-rel-item";
+        btn.title = "クリックで 1 タブのまま SPA 遷移";
+        const tEl = document.createElement("div");
+        tEl.className = "g-v5-rel-title";
+        tEl.textContent = item.conv.title;
+        const rWrap = document.createElement("div");
+        rWrap.className = "g-v5-rel-reasons";
+        for (const reason of item.reasons) {
+          const b = document.createElement("span");
+          b.className = "g-v5-rel-badge";
+          b.textContent = reason;
+          rWrap.appendChild(b);
+        }
+        btn.append(tEl, rWrap);
+        btn.addEventListener("click", async () => {
+          uiState.v5FocusId = item.conv.id;
+          renderAutoApproval(await autoApprovalAction("focus-conversation", {
+            id: item.conv.id,
+            url: item.conv.url
+          }));
+        });
+        relList.appendChild(btn);
+      }
+      relLane.appendChild(relList);
+    }
+    stack.appendChild(relLane);
+
+    // Lane 3: Linked Resources & Recent Signals
+    const resUrls = [
+      ...(focusConv.resources?.repos || []).filter((r) => r.url).map((r) => ({ label: `📦 ${r.label}`, url: r.url })),
+      ...(focusConv.resources?.drives || []).filter((d) => d.url).map((d) => ({ label: `📄 ${d.label}`, url: d.url }))
+    ];
+    if (resUrls.length > 0 || (focusConv.recentHistory && focusConv.recentHistory.length > 0)) {
+      const sigLane = document.createElement("section");
+      sigLane.className = "g-v5-lane";
+      const sigHead = document.createElement("div");
+      sigHead.className = "g-v5-lane-head";
+      const sigTitle = document.createElement("span");
+      sigTitle.className = "g-v5-lane-title";
+      sigTitle.textContent = "Resources & Signals";
+      sigHead.appendChild(sigTitle);
+      sigLane.appendChild(sigHead);
+
+      if (resUrls.length > 0) {
+        const wrap = document.createElement("div");
+        wrap.className = "g-v5-facet-wrap";
+        for (const r of resUrls.slice(0, 6)) {
+          const a = document.createElement("a");
+          a.className = "g-v5-facet-chip";
+          a.href = r.url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = r.label;
+          wrap.appendChild(a);
+        }
+        sigLane.appendChild(wrap);
+      }
+      if (focusConv.recentHistory && focusConv.recentHistory.length > 0) {
+        const latest = focusConv.recentHistory[0];
+        const sigNote = document.createElement("div");
+        sigNote.className = "g-v5-empty";
+        sigNote.textContent = `直近承認 (${formatShortTime(latest.at)}): ${(latest.command || latest.detail || "").slice(0, 80)}`;
+        sigLane.appendChild(sigNote);
+      }
+      stack.appendChild(sigLane);
+    }
+
+    v5PaneRelationsEl.appendChild(stack);
+  }
+}
+
+if (v5PaneSwitcherEl) {
+  v5PaneSwitcherEl.addEventListener("click", (event) => {
+    const btn = event.target.closest(".g-v5-sw-btn");
+    if (!btn) return;
+    const key = btn.dataset.paneToggle;
+    if (!key) return;
+    const curPrefs = uiState.lastPayload?.watchViewPrefs || {};
+    const curIdx = curPrefs.showIndex !== false;
+    const curRel = curPrefs.showRelations !== false;
+    if (uiState.activeTab !== "watch") {
+      setUiTab("watch");
+      const patch = key === "index" ? { showIndex: true } : { showRelations: true };
+      void autoApprovalAction("update-watch-view-prefs", { prefs: patch }).then(renderAutoApproval);
+      return;
+    }
+    const patch = key === "index"
+      ? { showIndex: !curIdx }
+      : { showRelations: !curRel };
+    void autoApprovalAction("update-watch-view-prefs", { prefs: patch }).then(renderAutoApproval);
+  });
+}
+
+if (v5FilterActiveBtn) {
+  v5FilterActiveBtn.addEventListener("click", () => {
+    void autoApprovalAction("update-watch-view-prefs", {
+      prefs: { showArchived: false }
+    }).then(renderAutoApproval);
+  });
+}
+
+if (v5FilterArchivedBtn) {
+  v5FilterArchivedBtn.addEventListener("click", () => {
+    void autoApprovalAction("update-watch-view-prefs", {
+      prefs: { showArchived: true }
+    }).then(renderAutoApproval);
+  });
+}

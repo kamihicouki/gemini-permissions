@@ -3,6 +3,12 @@ import {
   initializeAgyOnStartup,
   installAgyController
 } from "./agy/controller.mjs";
+import {
+  VALID_PANE_MODES,
+  normalizeTaskTaxonomyEntryV5,
+  planSingleTabNavigation,
+  shouldKeepBackgroundTab
+} from "./gravity/model.mjs";
 
 installAgyController();
 
@@ -37,6 +43,7 @@ const runtimeFiles = [
   "popup.html",
   "popup.css",
   "popup.js",
+  "gravity/model.mjs",
   "agy/controller.mjs",
   "agy/remote.mjs",
   "agy/pins.mjs",
@@ -444,7 +451,7 @@ function normalizeDesktopAppUrl(raw) {
 function defaultAutoApprovalConfig() {
   return {
     masterPaused: false,
-    autoOpenBackgroundTab: true,
+    autoOpenBackgroundTab: false,
     singleTabFocusMode: true,
     desktopAppUrl: "gemini://",
     deleteAssist: defaultDeleteAssistConfig(),
@@ -521,12 +528,13 @@ function normalizeAutoApprovalConfig(raw) {
       title: cleanGeminiTitle(item.title) || `会話 ${id.slice(0, 8)}`,
       mode,
       watching: mode !== "review",
+      backgroundWatch: item.backgroundWatch === true,
       addedAt: Number.isFinite(item.addedAt) ? item.addedAt : Date.now()
     });
   }
   return {
     masterPaused: raw.masterPaused === true,
-    autoOpenBackgroundTab: raw.autoOpenBackgroundTab !== false,
+    autoOpenBackgroundTab: raw.autoOpenBackgroundTab === true,
     singleTabFocusMode: raw.singleTabFocusMode !== false,
     desktopAppUrl: normalizeDesktopAppUrl(raw.desktopAppUrl),
     deleteAssist: normalizeDeleteAssistConfig(raw.deleteAssist),
@@ -592,9 +600,15 @@ async function resolveWatchedGroupForTab(windowId, tabId, currentTabGroupId, gro
 }
 
 async function reconcileWatchedTabsAndGroupsInternal(configArg) {
-  const config = configArg ?? await getAutoApprovalConfig();
+  const [config, taxonomy] = await Promise.all([
+    configArg ? Promise.resolve(configArg) : getAutoApprovalConfig(),
+    getTaskTaxonomy()
+  ]);
+  // v5: 明示的に backgroundWatch を許可したタスクのみ裏タブグループ管理対象とする
   const watchedIds = new Set(
-    config.targets.filter((t) => t.watching === true).map((t) => t.id)
+    config.targets
+      .filter((t) => shouldKeepBackgroundTab(t, taxonomy[t.id]))
+      .map((t) => t.id)
   );
 
   const [allTabs, sessionData, namedGroups] = await Promise.all([
@@ -813,37 +827,64 @@ let suppressActivatedReconcileUntil = 0;
 async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "" } = {}) {
   return enqueueTabEnsure(async () => {
     suppressActivatedReconcileUntil = Date.now() + 1200;
-    const config = await getAutoApprovalConfig();
+    const [config, taxonomy, allTabs] = await Promise.all([
+      getAutoApprovalConfig(),
+      getTaskTaxonomy(),
+      chrome.tabs.query({})
+    ]);
     const cid = extractConversationId(id || url);
-    const targetUrl = cid ? normalizeTargetUrl(url, cid) : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
-    const allTabs = await chrome.tabs.query({});
+    const targetUrl = cid
+      ? normalizeTargetUrl(url, cid)
+      : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
 
-    let targetTab = null;
-    if (cid) {
-      const matchingTabs = allTabs.filter((t) => extractConversationId(t.url || t.pendingUrl) === cid);
-      if (typeof tabId === "number") {
-        targetTab = matchingTabs.find((t) => t.id === tabId) || null;
-      }
-      if (!targetTab && matchingTabs.length > 0) {
-        targetTab = matchingTabs.find((t) => !t.discarded && t.active)
-          || matchingTabs.find((t) => !t.discarded)
-          || matchingTabs[0];
-      }
-    } else if (typeof tabId === "number") {
-      targetTab = allTabs.find((t) => t.id === tabId) || null;
-    }
+    const backgroundWatchIds = new Set(
+      config.targets
+        .filter((t) => shouldKeepBackgroundTab(t, taxonomy[t.id]))
+        .map((t) => t.id)
+    );
+
+    const plan = planSingleTabNavigation({
+      cid,
+      targetUrl,
+      allTabs,
+      backgroundWatchIds,
+      preferredTabId: typeof tabId === "number" ? tabId : null
+    });
 
     const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
-    const singleTabFocus = config.singleTabFocusMode !== false;
+    let targetTab = plan.tab;
 
-    if (targetTab?.id !== undefined) {
-      // 案A: 折りたたみグループ内のタブをアクティブ化する前にグループ外へ出して、グループ展開ちらつきを防ぐ
+    if (plan.action === "spa-navigate" && targetTab?.id !== undefined) {
       if (typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
-        if (singleTabFocus) {
-          await chrome.tabs.ungroup(targetTab.id).catch(() => {});
-        } else if (chrome.tabGroups?.update) {
-          await chrome.tabGroups.update(targetTab.groupId, { collapsed: false }).catch(() => {});
+        await chrome.tabs.ungroup(targetTab.id).catch(() => {});
+      }
+      const activated = await chrome.tabs.update(targetTab.id, { active: true }).catch(() => null);
+      if (targetTab.windowId != null) {
+        await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+      }
+      if (activated?.discarded || targetTab.discarded) {
+        await chrome.tabs.update(targetTab.id, { url: targetUrl, active: true }).catch(() => {});
+      } else {
+        let spaOk = false;
+        try {
+          const res = await chrome.tabs.sendMessage(targetTab.id, {
+            source: "gemini-auto-approval",
+            type: "navigate-conversation-spa",
+            id: cid,
+            url: targetUrl
+          });
+          spaOk = Boolean(res?.ok);
+        } catch {
+          spaOk = false;
         }
+        if (!spaOk) {
+          // 同一タブ内フォールバック（新規タブは開かない）
+          await chrome.tabs.update(targetTab.id, { url: targetUrl, active: true }).catch(() => {});
+        }
+      }
+    } else if (plan.action === "focus-tab" && targetTab?.id !== undefined) {
+      if (typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
+        await chrome.tabs.ungroup(targetTab.id).catch(() => {});
       }
       const activated = await chrome.tabs.update(targetTab.id, { active: true }).catch(() => null);
       if (activated?.discarded || targetTab.discarded) {
@@ -877,52 +918,12 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
 }
 
 async function handleSidebarLinkClick({ id = "", url = "" } = {}, senderTab = null) {
-  return enqueueTabEnsure(async () => {
-    const config = await getAutoApprovalConfig();
-    const cid = extractConversationId(id || url);
-    const targetUrl = cid
-      ? normalizeTargetUrl(url, cid)
-      : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
-    const allTabs = await chrome.tabs.query({});
-    const existingTab = cid
-      ? allTabs.find((t) => extractConversationId(t.url || t.pendingUrl) === cid) || null
-      : null;
-
-    const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
-    const singleTabFocus = config.singleTabFocusMode !== false;
-    let targetTab = null;
-
-    if (existingTab?.id !== undefined) {
-      if (singleTabFocus && typeof existingTab.groupId === "number" && existingTab.groupId !== noGroup) {
-        await chrome.tabs.ungroup(existingTab.id).catch(() => {});
-      }
-      if (existingTab.discarded) {
-        await chrome.tabs.reload(existingTab.id).catch(() => {});
-      }
-      await chrome.tabs.update(existingTab.id, { active: true }).catch(() => {});
-      if (existingTab.windowId != null) {
-        await chrome.windows.update(existingTab.windowId, { focused: true }).catch(() => {});
-      }
-      targetTab = existingTab;
-    } else {
-      const senderCid = senderTab ? extractConversationId(senderTab.url || senderTab.pendingUrl || "") : "";
-      const senderIsWatched = Boolean(senderCid) && isTargetWatching(config, senderCid);
-      if (senderTab?.id !== undefined && !senderIsWatched) {
-        targetTab = await chrome.tabs.update(senderTab.id, { url: targetUrl, active: true }).catch(() => null);
-      } else {
-        targetTab = await chrome.tabs.create({ url: targetUrl, active: true }).catch(() => null);
-        if (targetTab?.windowId != null) {
-          await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
-        }
-      }
-    }
-
-    await reconcileWatchedTabsAndGroupsInternal(config);
-    if (targetTab?.id !== undefined && cid && isTargetWatching(config, cid)) {
-      schedulePostOpenHeartbeats(targetTab.id);
-    }
-    return { ok: true, tabId: targetTab?.id ?? null };
+  const tab = await focusConversationInSingleTabSlot({
+    id,
+    url,
+    tabId: senderTab?.id ?? null
   });
+  return { ok: Boolean(tab), tabId: tab?.id ?? null };
 }
 
 async function pulseWatchedBackgroundTabs(configArg, onlyInactive = true) {
@@ -1249,8 +1250,9 @@ async function applyConversationModeChange(message) {
   }
 
   await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
-  if (watching && !config.masterPaused && config.autoOpenBackgroundTab) {
-    const target = config.targets.find((t) => t.id === id);
+  const taxonomy = await getTaskTaxonomy();
+  const target = config.targets.find((t) => t.id === id);
+  if (target && !config.masterPaused && shouldKeepBackgroundTab(target, taxonomy[id])) {
     await ensureBackgroundTabForConversation(target, config);
   }
   await syncWatchedEnvironment(config);
@@ -1302,7 +1304,7 @@ function defaultQuotaState() {
 const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
 const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "mode", "tag", "status", "none"]);
 const validSortByModes = new Set(["sidebar", "recent", "count", "title"]);
-const watchViewPrefsSchemaVersion = 2;
+const watchViewPrefsSchemaVersion = 4;
 
 function defaultWatchViewPrefs() {
   return {
@@ -1310,6 +1312,10 @@ function defaultWatchViewPrefs() {
     groupBy: "category",
     sortBy: "sidebar",
     filterTag: "all",
+    showArchived: false,
+    paneMode: "split",
+    showIndex: true,
+    showRelations: true,
     collapsedGroups: []
   };
 }
@@ -1318,37 +1324,63 @@ function normalizeWatchViewPrefs(raw) {
   const base = defaultWatchViewPrefs();
   if (!raw || typeof raw !== "object") return base;
   const ver = Number.isInteger(raw.prefsVersion) ? raw.prefsVersion : 1;
-  const migratedSortBy = ver < watchViewPrefsSchemaVersion
+  const migratedSortBy = ver < 2
     ? "sidebar"
     : (validSortByModes.has(raw.sortBy) ? raw.sortBy : base.sortBy);
+  const legacyMode = VALID_PANE_MODES.has(raw.paneMode) ? raw.paneMode : base.paneMode;
+  const hasExplicitBooleans = typeof raw.showIndex === "boolean" || typeof raw.showRelations === "boolean";
+  const showIndex = typeof raw.showIndex === "boolean"
+    ? raw.showIndex
+    : (ver < 4 ? (legacyMode === "index" || legacyMode === "split" || legacyMode === "relations") : base.showIndex);
+  const showRelations = typeof raw.showRelations === "boolean"
+    ? raw.showRelations
+    : (ver < 4 ? (legacyMode === "relations" || legacyMode === "split") : base.showRelations);
+  const derivedPaneMode = (showIndex && showRelations)
+    ? "split"
+    : (showIndex ? "index" : "relations");
   return {
     prefsVersion: watchViewPrefsSchemaVersion,
     groupBy: validGroupByModes.has(raw.groupBy) ? raw.groupBy : base.groupBy,
     sortBy: migratedSortBy,
     filterTag: typeof raw.filterTag === "string" && raw.filterTag.trim() ? raw.filterTag.trim() : "all",
+    showArchived: raw.showArchived === true,
+    paneMode: hasExplicitBooleans ? derivedPaneMode : legacyMode,
+    showIndex,
+    showRelations,
     collapsedGroups: Array.isArray(raw.collapsedGroups)
       ? Array.from(new Set(raw.collapsedGroups.filter((k) => typeof k === "string" && k.length <= 80))).slice(0, 60)
       : []
   };
 }
 
-function normalizeTagName(raw) {
-  if (typeof raw !== "string") return "";
-  return raw.trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase().slice(0, 24);
+function normalizeTaskTaxonomyEntry(raw) {
+  return normalizeTaskTaxonomyEntryV5(raw);
 }
 
-function normalizeTaskTaxonomyEntry(raw) {
-  if (!raw || typeof raw !== "object") {
-    return { pinned: false, category: "auto", tags: [] };
-  }
-  const tags = Array.isArray(raw.tags)
-    ? Array.from(new Set(raw.tags.map(normalizeTagName).filter(Boolean))).slice(0, 8)
-    : [];
-  return {
-    pinned: raw.pinned === true,
-    category: validTaskCategories.has(raw.category) ? raw.category : "auto",
-    tags
-  };
+async function buildGravityIndexState() {
+  const [taxonomy, viewPrefs, resources] = await Promise.all([
+    getTaskTaxonomy(),
+    getWatchViewPrefs(),
+    getConversationResources()
+  ]);
+  return { taxonomy, viewPrefs, resources };
+}
+
+async function broadcastGravityIndexState() {
+  const state = await buildGravityIndexState();
+  const tabs = await queryGeminiTasks();
+  await Promise.all(
+    tabs
+      .filter((t) => t.id !== undefined && !t.discarded)
+      .map((t) =>
+        chrome.tabs.sendMessage(t.id, {
+          source: "gemini-auto-approval",
+          type: "gravity-index-state",
+          ...state
+        }).catch(() => {})
+      )
+  );
+  return state;
 }
 
 async function getTaskTaxonomy() {
@@ -2078,6 +2110,42 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           url: message.url || ""
         }, sender.tab || null);
       }
+      if (message.type === "get-gravity-index-state") {
+        return await buildGravityIndexState();
+      }
+      if (message.type === "toggle-archive-from-sidebar") {
+        const cid = extractConversationId(message.id || "");
+        if (!cid) return { ok: false };
+        const taxonomy = await getTaskTaxonomy();
+        const current = taxonomy[cid] ?? normalizeTaskTaxonomyEntry(null);
+        const nextArchived = typeof message.archived === "boolean" ? message.archived : !current.archived;
+        taxonomy[cid] = normalizeTaskTaxonomyEntry({
+          ...current,
+          archived: nextArchived,
+          archivedAt: nextArchived ? Date.now() : 0,
+          backgroundWatch: nextArchived ? false : current.backgroundWatch
+        });
+        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        const state = await broadcastGravityIndexState();
+        return { ok: true, archived: nextArchived, ...state };
+      }
+      if (message.type === "set-show-archived-from-sidebar") {
+        const current = await getWatchViewPrefs();
+        const next = normalizeWatchViewPrefs({ ...current, showArchived: message.showArchived === true });
+        await chrome.storage.local.set({ [watchViewPrefsKey]: next });
+        const state = await broadcastGravityIndexState();
+        return { ok: true, ...state };
+      }
+      if (message.type === "set-filter-tag-from-sidebar") {
+        const current = await getWatchViewPrefs();
+        const next = normalizeWatchViewPrefs({
+          ...current,
+          filterTag: typeof message.filterTag === "string" && message.filterTag.trim() ? message.filterTag.trim() : "all"
+        });
+        await chrome.storage.local.set({ [watchViewPrefsKey]: next });
+        const state = await broadcastGravityIndexState();
+        return { ok: true, ...state };
+      }
       if (message.type === "pending-detected") {
         if (!message.isTurbo) {
           broadcastSoundCue("pending");
@@ -2137,7 +2205,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           config.targets.unshift(addedTarget);
         }
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
-        if (!config.masterPaused && config.autoOpenBackgroundTab) {
+        const taxonomyForAdd = await getTaskTaxonomy();
+        if (!config.masterPaused && shouldKeepBackgroundTab(addedTarget, taxonomyForAdd[id])) {
           await ensureBackgroundTabForConversation(addedTarget, config);
         }
         await syncWatchedEnvironment(config);
@@ -2186,8 +2255,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const config = await getAutoApprovalConfig();
         config.masterPaused = message.paused === true;
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
-        if (!config.masterPaused && config.autoOpenBackgroundTab) {
-          for (const target of config.targets.filter((t) => t.watching === true)) {
+        const taxonomyForPause = await getTaskTaxonomy();
+        if (!config.masterPaused) {
+          for (const target of config.targets.filter((t) => shouldKeepBackgroundTab(t, taxonomyForPause[t.id]))) {
             await ensureBackgroundTabForConversation(target, config);
           }
         }
@@ -2206,10 +2276,87 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const cid = extractConversationId(message.id || "");
         if (!cid) throw new Error("会話 ID が不正です。");
         const taxonomy = await getTaskTaxonomy();
-        const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
+        const current = taxonomy[cid] ?? normalizeTaskTaxonomyEntry(null);
         const patch = message.patch && typeof message.patch === "object" ? message.patch : {};
         taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, ...patch });
         await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        void broadcastGravityIndexState().catch(() => {});
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "toggle-archive") {
+        const cid = extractConversationId(message.id || "");
+        if (!cid) throw new Error("会話 ID が不正です。");
+        const taxonomy = await getTaskTaxonomy();
+        const current = taxonomy[cid] ?? normalizeTaskTaxonomyEntry(null);
+        const nextArchived = typeof message.archived === "boolean" ? message.archived : !current.archived;
+        taxonomy[cid] = normalizeTaskTaxonomyEntry({
+          ...current,
+          archived: nextArchived,
+          archivedAt: nextArchived ? Date.now() : 0,
+          backgroundWatch: nextArchived ? false : current.backgroundWatch
+        });
+        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        if (nextArchived) {
+          const config = await getAutoApprovalConfig();
+          const idx = config.targets.findIndex((t) => t.id === cid);
+          if (idx >= 0 && config.targets[idx].backgroundWatch) {
+            config.targets[idx] = { ...config.targets[idx], backgroundWatch: false };
+            await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+          }
+          await reconcileWatchedTabsAndGroups(config);
+        }
+        void broadcastGravityIndexState().catch(() => {});
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "toggle-background-watch") {
+        const cid = extractConversationId(message.id || "");
+        if (!cid) throw new Error("会話 ID が不正です。");
+        const [config, taxonomy] = await Promise.all([
+          getAutoApprovalConfig(),
+          getTaskTaxonomy()
+        ]);
+        const currentTax = taxonomy[cid] ?? normalizeTaskTaxonomyEntry(null);
+        const nextBg = typeof message.enabled === "boolean" ? message.enabled : !currentTax.backgroundWatch;
+        taxonomy[cid] = normalizeTaskTaxonomyEntry({
+          ...currentTax,
+          backgroundWatch: nextBg,
+          archived: nextBg ? false : currentTax.archived
+        });
+        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+
+        const idx = config.targets.findIndex((t) => t.id === cid);
+        const targetUrl = normalizeTargetUrl(message.url || config.targets[idx]?.url || "", cid);
+        const targetTitle = cleanGeminiTitle(message.title) || config.targets[idx]?.title || `会話 ${cid.slice(0, 8)}`;
+        if (idx >= 0) {
+          const mode = nextBg && config.targets[idx].mode === "review" ? "turbo" : config.targets[idx].mode;
+          config.targets[idx] = {
+            ...config.targets[idx],
+            url: targetUrl,
+            title: targetTitle,
+            mode,
+            watching: mode !== "review",
+            backgroundWatch: nextBg
+          };
+        } else if (nextBg) {
+          config.targets.unshift({
+            id: cid,
+            url: targetUrl,
+            title: targetTitle,
+            mode: "turbo",
+            watching: true,
+            backgroundWatch: true,
+            addedAt: Date.now()
+          });
+        }
+        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        const target = config.targets.find((t) => t.id === cid);
+        if (nextBg && target && !config.masterPaused) {
+          await ensureBackgroundTabForConversation(target, config);
+        } else {
+          await reconcileWatchedTabsAndGroups(config);
+        }
+        await syncWatchedEnvironment(config);
+        void broadcastGravityIndexState().catch(() => {});
         return await autoApprovalPanelState();
       }
       if (message.type === "toggle-conversation-pin") {
@@ -2289,6 +2436,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const current = await getWatchViewPrefs();
         const next = normalizeWatchViewPrefs({ ...current, ...(message.prefs || {}) });
         await chrome.storage.local.set({ [watchViewPrefsKey]: next });
+        void broadcastGravityIndexState().catch(() => {});
         return await autoApprovalPanelState();
       }
       if (message.type === "update-delete-assist") {

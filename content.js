@@ -1916,6 +1916,7 @@
 
   function scanAndReportSidebarConversations() {
     ensureSidebarObserver();
+    try { applyGravitySidebarEnhancements(); } catch {}
     const items = extractSidebarConversations();
     if (items.length === 0) return;
     const fp = items.map((x) => `${x.sidebarIndex}:${x.id}:${x.nativePinned ? 1 : 0}:${x.nativeStatus}:${x.title}`).join("|");
@@ -1937,41 +1938,299 @@
     });
   }
 
-  function handleOfficialSidebarClick(event) {
-    if (event.defaultPrevented || event.button !== 0) return;
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (autoApprovalConfig && autoApprovalConfig.singleTabFocusMode === false) return;
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    const navRoot = target.closest(sidebarNavSelector);
-    if (!navRoot) return;
-    const a = target.closest("a[href*='/app/']");
-    if (!a || !navRoot.contains(a)) return;
-    const innerControl = target.closest("button, [role='menu'], [role='menuitem']");
-    if (innerControl && innerControl !== a) return;
-    const href = a.href || a.getAttribute("href") || "";
-    if (!href) return;
-    let absUrl = href;
-    try { absUrl = new URL(href, location.origin).href; } catch { return; }
-    const targetCid = extractConversationId(absUrl);
-    if (!targetCid) return;
-    const currentCid = extractConversationId(location.href);
-    if (targetCid === currentCid) return;
-    event.preventDefault();
-    event.stopPropagation();
-    void chrome.runtime.sendMessage({
-      source: "gemini-auto-approval-content",
-      type: "sidebar-link-click",
-      id: targetCid,
-      url: absUrl
-    }).then((res) => {
-      if (!res?.ok) location.assign(absUrl);
-    }).catch(() => {
-      location.assign(absUrl);
+  // ==================== Gemini Gravity v5: Single-Tab SPA Navigation & Official Sidebar Index/Archive ====================
+  // v5 設計思想: 公式サイドバーのクリックは横取りせず、純正の SPA ルーティングをそのまま活かす。
+  // 拡張機能 (Side Panel / Index) からの遷移も公式サイドバーの <a> クリックを再現して同一タブ内で SPA 遷移する。
+
+  let gravityIndexState = {
+    taxonomy: {},
+    viewPrefs: { showArchived: false, filterTag: "all", paneMode: "relations" },
+    resources: {}
+  };
+
+  function requestMainWorldSpaNavigate(targetUrl, timeoutMs = 600) {
+    return new Promise((resolve) => {
+      const reqId = `spa_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener("message", onMsg);
+        resolve({ ok: false, method: "timeout" });
+      }, timeoutMs);
+      function onMsg(event) {
+        if (event.source !== window) return;
+        const d = event.data;
+        if (!d || d.source !== "gemini-gravity-page-bridge" || d.type !== "spa-navigate-response" || d.reqId !== reqId) return;
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        window.removeEventListener("message", onMsg);
+        resolve({ ok: Boolean(d.ok), method: d.method || "bridge" });
+      }
+      window.addEventListener("message", onMsg);
+      window.postMessage({
+        source: "gemini-gravity-content",
+        type: "spa-navigate-request",
+        reqId,
+        url: targetUrl
+      }, location.origin);
     });
   }
 
-  document.addEventListener("click", handleOfficialSidebarClick, true);
+  async function navigateConversationViaSpa(rawId, rawUrl) {
+    const cid = extractConversationId(rawId || rawUrl || "");
+    const targetUrl = rawUrl && /^https:\/\/gemini\.google\.com\//.test(rawUrl)
+      ? rawUrl
+      : (cid ? `${location.origin}/app/${cid}` : `${location.origin}/app`);
+    const currentCid = extractConversationId(location.href);
+    if (cid && currentCid === cid) {
+      return { ok: true, method: "already-active" };
+    }
+
+    // Stage 1: 公式サイドバーの <a> 要素を見つけて純正と同一のクリックで SPA 遷移する
+    let link = cid ? findSidebarLinkById(cid) : null;
+    let openedSidebarTemporarily = false;
+    let toggleBtn = null;
+
+    if (!link && cid) {
+      // サイドバーが閉じている場合、一時的に開いて DOM から探す
+      const navRoot = document.querySelector(sidebarNavSelector);
+      const navVisible = navRoot instanceof HTMLElement && isElementVisibleForOverlay(navRoot);
+      if (!navVisible) {
+        toggleBtn = findSidebarMenuToggleButton();
+        if (toggleBtn) {
+          openedSidebarTemporarily = true;
+          try { toggleBtn.click(); } catch {}
+          for (let i = 0; i < 8; i++) {
+            await sleepMs(45);
+            link = findSidebarLinkById(cid);
+            if (link) break;
+          }
+        }
+      }
+    }
+
+    if (link instanceof HTMLElement) {
+      const beforeHref = location.href;
+      try {
+        link.click();
+      } catch {
+        try {
+          link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+        } catch {}
+      }
+      for (let i = 0; i < 12; i++) {
+        await sleepMs(40);
+        if (location.href !== beforeHref || (cid && extractConversationId(location.href) === cid)) {
+          if (openedSidebarTemporarily && toggleBtn) {
+            try { toggleBtn.click(); } catch {}
+          }
+          scheduleResourceScan(450);
+          return { ok: true, method: "official-sidebar-click" };
+        }
+      }
+      if (openedSidebarTemporarily && toggleBtn) {
+        try { toggleBtn.click(); } catch {}
+      }
+    } else if (openedSidebarTemporarily && toggleBtn) {
+      try { toggleBtn.click(); } catch {}
+    }
+
+    // Stage 2: サイドバーに未描画の古い会話は page-bridge.js (MAIN ワールド) で Angular Router / History SPA 遷移を試行
+    const bridgeRes = await requestMainWorldSpaNavigate(targetUrl);
+    if (bridgeRes.ok && (!cid || extractConversationId(location.href) === cid)) {
+      scheduleResourceScan(500);
+      return { ok: true, method: `bridge:${bridgeRes.method}` };
+    }
+
+    // Stage 3: 最終フォールバックも新規タブは開かず同一タブ内で遷移
+    location.assign(targetUrl);
+    return { ok: true, method: "same-tab-assign" };
+  }
+
+  const gravitySidebarStyleId = "gemini-gravity-sidebar-style";
+
+  function ensureGravitySidebarStyle() {
+    if (document.getElementById(gravitySidebarStyleId)) return;
+    const style = document.createElement("style");
+    style.id = gravitySidebarStyleId;
+    style.textContent = `
+      /* Gemini Gravity v5 — Zero-Chrome Official Sidebar (Hover-Only Archive Action) */
+      [data-gravity-archived="true"] {
+        display: none !important;
+      }
+      [data-gravity-show-archived="true"] [data-gravity-archived="true"] {
+        display: flex !important;
+        opacity: 0.52 !important;
+      }
+      [data-gravity-cid] {
+        position: relative !important;
+      }
+      .gg-row-archive-btn {
+        position: absolute;
+        right: 36px;
+        top: 50%;
+        transform: translateY(-50%);
+        z-index: 6;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        border: 1px solid rgba(128, 128, 128, 0.24);
+        background: rgba(24, 24, 27, 0.78);
+        color: #f4f4f5;
+        cursor: pointer;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.12s ease, background 0.12s ease, transform 0.12s ease;
+        padding: 0;
+      }
+      @media (prefers-color-scheme: light) {
+        .gg-row-archive-btn {
+          background: rgba(255, 255, 255, 0.94);
+          color: #27272a;
+          border-color: rgba(0, 0, 0, 0.14);
+        }
+      }
+      [data-gravity-cid]:hover > .gg-row-archive-btn,
+      [data-gravity-cid]:focus-within > .gg-row-archive-btn,
+      .gg-row-archive-btn:focus-visible {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      .gg-row-archive-btn:hover {
+        transform: translateY(-50%) scale(1.06);
+        border-color: #d97706;
+        color: #f59e0b;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function createArchiveSvg(isArchived) {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "13");
+    svg.setAttribute("height", "13");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    if (isArchived) {
+      const p1 = document.createElementNS(svgNS, "polyline");
+      p1.setAttribute("points", "17 11 12 6 7 11");
+      const p2 = document.createElementNS(svgNS, "line");
+      p2.setAttribute("x1", "12");
+      p2.setAttribute("y1", "6");
+      p2.setAttribute("x2", "12");
+      p2.setAttribute("y2", "18");
+      const p3 = document.createElementNS(svgNS, "rect");
+      p3.setAttribute("x", "3");
+      p3.setAttribute("y", "3");
+      p3.setAttribute("width", "18");
+      p3.setAttribute("height", "18");
+      p3.setAttribute("rx", "2");
+      svg.append(p3, p1, p2);
+    } else {
+      const r1 = document.createElementNS(svgNS, "rect");
+      r1.setAttribute("x", "2");
+      r1.setAttribute("y", "3");
+      r1.setAttribute("width", "20");
+      r1.setAttribute("height", "5");
+      r1.setAttribute("rx", "1");
+      const p1 = document.createElementNS(svgNS, "path");
+      p1.setAttribute("d", "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8");
+      const l1 = document.createElementNS(svgNS, "line");
+      l1.setAttribute("x1", "10");
+      l1.setAttribute("y1", "12");
+      l1.setAttribute("x2", "14");
+      l1.setAttribute("y2", "12");
+      svg.append(r1, p1, l1);
+    }
+    return svg;
+  }
+
+  function applyGravitySidebarEnhancements() {
+    ensureGravitySidebarStyle();
+    // Clean up any legacy injected sidebar bar from earlier builds
+    const legacyBar = document.getElementById("gemini-gravity-sidebar-index-bar");
+    if (legacyBar) legacyBar.remove();
+
+    const navRoot = document.querySelector(sidebarNavSelector);
+    if (!navRoot) return;
+    const taxonomy = gravityIndexState.taxonomy || {};
+    const viewPrefs = gravityIndexState.viewPrefs || {};
+    const showArchived = viewPrefs.showArchived === true;
+
+    navRoot.setAttribute("data-gravity-show-archived", showArchived ? "true" : "false");
+
+    const links = navRoot.querySelectorAll("a[href*='/app/']");
+    for (const a of links) {
+      const href = a.href || a.getAttribute("href") || "";
+      if (!href) continue;
+      let absUrl = href;
+      try { absUrl = new URL(href, location.origin).href; } catch { continue; }
+      const cid = extractConversationId(absUrl);
+      if (!cid) continue;
+      const row = getSidebarRowContainer(a, cid);
+      if (!(row instanceof HTMLElement)) continue;
+
+      const entry = taxonomy[cid];
+      const isArchived = entry?.archived === true;
+
+      row.setAttribute("data-gravity-cid", cid);
+      row.setAttribute("data-gravity-archived", isArchived ? "true" : "false");
+      row.removeAttribute("data-gravity-filtered-out");
+
+      // Remove any legacy inline tag chips so official sidebar stays visually untouched at rest
+      const legacyTags = a.querySelector(".gg-row-tags");
+      if (legacyTags) legacyTags.remove();
+
+      // Inject hover-only archive/unarchive button
+      let btn = row.querySelector(":scope > .gg-row-archive-btn");
+      if (!btn) {
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "gg-row-archive-btn";
+        btn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const targetCid = row.getAttribute("data-gravity-cid") || cid;
+          const currentlyArchived = row.getAttribute("data-gravity-archived") === "true";
+          const nextArch = !currentlyArchived;
+          const nextTax = { ...(gravityIndexState.taxonomy || {}) };
+          nextTax[targetCid] = {
+            ...(nextTax[targetCid] || { pinned: false, category: "auto", tags: [] }),
+            archived: nextArch,
+            archivedAt: nextArch ? Date.now() : 0
+          };
+          gravityIndexState = { ...gravityIndexState, taxonomy: nextTax };
+          applyGravitySidebarEnhancements();
+          void chrome.runtime.sendMessage({
+            source: "gemini-auto-approval-content",
+            type: "toggle-archive-from-sidebar",
+            id: targetCid,
+            archived: nextArch
+          }).catch(() => {});
+        });
+        row.appendChild(btn);
+      }
+      const prevArchAttr = btn.getAttribute("data-archived");
+      const nextArchAttr = isArchived ? "true" : "false";
+      if (prevArchAttr !== nextArchAttr || btn.childElementCount === 0) {
+        btn.setAttribute("data-archived", nextArchAttr);
+        btn.title = isArchived ? "アーカイブを解除 (Gravity)" : "アーカイブして隠す (Gravity)";
+        btn.setAttribute("aria-label", btn.title);
+        btn.textContent = "";
+        btn.appendChild(createArchiveSvg(isArchived));
+      }
+    }
+  }
 
   function sleepMs(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -2427,6 +2686,21 @@
         .then(respond, (error) => respond({ ok: false, syncedOfficial: false, reason: error?.message || "error" }));
       return true;
     }
+    if (message?.source === "gemini-auto-approval" && message.type === "navigate-conversation-spa") {
+      void navigateConversationViaSpa(message.id, message.url)
+        .then(respond, (error) => respond({ ok: false, reason: error?.message || "error" }));
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "gravity-index-state") {
+      gravityIndexState = {
+        taxonomy: message.taxonomy || {},
+        viewPrefs: message.viewPrefs || { showArchived: false, filterTag: "all", paneMode: "relations" },
+        resources: message.resources || {}
+      };
+      try { applyGravitySidebarEnhancements(); } catch {}
+      respond({ ok: true });
+      return;
+    }
     if (message?.source === "command-approval-popup" && message.type === "approve-from-panel" &&
         typeof sender.url === "string" && sender.url.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html")) {
       respond(approveFromPanel(message));
@@ -2481,5 +2755,16 @@
     .then((enabled) => { if (monitorRevision === 0) setDashboardMonitoring(enabled === true); }).catch(() => {});
   void chrome.runtime.sendMessage({ source: "gemini-auto-approval-content", type: "get-config" })
     .then((config) => { if (autoApprovalRevision === 0 && config) setAutoApprovalConfig(config, true); }).catch(() => {});
+  void chrome.runtime.sendMessage({ source: "gemini-auto-approval-content", type: "get-gravity-index-state" })
+    .then((state) => {
+      if (state && typeof state === "object") {
+        gravityIndexState = {
+          taxonomy: state.taxonomy || {},
+          viewPrefs: state.viewPrefs || { showArchived: false, filterTag: "all", paneMode: "relations" },
+          resources: state.resources || {}
+        };
+        try { applyGravitySidebarEnhancements(); } catch {}
+      }
+    }).catch(() => {});
   scheduleResourceScan(800);
 })();

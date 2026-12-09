@@ -3985,3 +3985,657 @@ body {
 .g-agy-feedback[hidden] {
   display: none !important;
 }
+
+/* ==================== Gemini Gravity v5.0.0 — Horizontal 3-Pane (Index / Focus / Relations) ==================== */
+
+.g-v5-focus {
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 12px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.g-v5-focus-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.g-v5-focus-kicker {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--g-muted);
+}
+
+.g-v5-focus-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--g-muted);
+  flex-shrink: 0;
+}
+.g-v5-focus-dot.is-active { background: var(--g-ok-text); }
+.g-v5-focus-dot.is-running { background: var(--g-accent); }
+.g-v5-focus-dot.is-archived { background: var(--g-warn-text); }
+
+.g-v5-focus-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--g-text);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  cursor: pointer;
+}
+.g-v5-focus-title:hover { color: var(--g-accent); }
+
+.g-v5-focus-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.g-v5-focus-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.g-v5-icon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.g-v5-icon-pill:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+.g-v5-icon-pill.is-on {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: var(--g-accent);
+}
+.g-v5-icon-pill.is-warn {
+  background: var(--g-warn-bg);
+  color: var(--g-warn-text);
+  border-color: var(--g-warn-text);
+}
+
+.g-v5-switcher {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--g-surface);
+  border: 1px solid var(--g-border);
+  margin-bottom: 8px;
+}
+
+.g-v5-sw-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.g-v5-sw-btn:hover { color: var(--g-text); }
+.g-v5-sw-btn.is-active {
+  background: var(--g-card);
+  color: var(--g-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.g-v5-sw-badge {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--g-surface);
+  color: var(--g-muted);
+}
+
+.g-v5-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.g-v5-workspace[data-pane-mode="relations"] .g-v5-pane-index {
+  display: none;
+}
+.g-v5-workspace[data-pane-mode="index"] .g-v5-pane-relations {
+  display: none;
+}
+.g-v5-workspace[data-pane-mode="split"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+.g-v5-workspace[data-pane-mode="split"] .g-v5-pane {
+  min-width: 0;
+  max-height: calc(100vh - 235px);
+  overflow-y: auto;
+}
+
+.g-v5-archive-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin-bottom: 7px;
+}
+
+.g-v5-arch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.g-v5-arch-btn.is-active {
+  background: var(--g-card);
+  color: var(--g-text);
+  border-color: var(--g-accent);
+}
+.g-v5-arch-btn span {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+/* Relations Pane (2D+ Multi-Lane) */
+.g-v5-rel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.g-v5-lane {
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 11px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.g-v5-lane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.g-v5-lane-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--g-muted);
+}
+
+.g-v5-lane-count {
+  font-size: 10px;
+  color: var(--g-muted);
+}
+
+.g-v5-facet-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.g-v5-facet-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-text);
+  font-size: 11px;
+  cursor: pointer;
+  max-width: 100%;
+}
+.g-v5-facet-chip:hover {
+  border-color: var(--g-accent);
+  color: var(--g-accent);
+}
+.g-v5-facet-chip.is-user-tag {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: transparent;
+}
+.g-v5-facet-chip.is-repo {
+  border-color: rgba(11, 87, 208, 0.35);
+}
+.g-v5-facet-rm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  padding: 0;
+  font-size: 11px;
+}
+.g-v5-facet-rm:hover {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.g-v5-tag-form {
+  display: flex;
+  gap: 4px;
+}
+.g-v5-tag-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--g-border);
+  background: var(--g-bg);
+  color: var(--g-text);
+  font-size: 11.5px;
+}
+.g-v5-tag-add {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.g-v5-tag-add:hover {
+  border-color: var(--g-accent);
+  color: var(--g-accent);
+}
+
+.g-v5-rel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.g-v5-rel-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-text);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.g-v5-rel-item:hover {
+  border-color: var(--g-accent);
+  background: var(--g-hover);
+}
+
+.g-v5-rel-title {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g-v5-rel-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.g-v5-rel-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  color: var(--g-muted);
+}
+
+.g-v5-empty {
+  font-size: 11.5px;
+  color: var(--g-muted);
+  padding: 6px 2px;
+}
+
+.g-v5-row-arch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--g-muted);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+.g-v5-row-arch-btn:hover {
+  background: var(--g-hover);
+  color: var(--g-warn-text);
+  border-color: var(--g-border);
+}
+.g-v5-row-arch-btn.is-archived {
+  color: var(--g-warn-text);
+}
+
+/* ==================== Gemini Gravity v5.1.0: Minimal 1-Tier Header & On-Demand Controls ==================== */
+.g-v5-header-switcher {
+  margin-bottom: 0;
+}
+
+.g-v5-lane-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.g-v5-lane-add-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.g-v5-lane-add-btn:hover {
+  background: var(--g-surface);
+  color: var(--g-text);
+  border-color: var(--g-border);
+}
+
+.g-v5-tag-form[hidden] {
+  display: none;
+}
+
+/* ==================== Gemini Gravity v5.2.0: Independent Toggles + Responsive Dock/Columns + Ultra-Dense 1-Line Index ==================== */
+.g-v5-toggles-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.g-v5-toggle-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--g-border-strong, rgba(128, 128, 128, 0.45));
+  flex-shrink: 0;
+  transition: background 0.14s ease;
+}
+
+.g-v5-sw-btn.is-active .g-v5-toggle-dot {
+  background: var(--g-accent);
+}
+
+/* Visibility by independent toggles */
+.g-v5-workspace[data-show-index="false"] .g-v5-pane-index {
+  display: none !important;
+}
+.g-v5-workspace[data-show-relations="false"] .g-v5-pane-relations {
+  display: none !important;
+}
+
+.g-v5-both-off {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--g-muted);
+  border: 1px dashed var(--g-border);
+  border-radius: 10px;
+}
+.g-v5-both-off[hidden] {
+  display: none !important;
+}
+
+/* Responsive Both-ON Layout 1: Wide Side-by-Side 2 Columns (>= 440px) */
+.g-v5-workspace[data-show-index="true"][data-show-relations="true"][data-layout="columns"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+.g-v5-workspace[data-show-index="true"][data-show-relations="true"][data-layout="columns"] .g-v5-pane {
+  min-width: 0;
+  max-height: calc(100vh - 196px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.g-v5-workspace[data-show-index="true"][data-show-relations="true"][data-layout="columns"] .g-v5-pane-index {
+  border-right: 1px solid var(--g-border);
+  padding-right: 6px;
+}
+
+/* Responsive Both-ON Layout 2: Narrow Vertical 2-Tier Dock (< 440px) */
+.g-v5-workspace[data-show-index="true"][data-show-relations="true"][data-layout="stacked"] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: calc(100vh - 196px);
+  min-height: 360px;
+}
+.g-v5-workspace[data-show-index="true"][data-show-relations="true"][data-layout="stacked"] .g-v5-pane-index {
+  flex: 1.25 1 0;
+  min-height: 150px;
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+.g-v5-workspace[data-show-index="true"][data-show-relations="true"][data-layout="stacked"] .g-v5-pane-relations {
+  flex: 0.95 1 0;
+  min-height: 130px;
+  overflow-y: auto;
+  border-top: 1px solid var(--g-border);
+  padding-top: 6px;
+}
+
+/* Compact Index Toolbar & Archive Segment */
+.g-v5-pane-index .g-v5-archive-seg {
+  margin-bottom: 4px;
+}
+.g-v5-pane-index .g-v5-arch-btn {
+  height: 22px;
+  font-size: 10.5px;
+  border-radius: 6px;
+}
+.g-v5-pane-index .g-watch-toolbar {
+  margin-bottom: 4px;
+  gap: 4px;
+}
+.g-v5-pane-index .g-watch-search-bar {
+  margin-bottom: 4px;
+  min-height: 26px;
+  padding: 2px 7px;
+}
+.g-v5-pane-index .g-watch-search-bar input {
+  font-size: 11px;
+  height: 20px;
+}
+.g-v5-pane-index .g-section-head,
+.g-v5-pane-index .g-group-header {
+  padding: 3px 4px 2px;
+  margin-top: 3px;
+  margin-bottom: 1px;
+  font-size: 10px;
+}
+.g-v5-pane-index .g-conv-list {
+  gap: 1px !important;
+}
+
+/* Ultra-Dense 1-Line Conversation Rows (All Index modes, extra tight 26px in 2-column side-by-side) */
+.g-v5-pane-index .g-conv-wrap {
+  margin: 0;
+}
+.g-v5-pane-index .g-conv-pill {
+  position: relative;
+  padding: 2px 6px !important;
+  min-height: 28px;
+  border-radius: 6px !important;
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  gap: 0 !important;
+}
+.g-v5-pane-index .g-conv-pill:hover {
+  background: light-dark(rgba(17, 24, 39, 0.045), rgba(255, 255, 255, 0.06)) !important;
+}
+.g-v5-pane-index .g-conv-pill[data-tab-state="active"] {
+  background: light-dark(#e8f0fe, rgba(138, 180, 248, 0.14)) !important;
+}
+.g-v5-workspace[data-layout="columns"] .g-v5-pane-index .g-conv-pill {
+  min-height: 26px;
+  padding: 1px 5px !important;
+}
+.g-v5-pane-index .g-conv-top-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  gap: 4px;
+}
+.g-v5-workspace[data-layout="columns"] .g-v5-pane-index .g-conv-top-row {
+  min-height: 22px;
+}
+.g-v5-pane-index .g-conv-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 0 !important;
+}
+.g-v5-pane-index .g-conv-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.g-v5-pane-index .g-conv-title {
+  font-size: 12px !important;
+  line-height: 1.25 !important;
+  font-weight: 450;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.g-v5-pane-index .g-conv-pill[data-tab-state="active"] .g-conv-title {
+  font-weight: 600;
+  color: var(--g-accent);
+}
+
+/* Hide 2nd row clutter in Index (Attributes & Tags live in Relations) */
+.g-v5-pane-index .g-conv-bottom-row {
+  display: none !important;
+}
+
+/* 6px Left-Aligned Status Dot */
+.g-v52-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--g-border-strong, rgba(128, 128, 128, 0.5));
+}
+.g-v52-status-dot.is-turbo {
+  background: #0f9d58;
+}
+.g-v52-status-dot.is-auto {
+  background: var(--g-accent);
+}
+.g-v52-status-dot.is-running {
+  background: var(--g-accent);
+  box-shadow: 0 0 0 2.5px light-dark(rgba(26, 115, 232, 0.22), rgba(138, 180, 248, 0.28));
+}
+
+/* Hover-Only Quick Actions Overlay (Zero width stolen from 1-line title at rest) */
+.g-v5-pane-index .g-v52-row-hover-overlay {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 2px 1px 16px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, transparent, var(--g-bg, #ffffff) 26%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.g-v5-pane-index .g-conv-pill[data-tab-state="active"] .g-v52-row-hover-overlay {
+  background: linear-gradient(90deg, transparent, light-dark(#e8f0fe, #1f2937) 26%);
+}
+.g-v5-pane-index .g-conv-pill:hover .g-v52-row-hover-overlay,
+.g-v5-pane-index .g-conv-pill:focus-within .g-v52-row-hover-overlay {
+  opacity: 1;
+  pointer-events: auto;
+}
+.g-v5-pane-index .g-v52-row-hover-overlay .g-mode-pill {
+  height: 20px !important;
+  min-height: 20px !important;
+  padding: 0 6px !important;
+  font-size: 10px !important;
+}
+.g-v5-pane-index .g-v52-row-hover-overlay .g-v5-row-arch-btn,
+.g-v5-pane-index .g-v52-row-hover-overlay .g-quick-pin-btn {
+  width: 20px !important;
+  height: 20px !important;
+  padding: 0 !important;
+}
