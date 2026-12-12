@@ -13,8 +13,10 @@
 
   const activeAttr = "data-gemini-permissions-active";
   const wakeupEventName = "gemini-permissions:wakeup";
-  const allowLabelPattern = /^(?:allow|allow\s+once|confirm|許可|許可する|1回だけ許可|承認|承認する|実行|実行する)$/i;
-  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|don't\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|スキップ|スキップする|キャンセル|却下)$/i;
+  const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|常に許可|いつも許可)$/i;
+  const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|今回のみ許可|今回だけ許可|1回だけ許可)$/i;
+  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|always\s+allow|allow\s+always|confirm|許可|許可する|今回のみ許可|今回だけ許可|1回だけ許可|常に許可|いつも許可|承認|承認する|実行|実行する)$/i;
+  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|don['’]t\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|スキップ|スキップする|キャンセル|却下)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
 
@@ -285,7 +287,7 @@
       });
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|確認|許可しますか|許可を求める|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
 
   function collectPendingConfirmationCards() {
     const result = [];
@@ -329,11 +331,15 @@
             if (rect.height >= 48 && rect.height <= 680 && txt.length >= 12 && txt.length <= 3500) {
               // テキストが十分にある親カード層（タイトルや引数を含む層）まで 1〜2 段だけ広げる
               let best = container;
-              if (txt.length < 40 && container.parentElement && container.parentElement !== root) {
-                const pRect = container.parentElement.getBoundingClientRect();
-                const pBtns = Array.from(container.parentElement.querySelectorAll("button")).filter((b) => isAvailable(b));
+              for (let up = 0; up < 2 && ((best.textContent || "").trim().length < 100) && best.parentElement && best.parentElement !== root; up++) {
+                const parent = best.parentElement;
+                if (parent.matches?.("model-response, message-content, [data-message-id], [data-response-id]")) break;
+                const pRect = parent.getBoundingClientRect();
+                const pBtns = Array.from(parent.querySelectorAll("button")).filter((b) => isAvailable(b));
                 if (pRect.height <= 680 && pBtns.length <= 6) {
-                  best = container.parentElement;
+                  best = parent;
+                } else {
+                  break;
                 }
               }
               const bestTxt = (best.textContent || "").trim();
@@ -368,12 +374,22 @@
 
     const allowMatches = candidates.filter((btn) => matchesButtonPattern(btn, allowLabelPattern));
     const rejectMatches = candidates.filter((btn) => matchesButtonPattern(btn, rejectLabelPattern));
-    if (allowMatches.length === 1 && rejectMatches.length >= 1 && !rejectMatches.includes(allowMatches[0])) {
-      return {
-        allow: allowMatches[0],
-        reject: rejectMatches[0],
-        knownLabel: true
-      };
+    const nonRejectAllows = allowMatches.filter((btn) => !rejectMatches.includes(btn));
+    if (nonRejectAllows.length >= 1 && rejectMatches.length >= 1) {
+      let selectedAllow = nonRejectAllows.length === 1 ? nonRejectAllows[0] : null;
+      if (!selectedAllow && nonRejectAllows.length >= 2) {
+        selectedAllow =
+          nonRejectAllows.find((btn) => matchesButtonPattern(btn, alwaysAllowLabelPattern)) ||
+          nonRejectAllows.find((btn) => matchesButtonPattern(btn, onceAllowLabelPattern)) ||
+          null;
+      }
+      if (selectedAllow) {
+        return {
+          allow: selectedAllow,
+          reject: rejectMatches[0],
+          knownLabel: true
+        };
+      }
     }
 
     if (group.classList?.contains("button-group")) {
@@ -477,7 +493,12 @@
       }
       if (responseId) {
         const cardsInTurn = Array.from(container.querySelectorAll(allCardSelector));
-        const cardIndex = cardsInTurn.indexOf(cardElement);
+        let cardIndex = cardsInTurn.indexOf(cardElement);
+        if (cardIndex < 0 && cardElement.tagName?.includes("-")) {
+          const sameTagCards = Array.from(container.querySelectorAll(cardElement.tagName.toLowerCase()));
+          const tagIdx = sameTagCards.indexOf(cardElement);
+          if (tagIdx >= 0) cardIndex = cardsInTurn.length + tagIdx;
+        }
         return { responseId, cardIndex: cardIndex >= 0 ? cardIndex : 0 };
       }
     }
