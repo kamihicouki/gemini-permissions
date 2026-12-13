@@ -8,6 +8,11 @@ import {
   trimIngestQueueOverflow
 } from "./storage/idb-store.mjs";
 import { extractBatchexecuteData } from "./storage/text-search-utils.mjs";
+import {
+  normalizeProjectEntry,
+  normalizeProjectIdRef,
+  normalizeProjectsList
+} from "./storage/project-utils.mjs";
 
 installAgyController();
 
@@ -60,6 +65,7 @@ const quotaConfigKey = "geminiQuotaConfig";
 const quotaStateKey = "geminiQuotaState";
 const soundEnabledKey = "geminiSoundEnabled";
 const taskTaxonomyKey = "geminiTaskTaxonomy";
+const projectsKey = "geminiProjects";
 const watchViewPrefsKey = "geminiWatchViewPrefs";
 const conversationResourcesKey = "geminiConversationResources";
 const conversationBodiesKey = "geminiConversationBodies";
@@ -82,6 +88,7 @@ const runtimeFiles = [
   "popup.css",
   "popup.js",
   "storage/text-search-utils.mjs",
+  "storage/project-utils.mjs",
   "storage/idb-store.mjs",
   "storage/sqlite-engine.mjs",
   "storage/db-worker.mjs",
@@ -1383,14 +1390,18 @@ function defaultQuotaState() {
 const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
 const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "mode", "tag", "status", "none"]);
 const validSortByModes = new Set(["sidebar", "recent", "count", "title"]);
-const watchViewPrefsSchemaVersion = 2;
+const watchViewPrefsSchemaVersion = 3;
 
 function defaultWatchViewPrefs() {
   return {
     prefsVersion: watchViewPrefsSchemaVersion,
-    groupBy: "category",
+    groupBy: "none",
     sortBy: "sidebar",
     filterTag: "all",
+    selectedProjectId: "all",
+    autoFollowProject: true,
+    compactDensity: false,
+    turboOnly: false,
     collapsedGroups: []
   };
 }
@@ -1399,14 +1410,22 @@ function normalizeWatchViewPrefs(raw) {
   const base = defaultWatchViewPrefs();
   if (!raw || typeof raw !== "object") return base;
   const ver = Number.isInteger(raw.prefsVersion) ? raw.prefsVersion : 1;
-  const migratedSortBy = ver < watchViewPrefsSchemaVersion
+  const migratedSortBy = ver < 2
     ? "sidebar"
     : (validSortByModes.has(raw.sortBy) ? raw.sortBy : base.sortBy);
+  const migratedGroupBy = ver < 3 && raw.groupBy === "category"
+    ? "none"
+    : (validGroupByModes.has(raw.groupBy) ? raw.groupBy : base.groupBy);
+  const rawProj = typeof raw.selectedProjectId === "string" ? raw.selectedProjectId.trim().slice(0, 48) : "all";
   return {
     prefsVersion: watchViewPrefsSchemaVersion,
-    groupBy: validGroupByModes.has(raw.groupBy) ? raw.groupBy : base.groupBy,
+    groupBy: migratedGroupBy,
     sortBy: migratedSortBy,
     filterTag: typeof raw.filterTag === "string" && raw.filterTag.trim() ? raw.filterTag.trim() : "all",
+    selectedProjectId: rawProj || "all",
+    autoFollowProject: raw.autoFollowProject !== false,
+    compactDensity: raw.compactDensity === true,
+    turboOnly: raw.turboOnly === true,
     collapsedGroups: Array.isArray(raw.collapsedGroups)
       ? Array.from(new Set(raw.collapsedGroups.filter((k) => typeof k === "string" && k.length <= 80))).slice(0, 60)
       : []
@@ -1420,7 +1439,7 @@ function normalizeTagName(raw) {
 
 function normalizeTaskTaxonomyEntry(raw) {
   if (!raw || typeof raw !== "object") {
-    return { pinned: false, category: "auto", tags: [] };
+    return { pinned: false, category: "auto", tags: [], projectId: null };
   }
   const tags = Array.isArray(raw.tags)
     ? Array.from(new Set(raw.tags.map(normalizeTagName).filter(Boolean))).slice(0, 8)
@@ -1428,8 +1447,20 @@ function normalizeTaskTaxonomyEntry(raw) {
   return {
     pinned: raw.pinned === true,
     category: validTaskCategories.has(raw.category) ? raw.category : "auto",
-    tags
+    tags,
+    projectId: normalizeProjectIdRef(raw.projectId)
   };
+}
+
+async function getProjects() {
+  const data = await chrome.storage.local.get(projectsKey);
+  return normalizeProjectsList(data[projectsKey]);
+}
+
+async function saveProjects(projects) {
+  const normalized = normalizeProjectsList(projects);
+  await chrome.storage.local.set({ [projectsKey]: normalized });
+  return normalized;
 }
 
 async function getTaskTaxonomy() {
@@ -2137,7 +2168,7 @@ function computeUsageStats(history, config) {
 
 async function autoApprovalPanelState(options = {}) {
   const includeBodies = options.includeBodies !== false;
-  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog] = await Promise.all([
+  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog, projects] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
@@ -2149,7 +2180,8 @@ async function autoApprovalPanelState(options = {}) {
     getWatchViewPrefs(),
     getConversationResources(),
     includeBodies ? getConversationBodies() : Promise.resolve({}),
-    getSidebarCatalog()
+    getSidebarCatalog(),
+    getProjects()
   ]);
 
   const openByConv = new Map();
@@ -2207,7 +2239,8 @@ async function autoApprovalPanelState(options = {}) {
     watchViewPrefs,
     conversationResources,
     conversationBodies,
-    sidebarCatalog
+    sidebarCatalog,
+    projects
   };
 }
 
@@ -2541,6 +2574,78 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const next = normalizeWatchViewPrefs({ ...current, ...(message.prefs || {}) });
         await chrome.storage.local.set({ [watchViewPrefsKey]: next });
         return await autoApprovalPanelState();
+      }
+      if (message.type === "create-project") {
+        const projects = await getProjects();
+        const created = normalizeProjectEntry(message.project || {}, projects.length);
+        if (!created) throw new Error("プロジェクト名を入力してください。");
+        if (projects.some((p) => p.id === created.id)) {
+          created.id = `${created.id}_${Date.now().toString(36).slice(-4)}`;
+        }
+        await saveProjects([...projects, created]);
+        return { ...(await autoApprovalPanelState(stateOpts)), createdProject: created };
+      }
+      if (message.type === "update-project") {
+        const targetId = typeof message.id === "string" ? message.id.trim() : "";
+        if (!targetId) throw new Error("プロジェクト ID が不正です。");
+        const projects = await getProjects();
+        const idx = projects.findIndex((p) => p.id === targetId);
+        if (idx < 0) throw new Error("対象のプロジェクトが見つかりません。");
+        const updated = normalizeProjectEntry({
+          ...projects[idx],
+          ...(message.patch || {}),
+          id: projects[idx].id,
+          createdAt: projects[idx].createdAt,
+          updatedAt: Date.now()
+        }, idx);
+        if (!updated) throw new Error("プロジェクト名を入力してください。");
+        projects[idx] = updated;
+        await saveProjects(projects);
+        return await autoApprovalPanelState(stateOpts);
+      }
+      if (message.type === "delete-project") {
+        const targetId = typeof message.id === "string" ? message.id.trim() : "";
+        if (!targetId) throw new Error("プロジェクト ID が不正です。");
+        const projects = await getProjects();
+        const nextProjects = projects.filter((p) => p.id !== targetId);
+        await saveProjects(nextProjects);
+        const taxonomy = await getTaskTaxonomy();
+        let taxChanged = false;
+        for (const [cid, entry] of Object.entries(taxonomy)) {
+          if (entry.projectId === targetId) {
+            taxonomy[cid] = { ...entry, projectId: null };
+            taxChanged = true;
+          }
+        }
+        if (taxChanged) {
+          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        }
+        const prefs = await getWatchViewPrefs();
+        if (prefs.selectedProjectId === targetId) {
+          await chrome.storage.local.set({ [watchViewPrefsKey]: { ...prefs, selectedProjectId: "all" } });
+        }
+        return await autoApprovalPanelState(stateOpts);
+      }
+      if (message.type === "bulk-assign-projects") {
+        const assignments = Array.isArray(message.assignments) ? message.assignments : [];
+        if (assignments.length === 0) return await autoApprovalPanelState(stateOpts);
+        const projects = await getProjects();
+        const validProjectIds = new Set(projects.map((p) => p.id));
+        const taxonomy = await getTaskTaxonomy();
+        let updatedCount = 0;
+        for (const item of assignments) {
+          const cid = extractConversationId(item?.id || "");
+          const pid = normalizeProjectIdRef(item?.projectId);
+          if (!cid || (pid && !validProjectIds.has(pid))) continue;
+          const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [], projectId: null };
+          taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, projectId: pid });
+          updatedCount += 1;
+        }
+        if (updatedCount > 0) {
+          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+          broadcastRealtimeSync("taxonomy_sync", { bulkCount: updatedCount });
+        }
+        return { ...(await autoApprovalPanelState(stateOpts)), assignedCount: updatedCount };
       }
       if (message.type === "update-delete-assist") {
         const config = await getAutoApprovalConfig();
