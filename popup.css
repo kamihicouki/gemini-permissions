@@ -5303,3 +5303,514 @@ body {
 .g-hover-card-section[hidden] {
   display: none;
 }
+
+
+/* =====================================================================
+ * v4.5.0: Gemini Web / Spark Liquid Borderless Theme + Square Split Layout
+ * ===================================================================== */
+:root {
+  --g-liquid-bg: #131314;
+  --g-liquid-surface: #1b1c1e;
+  --g-liquid-tonal-1: rgba(255, 255, 255, 0.045);
+  --g-liquid-tonal-2: rgba(255, 255, 255, 0.075);
+  --g-liquid-tonal-3: rgba(255, 255, 255, 0.12);
+  --g-liquid-selected-bg: #1f3760;
+  --g-liquid-selected-ink: #d3e3fd;
+  --g-liquid-modal-bg: #222327;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --g-liquid-bg: #f0f4f9;
+    --g-liquid-surface: #ffffff;
+    --g-liquid-tonal-1: #f3f6fc;
+    --g-liquid-tonal-2: #e9eef6;
+    --g-liquid-tonal-3: #dde5f0;
+    --g-liquid-selected-bg: #d3e3fd;
+    --g-liquid-selected-ink: #041e49;
+    --g-liquid-modal-bg: #ffffff;
+  }
+}
+
+body {
+  background: var(--g-liquid-bg);
+}
+
+/* 1. Ultra-Compact Single-Row Borderless Top Header */
+.g-header.is-v45-topbar {
+  background: var(--g-liquid-bg);
+  border-bottom: none;
+  padding: 6px 10px 4px;
+  gap: 0;
+}
+
+.g-header.is-v45-topbar .g-header-top {
+  gap: 6px;
+  min-height: 34px;
+}
+
+.g-header.is-v45-topbar .g-brand {
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.g-ver-pill.is-sparkle-trigger {
+  position: relative;
+  padding: 0;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.g-ver-pill.is-sparkle-trigger:hover {
+  background: var(--g-liquid-tonal-2);
+}
+
+.g-ver-pill.is-sparkle-trigger .g-ver-dot {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+}
+
+.g-seg-tabs.is-compact-seg {
+  margin: 0;
+  padding: 2px;
+  background: var(--g-liquid-tonal-1);
+  border: none;
+  border-radius: 999px;
+  gap: 2px;
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+}
+
+.g-seg-tabs.is-compact-seg .g-seg-tab {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  gap: 4px;
+  background: transparent;
+  color: var(--g-muted);
+  white-space: nowrap;
+}
+
+.g-seg-tabs.is-compact-seg .g-seg-tab.is-active {
+  background: var(--g-liquid-surface);
+  color: var(--g-text);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+.g-seg-tabs.is-compact-seg .g-tab-badge {
+  font-size: 9.5px;
+  padding: 0 4px;
+  min-width: 14px;
+  height: 15px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+}
+
+.g-header.is-v45-topbar .g-header-actions {
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.g-header.is-v45-topbar .g-icon-action-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.g-header.is-v45-topbar .g-icon-action-btn:hover {
+  background: var(--g-liquid-tonal-2);
+}
+
+.g-top-icon-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: #fdd663;
+}
+
+/* 2. Stacked 1:1 Square Panels with Whitespace Separation */
+#panel-watch.is-v45-split {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 10px 12px;
+  background: var(--g-liquid-bg);
+}
+
+#panel-watch.is-v45-split[hidden] {
+  display: none;
+}
+
+.g-square-panel {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: var(--g-liquid-surface);
+  border: none;
+  border-radius: 20px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 3. Upper Square Panel: 2-Line Search + Fixed Filter Shelf + Borderless Pill List */
+.g-upper-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 4px;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.g-upper-header .g-watch-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+}
+
+.g-upper-header .g-watch-search-bar.is-inline {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: none;
+  background: var(--g-liquid-tonal-2);
+  box-shadow: none;
+}
+
+.g-upper-header .g-watch-search-bar.is-inline:focus-within {
+  background: var(--g-liquid-tonal-3);
+  border: none;
+  box-shadow: none;
+}
+
+.g-upper-header .g-obj-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--g-muted);
+}
+
+.g-upper-header .g-obj-icon-btn:hover {
+  background: var(--g-liquid-tonal-2);
+  color: var(--g-text);
+}
+
+.g-upper-header .g-obj-icon-btn.is-active {
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+  border: none;
+}
+
+.g-upper-header .g-obj-active-dot {
+  border: none;
+  top: 5px;
+  right: 5px;
+}
+
+/* Fixed 24px 2nd-line filter shelf -> 0px layout shift! */
+.g-active-filters.is-fixed-shelf {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  height: 24px;
+  min-height: 24px;
+  max-height: 24px;
+  padding: 0 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.g-active-filters.is-fixed-shelf::-webkit-scrollbar {
+  display: none;
+}
+
+.g-filter-shelf-quiet {
+  font-size: 11px;
+  color: var(--g-muted);
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
+.g-active-filters.is-fixed-shelf .g-active-filter-chip {
+  height: 22px;
+  padding: 0 6px 0 9px;
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.g-filter-reset-btn {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 10.5px;
+  font-family: inherit;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.g-filter-reset-btn:hover {
+  background: var(--g-liquid-tonal-1);
+  color: var(--g-text);
+}
+
+/* Upper Square Scrollable Task List */
+.g-square-panel.is-upper .g-grouped-container {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 10px;
+  gap: 4px;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row {
+  border: none !important;
+  border-radius: 999px !important;
+  background: transparent;
+  box-shadow: none !important;
+  padding: 0 10px;
+  min-height: 31px;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row::before {
+  display: none !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row:hover {
+  background: var(--g-liquid-tonal-1);
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-active,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-current-tab {
+  background: var(--g-liquid-selected-bg) !important;
+  color: var(--g-liquid-selected-ink) !important;
+}
+
+/* 4. Lower Square Panel: Embedded Detail Sheet + Capsule Subtabs (属性 / リンク / 使用状況) */
+.g-active-dock.is-always-open {
+  position: static !important;
+  inset: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  background: var(--g-liquid-surface) !important;
+}
+
+.g-active-dock-sheet.is-embedded-square {
+  position: static !important;
+  display: flex !important;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  max-height: none !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.g-active-dock-sheet.is-embedded-square .g-dock-sheet-head {
+  padding: 12px 14px 6px;
+  border-bottom: none;
+  flex-shrink: 0;
+}
+
+.g-active-dock-sheet.is-embedded-square .g-dock-quick-btn {
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-1);
+  padding: 0 9px;
+  height: 24px;
+}
+
+.g-active-dock-sheet.is-embedded-square .g-dock-quick-btn:hover {
+  background: var(--g-liquid-tonal-2);
+}
+
+.g-active-dock-sheet.is-embedded-square .g-dock-quick-btn[aria-pressed="true"] {
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+  border: none;
+}
+
+.g-lower-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin: 2px 12px 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-1);
+  flex-shrink: 0;
+}
+
+.g-subtab-btn {
+  flex: 1;
+  height: 24px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.g-subtab-btn:hover {
+  color: var(--g-text);
+}
+
+.g-subtab-btn.is-active {
+  background: var(--g-liquid-tonal-3);
+  color: var(--g-text);
+}
+
+.g-lower-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 14px 14px;
+}
+
+.g-dock-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.g-dock-pane[hidden] {
+  display: none;
+}
+
+/* Liquid Borderless Controls Inside Lower Square */
+.g-square-panel.is-lower .g-chip-btn,
+.g-square-panel.is-lower .g-meta-tag-remove,
+.g-square-panel.is-lower .g-mini-btn {
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-1);
+}
+
+.g-square-panel.is-lower .g-chip-btn:hover,
+.g-square-panel.is-lower .g-mini-btn:hover {
+  background: var(--g-liquid-tonal-2);
+}
+
+.g-square-panel.is-lower .g-chip-btn.is-active,
+.g-square-panel.is-lower .g-meta-tag-remove {
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+}
+
+.g-square-panel.is-lower .g-meta-tag-form input {
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-1);
+  padding: 0 12px;
+  height: 30px;
+}
+
+.g-square-panel.is-lower .g-meta-tag-form input:focus {
+  background: var(--g-liquid-tonal-2);
+  outline: none;
+}
+
+.g-square-panel.is-lower .g-meta-link-row,
+.g-square-panel.is-lower .g-kpi-card,
+.g-square-panel.is-lower .g-usage-strip,
+.g-square-panel.is-lower .g-usage-box,
+.g-square-panel.is-lower .g-missing-row {
+  border: none !important;
+  border-radius: 14px !important;
+  background: var(--g-liquid-tonal-1) !important;
+}
+
+.g-square-panel.is-lower .g-usage-panel.is-inline-lower {
+  border: none;
+  background: transparent;
+  padding: 6px 0 0;
+  margin: 0;
+  box-shadow: none;
+}
+
+.g-square-panel.is-lower .g-usage-wrap.is-in-lower {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+
+/* Soft Borderless Object Modals (Hover-triggered Projects & Tags) */
+.g-modal-backdrop {
+  backdrop-filter: blur(4px);
+}
+
+.g-obj-modal,
+.g-project-modal {
+  background: var(--g-liquid-modal-bg);
+  border: none;
+  border-radius: 20px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.52);
+}
+
+.g-obj-modal-search {
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-2);
+  padding: 0 12px;
+}
+
+.g-obj-row {
+  border: none;
+  border-radius: 999px;
+  padding: 0 12px;
+}
+
+.g-obj-row.is-selected {
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+}
