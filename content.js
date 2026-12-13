@@ -15,8 +15,8 @@
   const wakeupEventName = "gemini-permissions:wakeup";
   const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|常に許可|いつも許可)$/i;
   const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|今回のみ許可|今回だけ許可|1回だけ許可)$/i;
-  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|always\s+allow|allow\s+always|confirm|許可|許可する|今回のみ許可|今回だけ許可|1回だけ許可|常に許可|いつも許可|承認|承認する|実行|実行する)$/i;
-  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|don['’]t\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|スキップ|スキップする|キャンセル|却下)$/i;
+  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|always\s+allow|allow\s+always|confirm|continue|proceed|許可|許可する|今回のみ許可|今回だけ許可|1回だけ許可|常に許可|いつも許可|承認|承認する|実行|実行する|続行|続行する|続ける)$/i;
+  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|stop|abort|don['’]t\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|停止|停止する|中止|中止する|スキップ|スキップする|キャンセル|却下)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
 
@@ -290,7 +290,7 @@
       });
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
 
   function collectPendingConfirmationCards() {
     const result = [];

@@ -214,3 +214,27 @@ test('auto-approves single-option 今回のみ許可 card', async () => {
   });
   assert.deepEqual(clickedLabels, ['今回のみ許可']);
 });
+
+test('auto-approves Backup limit alert card with 停止 / 続行 (Japanese UI + English alert)', async () => {
+  const { clickedLabels } = await runContentApprovalTest({
+    buttons: ['停止', '続行'],
+    bodyText: `Backup can't be completed "d" is over the 100,000-file backup limit To back up files, connect a smaller folder with just the files Gemini needs. You can also continue without a backup. Manage alerts for failed backups in Settings`
+  });
+  assert.deepEqual(clickedLabels, ['続行']);
+});
+
+test('auto-approves Backup limit alert card with Stop / Continue (English UI)', async () => {
+  const { clickedLabels } = await runContentApprovalTest({
+    buttons: ['Stop', 'Continue'],
+    bodyText: `Backup can't be completed. Folder is over the 100,000-file backup limit. You can also continue without a backup.`
+  });
+  assert.deepEqual(clickedLabels, ['Continue']);
+});
+
+test('auto-approves localized Japanese backup failure card with 停止 / 続行', async () => {
+  const { clickedLabels } = await runContentApprovalTest({
+    buttons: ['停止', '続行'],
+    bodyText: 'バックアップを完了できません。バックアップの上限を超えています。バックアップなしで続行できます。'
+  });
+  assert.deepEqual(clickedLabels, ['続行']);
+});
