@@ -668,7 +668,7 @@ const uiState = {
   filterQuery: "",
   watchFilterQuery: "",
   expandedConvIds: new Set(),
-  usagePanelOpen: false,
+  usagePanelOpen: true,
   lastPayload: null
 };
 
@@ -1252,7 +1252,9 @@ const PROJECT_PALETTE = [
 
 const projectUiState = {
   lastAutoFollowConvId: "",
-  dockOpen: false,
+  dockOpen: true,
+  dockTab: "meta",
+  selectedDetailConvId: "",
   dismissedAutoAssignSig: "",
   editingProjectId: null,
   selectedModalColor: PROJECT_PALETTE[0],
@@ -2559,15 +2561,16 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   mainRow.append(btn);
   pill.append(mainRow);
 
-  // Hover -> show floating task detail & attributes card; Click -> switches task only
-  pill.addEventListener("mouseenter", () => {
-    scheduleOpenTaskHoverCard(pill, conv);
-  });
-  pill.addEventListener("mouseleave", () => {
-    scheduleCloseTaskHoverCard(220);
-  });
+  // v4.5.0: No hover detail card on tasks; clicking selects task & updates lower square panel
   btn.addEventListener("click", () => {
-    closeTaskHoverCardImmediate();
+    projectUiState.selectedDetailConvId = conv.id;
+    if (uiState.lastPayload) {
+      const mergedNow = buildMergedConversations(uiState.lastPayload);
+      const projectsNow = Array.isArray(uiState.lastPayload.projects) ? uiState.lastPayload.projects : [];
+      const pausedNow = uiState.lastPayload.config?.masterPaused === true;
+      const selectedNow = mergedNow.find((c) => c.id === conv.id) || conv;
+      renderActiveTaskDock(selectedNow, projectsNow, pausedNow, mergedNow);
+    }
   });
 
   if (conv.searchMatch?.snippet) {
@@ -3090,8 +3093,13 @@ function renderAutoApproval(payload) {
   // 互換カウント＆未オープン監視タブ行
   showText(activeCountEl, String(watchingList.length));
   if (offCountEl) showText(offCountEl, String(offList.length));
+  const hasMissingWatching = watchingList.some((c) => !c.openInTab);
   if (watchMissingRowEl) {
-    watchMissingRowEl.hidden = !watchingList.some((c) => !c.openInTab);
+    watchMissingRowEl.hidden = !hasMissingWatching;
+  }
+  const topBgOpenBtn = document.querySelector("#watch-bg-open-icon-btn");
+  if (topBgOpenBtn) {
+    topBgOpenBtn.hidden = !hasMissingWatching;
   }
 
   // v4.3.0: 案C プロジェクトピル・自動追従・超高密度・下部属性ドック
@@ -3529,7 +3537,7 @@ function renderAutoApproval(payload) {
   syncOpenObjectModalsAndHoverCard(merged, projects, effectiveProjectId, activeFilterTag, masterPaused);
 
   // v4.3.0: 下部「表示中タスク属性ドック」を最新状態へ同期
-  renderActiveTaskDock(activeConvObj, projects, masterPaused);
+  renderActiveTaskDock(activeConvObj, projects, masterPaused, merged);
 
   // 各監視カード内へ最新ログ＋ミニタイムライン展開を統合したため、下部の単発カードは非表示
   if (latestJumpBtn) latestJumpBtn.hidden = true;
@@ -5475,73 +5483,84 @@ void (async () => {
 // v4.3.0: Bottom Active Task Context Dock & Project Modal Controllers
 // =====================================================================
 
-function renderActiveTaskDock(activeConv, projects, masterPaused) {
+function getSelectedDetailConv(payload, fallbackActiveConv = null, preMerged = null) {
+  const merged = Array.isArray(preMerged) ? preMerged : (payload ? buildMergedConversations(payload) : []);
+  if (projectUiState.selectedDetailConvId) {
+    const found = merged.find((c) => c.id === projectUiState.selectedDetailConvId);
+    if (found) return found;
+  }
+  if (fallbackActiveConv) return fallbackActiveConv;
+  const activeId = payload?.activeTab?.id;
+  if (activeId) {
+    const activeFound = merged.find((c) => c.id === activeId);
+    if (activeFound) return activeFound;
+  }
+  return merged[0] || null;
+}
+
+function syncDockSubtabsUi() {
+  const activeTab = projectUiState.dockTab || "meta";
+  document.querySelectorAll("[data-dock-tab]").forEach((btn) => {
+    const isAct = btn.dataset.dockTab === activeTab;
+    btn.classList.toggle("is-active", isAct);
+    btn.setAttribute("aria-selected", String(isAct));
+  });
+  const paneMeta = document.querySelector("#dock-pane-meta");
+  const paneLinks = document.querySelector("#dock-pane-links");
+  const paneUsage = document.querySelector("#dock-pane-usage");
+  if (paneMeta) paneMeta.hidden = activeTab !== "meta";
+  if (paneLinks) paneLinks.hidden = activeTab !== "links";
+  if (paneUsage) paneUsage.hidden = activeTab !== "usage";
+}
+
+function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null) {
   if (!activeTaskDockEl) return;
-  if (!activeConv) {
-    activeTaskDockEl.hidden = true;
+  const targetConv = getSelectedDetailConv(uiState.lastPayload, activeConv, merged);
+  activeTaskDockEl.hidden = false;
+  activeTaskDockEl.classList.add("is-open");
+  if (activeTaskDockSheet) {
+    activeTaskDockSheet.hidden = false;
+  }
+
+  syncDockSubtabsUi();
+
+  if (!targetConv) {
+    if (dockSheetTitle) dockSheetTitle.textContent = "タスクを選択してください";
+    if (dockProjectChips) dockProjectChips.replaceChildren();
+    if (dockTagsList) dockTagsList.replaceChildren();
+    if (dockLinksList) dockLinksList.innerHTML = '<div class="g-empty-box">表示中のタスクがありません</div>';
     return;
   }
-  activeTaskDockEl.hidden = false;
-  activeTaskDockEl.classList.toggle("is-open", projectUiState.dockOpen);
-  if (activeTaskDockBar) {
-    activeTaskDockBar.setAttribute("aria-expanded", String(projectUiState.dockOpen));
-  }
-  if (activeTaskDockSheet) {
-    activeTaskDockSheet.hidden = !projectUiState.dockOpen;
+
+  // Keep selectedDetailConvId aligned when tracking active tab
+  if (!projectUiState.selectedDetailConvId && targetConv.id) {
+    projectUiState.selectedDetailConvId = targetConv.id;
   }
 
-  // Collapsed bar summary
-  if (dockBarTitle) {
-    dockBarTitle.textContent = activeConv.title || "表示中の会話";
-    dockBarTitle.title = activeConv.title || "";
-  }
-  if (dockBarProject) {
-    if (activeConv.project) {
-      dockBarProject.replaceChildren(
-        createProjectDotEl(activeConv.project.color),
-        document.createTextNode(activeConv.project.name)
-      );
-    } else {
-      dockBarProject.textContent = "未分類";
-    }
-  }
-  if (dockBarTags) {
-    const tags = Array.isArray(activeConv.tags) ? activeConv.tags : [];
-    if (tags.length > 0) {
-      dockBarTags.hidden = false;
-      dockBarTags.textContent = tags.length > 1 ? `#${tags[0]} +${tags.length - 1}` : `#${tags[0]}`;
-    } else {
-      dockBarTags.hidden = true;
-    }
-  }
-
-  if (!projectUiState.dockOpen) return;
-
-  // Expanded upward sheet
   if (dockSheetTitle) {
-    dockSheetTitle.textContent = activeConv.title || "表示中の会話";
-    dockSheetTitle.title = activeConv.title || "";
+    dockSheetTitle.textContent = targetConv.title || "表示中の会話";
+    dockSheetTitle.title = targetConv.title || "";
   }
   if (dockSheetTurboBtn) {
-    const isTurbo = (activeConv.mode || (activeConv.watching ? "turbo" : "review")) === "turbo";
+    const isTurbo = (targetConv.mode || (targetConv.watching ? "turbo" : "review")) === "turbo";
     dockSheetTurboBtn.setAttribute("aria-pressed", String(isTurbo));
     dockSheetTurboBtn.textContent = isTurbo ? (masterPaused ? "⚡ 停止中" : "⚡ Turbo ON") : "⚡ Turbo";
   }
   if (dockSheetPinBtn) {
-    dockSheetPinBtn.setAttribute("aria-pressed", String(activeConv.pinned === true));
-    dockSheetPinBtn.textContent = activeConv.pinned ? "📌 ピン中" : "📌 ピン";
+    dockSheetPinBtn.setAttribute("aria-pressed", String(targetConv.pinned === true));
+    dockSheetPinBtn.textContent = targetConv.pinned ? "📌 ピン中" : "📌 ピン";
   }
 
   if (dockProjectChips) {
     const nodes = [];
     const noneChip = document.createElement("button");
     noneChip.type = "button";
-    noneChip.className = "g-chip-btn" + (!activeConv.projectId ? " is-active" : "");
+    noneChip.className = "g-chip-btn" + (!targetConv.projectId ? " is-active" : "");
     noneChip.textContent = "未分類";
     noneChip.addEventListener("click", async () => {
       try {
         const nextPayload = await autoApprovalAction("update-task-taxonomy", {
-          id: activeConv.id,
+          id: targetConv.id,
           patch: { projectId: null }
         });
         renderAutoApproval(nextPayload);
@@ -5554,12 +5573,12 @@ function renderActiveTaskDock(activeConv, projects, masterPaused) {
     for (const proj of projects) {
       const chip = document.createElement("button");
       chip.type = "button";
-      chip.className = "g-chip-btn" + (activeConv.projectId === proj.id ? " is-active" : "");
+      chip.className = "g-chip-btn" + (targetConv.projectId === proj.id ? " is-active" : "");
       chip.append(createProjectDotEl(proj.color), document.createTextNode(proj.name));
       chip.addEventListener("click", async () => {
         try {
           let nextPayload = await autoApprovalAction("update-task-taxonomy", {
-            id: activeConv.id,
+            id: targetConv.id,
             patch: { projectId: proj.id }
           });
           if (nextPayload?.watchViewPrefs?.autoFollowProject !== false) {
@@ -5578,18 +5597,18 @@ function renderActiveTaskDock(activeConv, projects, masterPaused) {
   }
 
   if (dockTagsList) {
-    if (activeConv.customTags.length > 0) {
-      dockTagsList.replaceChildren(...activeConv.customTags.map((tag) => {
+    if (targetConv.customTags.length > 0) {
+      dockTagsList.replaceChildren(...targetConv.customTags.map((tag) => {
         const chip = document.createElement("button");
         chip.type = "button";
         chip.className = "g-meta-tag-remove";
         chip.textContent = `#${tag} ×`;
         chip.title = "クリックでタグを削除";
         chip.addEventListener("click", async () => {
-          const nextTags = activeConv.customTags.filter((t) => t !== tag);
+          const nextTags = targetConv.customTags.filter((t) => t !== tag);
           try {
             const nextPayload = await autoApprovalAction("update-task-taxonomy", {
-              id: activeConv.id,
+              id: targetConv.id,
               patch: { tags: nextTags }
             });
             renderAutoApproval(nextPayload);
@@ -5602,15 +5621,54 @@ function renderActiveTaskDock(activeConv, projects, masterPaused) {
     } else {
       const hint = document.createElement("span");
       hint.className = "g-muted";
-      hint.textContent = activeConv.autoTags.length
-        ? `自動タグ: ${activeConv.autoTags.map((t) => "#" + t).join(" ")}`
+      hint.textContent = targetConv.autoTags.length
+        ? `自動タグ: ${targetConv.autoTags.map((t) => "#" + t).join(" ")}`
         : "手動タグはまだありません";
       dockTagsList.replaceChildren(hint);
     }
   }
 
+  const dockDeepSection = document.querySelector("#dock-deep-section");
+  const dockDeepBody = document.querySelector("#dock-deep-body");
+  if (dockDeepSection && dockDeepBody) {
+    const deep = targetConv.deepSummary || null;
+    if (deep && (deep.turnCount > 0 || deep.lastUserPreview || deep.lastModelPreview)) {
+      dockDeepSection.hidden = false;
+      const nodes = [];
+      const stats = document.createElement("div");
+      stats.className = "g-meta-deep-stats";
+      const pills = [`${deep.turnCount || 0} ターン`, `${(deep.charCount || 0).toLocaleString("ja-JP")} 文字`];
+      if (deep.codeLangs?.length) pills.push(deep.codeLangs.slice(0, 3).join("/"));
+      for (const txt of pills) {
+        const sp = document.createElement("span");
+        sp.className = "g-deep-pill";
+        sp.textContent = txt;
+        stats.append(sp);
+      }
+      nodes.push(stats);
+      if (deep.lastUserPreview) {
+        const u = document.createElement("div");
+        u.className = "g-meta-deep-preview";
+        const st = document.createElement("strong");
+        st.textContent = "質問: ";
+        u.append(st, document.createTextNode(deep.lastUserPreview.slice(0, 110)));
+        nodes.push(u);
+      }
+      dockDeepBody.replaceChildren(...nodes);
+    } else {
+      dockDeepSection.hidden = true;
+    }
+  }
+
+  const linksTabBtn = document.querySelector("#dock-tab-btn-links");
   if (dockLinksList) {
-    renderDetectedLinksInto(dockLinksList, activeConv);
+    const linkCount = renderDetectedLinksInto(dockLinksList, targetConv);
+    if (linksTabBtn) {
+      linksTabBtn.textContent = linkCount > 0 ? `リンク (${linkCount})` : "リンク";
+    }
+    if (linkCount === 0) {
+      dockLinksList.innerHTML = '<div class="g-empty-box">この会話から検出されたリンクはありません</div>';
+    }
   }
 }
 
@@ -5670,10 +5728,7 @@ dockSheetCloseBtn?.addEventListener("click", () => {
 });
 
 dockSheetTurboBtn?.addEventListener("click", async () => {
-  const activeId = uiState.lastPayload?.activeTab?.id;
-  if (!activeId) return;
-  const merged = buildMergedConversations(uiState.lastPayload);
-  const conv = merged.find((c) => c.id === activeId);
+  const conv = getSelectedDetailConv(uiState.lastPayload);
   if (!conv) return;
   const nextMode = (conv.mode || (conv.watching ? "turbo" : "review")) === "turbo" ? "review" : "turbo";
   try {
@@ -5690,10 +5745,7 @@ dockSheetTurboBtn?.addEventListener("click", async () => {
 });
 
 dockSheetPinBtn?.addEventListener("click", async () => {
-  const activeId = uiState.lastPayload?.activeTab?.id;
-  if (!activeId) return;
-  const merged = buildMergedConversations(uiState.lastPayload);
-  const conv = merged.find((c) => c.id === activeId);
+  const conv = getSelectedDetailConv(uiState.lastPayload);
   if (!conv) return;
   try {
     const res = await autoApprovalAction("toggle-conversation-pin", {
@@ -5707,11 +5759,9 @@ dockSheetPinBtn?.addEventListener("click", async () => {
 });
 
 dockNewProjectBtn?.addEventListener("click", () => {
-  const activeId = uiState.lastPayload?.activeTab?.id || null;
-  const merged = uiState.lastPayload ? buildMergedConversations(uiState.lastPayload) : [];
-  const conv = activeId ? merged.find((c) => c.id === activeId) : null;
+  const conv = getSelectedDetailConv(uiState.lastPayload);
   const repoHint = conv?.resources?.primaryRepo?.shortName || "";
-  openProjectModal({ assignConvId: activeId, prefillName: repoHint, prefillRules: repoHint });
+  openProjectModal({ assignConvId: conv?.id || null, prefillName: repoHint, prefillRules: repoHint });
 });
 
 taskMetaNewProjectBtn?.addEventListener("click", () => {
@@ -5722,17 +5772,15 @@ taskMetaNewProjectBtn?.addEventListener("click", () => {
 
 dockTagForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const activeId = uiState.lastPayload?.activeTab?.id;
-  if (!activeId || !dockTagInput) return;
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv?.id || !dockTagInput) return;
   const raw = dockTagInput.value.trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase().slice(0, 24);
   if (!raw) return;
-  const merged = buildMergedConversations(uiState.lastPayload);
-  const conv = merged.find((c) => c.id === activeId);
-  const nextTags = Array.from(new Set([...(conv?.customTags || []), raw])).slice(0, 8);
+  const nextTags = Array.from(new Set([...(conv.customTags || []), raw])).slice(0, 8);
   dockTagInput.value = "";
   try {
     const nextPayload = await autoApprovalAction("update-task-taxonomy", {
-      id: activeId,
+      id: conv.id,
       patch: { tags: nextTags }
     });
     renderAutoApproval(nextPayload);
@@ -5940,8 +5988,28 @@ function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeF
     chips.push(chip);
   }
 
-  watchActiveFiltersEl.hidden = chips.length === 0;
-  watchActiveFiltersEl.replaceChildren(...chips);
+  if (chips.length >= 2) {
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "g-filter-reset-btn";
+    clearBtn.textContent = "クリア";
+    clearBtn.addEventListener("click", () => {
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { selectedProjectId: "all", filterTag: "all", turboOnly: false }
+      }).then(renderAutoApproval);
+    });
+    chips.push(clearBtn);
+  }
+  watchActiveFiltersEl.hidden = false;
+  watchActiveFiltersEl.classList.toggle("is-empty", chips.length === 0);
+  if (chips.length === 0) {
+    const quiet = document.createElement("span");
+    quiet.className = "g-filter-shelf-quiet";
+    quiet.textContent = `すべてのタスク · ${merged.length}件`;
+    watchActiveFiltersEl.replaceChildren(quiet);
+  } else {
+    watchActiveFiltersEl.replaceChildren(...chips);
+  }
 }
 
 function renderProjectsListModal(merged, projects, effectiveProjectId) {
@@ -6371,8 +6439,51 @@ function syncOpenObjectModalsAndHoverCard(merged, projects, effectiveProjectId, 
   }
 }
 
-watchProjectsModalBtn?.addEventListener("click", openProjectsListModal);
-watchTagsModalBtn?.addEventListener("click", openTagsListModal);
+let objModalHoverTimer = null;
+function scheduleOpenObjModalOnHover(kind) {
+  if (objModalHoverTimer) clearTimeout(objModalHoverTimer);
+  objModalHoverTimer = setTimeout(() => {
+    objModalHoverTimer = null;
+    if (typeof hideRichTooltip === "function") hideRichTooltip();
+    if (kind === "projects") openProjectsListModal();
+    else if (kind === "tags") openTagsListModal();
+  }, 85);
+}
+function cancelOpenObjModalOnHover() {
+  if (objModalHoverTimer) {
+    clearTimeout(objModalHoverTimer);
+    objModalHoverTimer = null;
+  }
+}
+
+watchProjectsModalBtn?.addEventListener("mouseenter", () => scheduleOpenObjModalOnHover("projects"));
+watchProjectsModalBtn?.addEventListener("mouseleave", cancelOpenObjModalOnHover);
+watchProjectsModalBtn?.addEventListener("click", () => {
+  cancelOpenObjModalOnHover();
+  openProjectsListModal();
+});
+
+watchTagsModalBtn?.addEventListener("mouseenter", () => scheduleOpenObjModalOnHover("tags"));
+watchTagsModalBtn?.addEventListener("mouseleave", cancelOpenObjModalOnHover);
+watchTagsModalBtn?.addEventListener("click", () => {
+  cancelOpenObjModalOnHover();
+  openTagsListModal();
+});
+
+document.querySelectorAll("[data-dock-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    projectUiState.dockTab = btn.dataset.dockTab || "meta";
+    if (projectUiState.dockTab === "usage") {
+      uiState.usagePanelOpen = true;
+      if (usagePanelEl) usagePanelEl.hidden = false;
+    }
+    syncDockSubtabsUi();
+  });
+});
+
+document.querySelector("#watch-bg-open-icon-btn")?.addEventListener("click", () => {
+  openMissingBtn?.click();
+});
 
 projectsModalCloseBtn?.addEventListener("click", closeProjectsListModal);
 projectsListModalBackdrop?.addEventListener("click", (event) => {
