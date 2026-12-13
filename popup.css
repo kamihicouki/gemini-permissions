@@ -5814,3 +5814,87 @@ body {
   background: var(--g-liquid-selected-bg);
   color: var(--g-liquid-selected-ink);
 }
+
+
+/* =====================================================================
+ * v4.5.1: Fix Square Panel Internal Scroll & Prevent Row Squashing
+ * ===================================================================== */
+.g-square-panel {
+  flex: 0 0 auto;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Upper square scrollable viewport: MUST be block (not grid/flex) so rows never squash */
+.g-square-panel.is-upper .g-grouped-container {
+  display: block !important;
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  height: 0;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
+  padding: 4px 8px 14px !important;
+}
+
+.g-square-panel.is-upper .g-task-group {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.g-square-panel.is-upper .g-pill-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  height: auto !important;
+  overflow: visible !important;
+}
+
+.g-square-panel.is-upper .g-conv-item,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row {
+  flex: 0 0 auto !important;
+  height: auto !important;
+  min-height: 32px !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 30px !important;
+  height: auto !important;
+}
+
+/* Lower square scrollable viewport */
+.g-active-dock-sheet.is-embedded-square {
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  height: 100% !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+}
+
+.g-square-panel.is-lower .g-lower-body {
+  display: block !important;
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  height: 0;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
+  padding: 8px 14px 16px !important;
+}
+
+.g-square-panel.is-lower .g-dock-pane {
+  height: auto;
+}
+
+/* Clean focus ring on circular object icon buttons */
+.g-upper-header .g-obj-icon-btn:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+.g-upper-header .g-obj-icon-btn:focus-visible {
+  outline: 2px solid var(--g-accent);
+  outline-offset: 1px;
+}
