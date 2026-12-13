@@ -870,13 +870,12 @@ export class GeminiSqliteEngine {
         const snipNorm = normalizeSearchText(res.snippet || "");
         for (const ex of parsed.excludeTerms) {
           if (titleNorm.includes(ex) || snipNorm.includes(ex)) return false;
+          const hitExclude = this.db.selectObject(
+            "SELECT 1 AS hit FROM turns WHERE conv_id = ? AND INSTR(LOWER(content), ?) > 0 LIMIT 1",
+            [res.convId, ex]
+          );
+          if (hitExclude) return false;
         }
-        // Check turns if exclude term appears anywhere in conversation body
-        const hitExclude = this.db.selectObject(
-          "SELECT 1 AS hit FROM turns WHERE conv_id = ? AND INSTR(LOWER(content), ?) > 0 LIMIT 1",
-          [res.convId, parsed.excludeTerms[0]]
-        );
-        if (hitExclude) return false;
         return true;
       });
     }
