@@ -6439,36 +6439,8 @@ function syncOpenObjectModalsAndHoverCard(merged, projects, effectiveProjectId, 
   }
 }
 
-let objModalHoverTimer = null;
-function scheduleOpenObjModalOnHover(kind) {
-  if (objModalHoverTimer) clearTimeout(objModalHoverTimer);
-  objModalHoverTimer = setTimeout(() => {
-    objModalHoverTimer = null;
-    if (typeof hideRichTooltip === "function") hideRichTooltip();
-    if (kind === "projects") openProjectsListModal();
-    else if (kind === "tags") openTagsListModal();
-  }, 85);
-}
-function cancelOpenObjModalOnHover() {
-  if (objModalHoverTimer) {
-    clearTimeout(objModalHoverTimer);
-    objModalHoverTimer = null;
-  }
-}
-
-watchProjectsModalBtn?.addEventListener("mouseenter", () => scheduleOpenObjModalOnHover("projects"));
-watchProjectsModalBtn?.addEventListener("mouseleave", cancelOpenObjModalOnHover);
-watchProjectsModalBtn?.addEventListener("click", () => {
-  cancelOpenObjModalOnHover();
-  openProjectsListModal();
-});
-
-watchTagsModalBtn?.addEventListener("mouseenter", () => scheduleOpenObjModalOnHover("tags"));
-watchTagsModalBtn?.addEventListener("mouseleave", cancelOpenObjModalOnHover);
-watchTagsModalBtn?.addEventListener("click", () => {
-  cancelOpenObjModalOnHover();
-  openTagsListModal();
-});
+watchProjectsModalBtn?.addEventListener("click", openProjectsListModal);
+watchTagsModalBtn?.addEventListener("click", openTagsListModal);
 
 document.querySelectorAll("[data-dock-tab]").forEach((btn) => {
   btn.addEventListener("click", () => {
