@@ -109,7 +109,13 @@ test("popup.html contains v4.3.0 high-density project pills, auto-follow toggle,
     "active-task-dock-bar",
     "active-task-dock-sheet",
     "project-modal-backdrop",
-    "task-meta-projects"
+    "task-meta-projects",
+    "watch-projects-modal-btn",
+    "watch-tags-modal-btn",
+    "watch-active-filters",
+    "projects-list-modal-backdrop",
+    "tags-list-modal-backdrop",
+    "task-hover-card"
   ]) {
     assert.ok(html.includes(`id="${id}"`), `missing expected element #${id} in popup.html`);
   }
