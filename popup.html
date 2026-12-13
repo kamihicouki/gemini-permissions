@@ -209,6 +209,19 @@
           <option value="title" data-i18n="sortTitle">並び: 名前順</option>
         </select>
 
+        <button id="watch-autofollow-toggle" type="button" class="g-toolbar-pill-btn is-active" aria-pressed="true" data-tip-title="アクティブ会話のプロジェクトに自動追従" data-tip-sub="開いている Gemini 会話のプロジェクトを自動選択し、同じプロジェクトのタスクを一覧表示します">
+          <span aria-hidden="true">🎯</span>
+          <span>追従</span>
+        </button>
+
+        <button id="watch-turbo-filter-toggle" type="button" class="g-toolbar-icon-btn" aria-pressed="false" data-tip-title="Turbo 監視中のみ表示" data-tip-sub="自動承認が有効なタスクだけに絞り込みます">⚡</button>
+
+        <button id="watch-density-toggle" type="button" class="g-toolbar-icon-btn" aria-pressed="false" data-tip-title="超高密度表示を切替" data-tip-sub="行高をさらに圧縮してより多くのタスクを一覧表示します">
+          <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="5" x2="17" y2="5"/><line x1="3" y1="10" x2="17" y2="10"/><line x1="3" y1="15" x2="17" y2="15"/>
+          </svg>
+        </button>
+
         <button id="watch-sync-now" type="button" class="g-toolbar-icon-btn" aria-label="本家サイドバーを今すぐ同期" data-tip-title="本家サイドバーを今すぐ同期" data-tip-sub="開いている Gemini タブの公式サイドバーと会話本文を即時収集">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
@@ -274,8 +287,74 @@
         </div>
       </form>
 
-      <!-- 統一グルーピング描画コンテナ（ピン留め＋折りたたみグループ） -->
+      <!-- v4.3.0: プロジェクトピルバー（案C） -->
+      <div id="watch-project-pills" class="g-project-pills-bar" role="tablist" aria-label="プロジェクト絞り込み"></div>
+
+      <!-- v4.3.0: プロジェクト内サブタグバー -->
+      <div id="watch-subtag-bar" class="g-subtag-bar" hidden></div>
+
+      <!-- v4.3.0: 自動プロジェクト提案バー -->
+      <div id="watch-autoassign-bar" class="g-autoassign-bar" hidden>
+        <span id="watch-autoassign-text" class="g-autoassign-text"></span>
+        <div class="g-autoassign-actions">
+          <button id="watch-autoassign-apply" type="button" class="g-mini-btn is-primary">一括適用</button>
+          <button id="watch-autoassign-dismiss" type="button" class="g-autoassign-close" aria-label="提案を閉じる">×</button>
+        </div>
+      </div>
+
+      <!-- 統一グルーピング描画コンテナ（高密度1行リスト） -->
       <div id="watch-grouped-container" class="g-grouped-container"></div>
+
+      <!-- v4.3.0: 表示中タスクの属性ドック（下部固定＋上向きドロワー展開） -->
+      <div id="active-task-dock" class="g-active-dock" hidden>
+        <div id="active-task-dock-sheet" class="g-active-dock-sheet" hidden>
+          <div class="g-dock-sheet-head">
+            <div class="g-dock-sheet-title-wrap">
+              <span class="g-dock-live-dot" aria-hidden="true"></span>
+              <span id="dock-sheet-title" class="g-dock-sheet-title"></span>
+            </div>
+            <div class="g-dock-sheet-quick">
+              <button id="dock-sheet-turbo" type="button" class="g-dock-quick-btn" aria-pressed="false">⚡ Turbo</button>
+              <button id="dock-sheet-pin" type="button" class="g-dock-quick-btn" aria-pressed="false">📌 ピン</button>
+              <button id="dock-sheet-close" type="button" class="g-dock-close-btn" aria-label="閉じる">▼</button>
+            </div>
+          </div>
+
+          <div class="g-dock-section">
+            <div class="g-dock-section-head">
+              <span class="g-usage-box-title">プロジェクト</span>
+              <button id="dock-new-project-btn" type="button" class="g-dock-link-btn">＋ 新規</button>
+            </div>
+            <div id="dock-project-chips" class="g-dock-chip-wrap"></div>
+          </div>
+
+          <div class="g-dock-section">
+            <div class="g-usage-box-title">タグ（クリックで削除 / 追加）</div>
+            <div id="dock-tags-list" class="g-meta-tags-list"></div>
+            <form id="dock-tag-form" class="g-meta-tag-form">
+              <input id="dock-tag-input" type="text" placeholder="タグ名を追加（例: release）" maxlength="24">
+              <button type="submit" class="g-mini-btn">追加</button>
+            </form>
+          </div>
+
+          <div id="dock-links-section" class="g-dock-section">
+            <div class="g-usage-box-title">検出リンク・接続先</div>
+            <div id="dock-links-list" class="g-meta-links-list"></div>
+          </div>
+        </div>
+
+        <button id="active-task-dock-bar" type="button" class="g-active-dock-bar" aria-expanded="false" aria-controls="active-task-dock-sheet">
+          <div class="g-dock-bar-left">
+            <span class="g-dock-live-dot" aria-hidden="true"></span>
+            <span id="dock-bar-title" class="g-dock-bar-title"></span>
+          </div>
+          <div class="g-dock-bar-right">
+            <span id="dock-bar-project" class="g-dock-project-chip"></span>
+            <span id="dock-bar-tags" class="g-dock-tags-summary" hidden></span>
+            <span id="dock-bar-chev" class="g-dock-chev" aria-hidden="true">▲</span>
+          </div>
+        </button>
+      </div>
 
       <!-- 互換用非表示カウント -->
       <span id="auto-approval-active-count" hidden>0</span>
@@ -630,6 +709,14 @@
     <p id="task-meta-status" class="g-meta-status" role="status" hidden></p>
 
     <div class="g-meta-section">
+      <div class="g-dock-section-head">
+        <span class="g-usage-box-title">プロジェクト</span>
+        <button id="task-meta-new-project" type="button" class="g-dock-link-btn">＋ 新規</button>
+      </div>
+      <div id="task-meta-projects" class="g-meta-cat-grid"></div>
+    </div>
+
+    <div class="g-meta-section">
       <div class="g-usage-box-title">カテゴリ</div>
       <div id="task-meta-categories" class="g-meta-cat-grid">
         <button type="button" data-meta-cat="auto" class="g-chip-btn">自動</button>
@@ -661,6 +748,37 @@
   </div>
   <!-- v2.14.2: body直下の固定フローティング縦ホバーメニュー（再描画ちらつき・隙間消え防止） -->
   <div id="floating-hover-mode-menu" class="g-floating-mode-menu" role="menu" aria-label="Permission モード選択" hidden></div>
+  <!-- v4.3.0: プロジェクト作成・編集モーダル -->
+  <div id="project-modal-backdrop" class="g-modal-backdrop" hidden>
+    <div id="project-modal" class="g-project-modal" role="dialog" aria-modal="true" aria-labelledby="project-modal-heading">
+      <div class="g-project-modal-head">
+        <h3 id="project-modal-heading" class="g-project-modal-title">新規プロジェクト</h3>
+        <button id="project-modal-close" type="button" class="g-modal-x-btn" aria-label="閉じる">×</button>
+      </div>
+      <form id="project-modal-form" class="g-project-modal-form">
+        <label class="g-modal-field">
+          <span>プロジェクト名</span>
+          <input id="project-modal-name" type="text" maxlength="40" placeholder="例: Gemini Permissions" required>
+        </label>
+        <div class="g-modal-field">
+          <span>カラー</span>
+          <div id="project-modal-colors" class="g-color-swatches" role="radiogroup" aria-label="プロジェクトカラー"></div>
+        </div>
+        <label class="g-modal-field">
+          <span>自動分類ルール（カンマ区切り・リポジトリ名やキーワード）</span>
+          <input id="project-modal-rules" type="text" placeholder="例: gemini-permissions, gravity, sidepanel">
+        </label>
+        <div class="g-project-modal-foot">
+          <button id="project-modal-delete" type="button" class="g-danger-text-btn" hidden>削除</button>
+          <div class="g-project-modal-foot-right">
+            <button id="project-modal-cancel" type="button" class="g-mini-btn">キャンセル</button>
+            <button id="project-modal-submit" type="submit" class="g-accent-btn">保存</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- v3.0.0: リッチ Hover Tips コンテナ -->
   <div id="g-rich-tooltip" class="g-rich-tooltip" role="tooltip" hidden>
     <div id="g-tt-title" class="g-tt-title"></div>
