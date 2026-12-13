@@ -137,9 +137,6 @@
       timer = undefined;
       clearTimeout(retryTimer);
       retryTimer = undefined;
-      clearTimeout(resourceScanTimer);
-      resourceScanTimer = undefined;
-      clearInterval(dashboardExtractTimer);
     }
   }
 
@@ -148,12 +145,18 @@
     lastStatus = undefined;
     syncObserver(true);
     scheduleReport();
-    scheduleResourceScan(600);
+    scheduleResourceScan(400);
+    scheduleSidebarCatalogScan(120);
+    ensureConversationContentObserver();
   }
 
   function onVisibilityChange() {
     if (dashboardMonitoring || isTargetConversation()) {
       scheduleReport();
+    }
+    if (document.visibilityState === "visible") {
+      scheduleSidebarCatalogScan(120);
+      scheduleResourceScan(400);
     }
   }
 
@@ -1623,37 +1626,56 @@
     if (!root) return;
 
     const anchors = [];
+    const extraUrls = [];
+    const seenExtraUrls = new Set();
     const linkEls = root.querySelectorAll("a[href]");
-    for (let i = 0; i < linkEls.length && anchors.length < 150; i++) {
+    for (let i = 0; i < linkEls.length && anchors.length < 350; i++) {
       const el = linkEls[i];
       if (el.closest("nav, bard-sidenav, side-navigation-content, [role='navigation']")) continue;
       const href = el.href || el.getAttribute("href") || "";
-      if (!/github\.com|gitlab\.com|drive\.google\.com|docs\.google\.com/i.test(href)) continue;
-      const text = (el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
-      anchors.push({ href, text });
+      if (!href.startsWith("http")) continue;
+      const text = (el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || "").replace(/\s+/g, " ").trim();
+      if (/github\.com|gitlab\.com|drive\.google\.com|docs\.google\.com/i.test(href)) {
+        anchors.push({ href, text });
+      } else if (extraUrls.length < 12 && !/gemini\.google\.com|accounts\.google\.com|support\.google\.com/i.test(href)) {
+        try {
+          const u = new URL(href);
+          const normKey = `url:${u.origin}${u.pathname}`.slice(0, 120).toLowerCase();
+          if (!seenExtraUrls.has(normKey)) {
+            seenExtraUrls.add(normKey);
+            extraUrls.push({
+              key: normKey,
+              host: u.hostname,
+              label: (text || `${u.hostname}${u.pathname}`).slice(0, 80),
+              url: u.href.slice(0, 300)
+            });
+          }
+        } catch {}
+      }
     }
 
     const textChunks = [];
-    const codeEls = root.querySelectorAll("pre, code, remy-confirmation-card-v2, remy-confirmation-card");
-    const startIdx = Math.max(0, codeEls.length - 80);
-    for (let i = startIdx; i < codeEls.length; i++) {
+    const codeEls = root.querySelectorAll("pre, code, remy-confirmation-card-v2, remy-confirmation-card, user-query, model-response");
+    const step = codeEls.length > 350 ? Math.ceil(codeEls.length / 350) : 1;
+    for (let i = 0; i < codeEls.length && textChunks.length < 350; i += step) {
       const el = codeEls[i];
       if (el.closest("nav, bard-sidenav, side-navigation-content, [role='navigation']")) continue;
       const txt = (el.textContent || "").trim();
-      if (txt.length >= 6 && txt.length <= 8000) textChunks.push(txt);
+      if (txt.length >= 6 && txt.length <= 16_000) textChunks.push(txt);
     }
 
     const resources = extractResourcesFromTextAndLinks(anchors, textChunks);
     const desktops = detectMountedDesktopConnections();
     resources.desktops = desktops;
-    const total = resources.repos.length + resources.drives.length + resources.hosts.length + desktops.length;
+    resources.urls = extraUrls;
+    const total = resources.repos.length + resources.drives.length + resources.hosts.length + desktops.length + extraUrls.length;
     const hadPrevious = lastResourceFingerprints.has(conversationId);
-    if (total === 0 && !hadPrevious) return;
+    if (total === 0 && !hadPrevious) return resources;
 
     const fp = JSON.stringify(resources);
-    if (lastResourceFingerprints.get(conversationId) === fp) return;
+    if (lastResourceFingerprints.get(conversationId) === fp) return resources;
     lastResourceFingerprints.set(conversationId, fp);
-    if (lastResourceFingerprints.size > 40) {
+    if (lastResourceFingerprints.size > 60) {
       lastResourceFingerprints.delete(lastResourceFingerprints.keys().next().value);
     }
 
@@ -1664,13 +1686,28 @@
       conversationId,
       resources
     }).catch(() => {});
+    return resources;
   }
 
   const MAX_BODY_CHARS = 16_000;
   const BODY_HEAD_CHARS = 6_000;
   const BODY_TAIL_CHARS = 10_000;
+  const MAX_DEEP_TURN_CHARS = 40_000;
+  const MAX_DEEP_TOTAL_CHARS = 400_000;
   const bodyExcludedAncestorSel = "nav, bard-sidenav, side-navigation-content, [role='navigation'], input-area-v2, [class*='input-area'], rich-textarea, form, .cdk-overlay-container";
-  const bodyTurnSel = "user-query, .user-query-container, [data-test-id*='user-query'], model-response, .model-response-text, [data-turn-id]";
+  const bodyTurnSel = "user-query, .user-query-container, [data-test-id*='user-query'], model-response, .model-response-text, [data-turn-id], model-thoughts, [class*='thought-content'], remy-confirmation-card-v2, remy-confirmation-card";
+  const userTurnMatchSel = "user-query, .user-query-container, [data-test-id*='user-query']";
+  const thoughtTurnMatchSel = "model-thoughts, [class*='thought-content'], [data-test-id*='thought']";
+  const toolTurnMatchSel = "remy-confirmation-card-v2, remy-confirmation-card";
+  const canvasPanelSel = "immersive-panel, code-immersive-panel, [class*='immersive-panel'], [class*='canvas-panel'], [class*='deep-research-report']";
+  const knownCodeLangSet = new Set([
+    "js", "javascript", "ts", "typescript", "tsx", "jsx", "mjs", "cjs",
+    "py", "python", "sql", "sqlite", "bash", "sh", "zsh", "shell", "powershell",
+    "json", "jsonc", "yaml", "yml", "toml", "xml", "html", "css", "scss",
+    "go", "rust", "rs", "java", "kotlin", "swift", "c", "cpp", "csharp", "cs",
+    "php", "ruby", "rb", "dart", "markdown", "md", "dockerfile", "docker", "nginx", "graphql", "diff"
+  ]);
+  const lastDeepSnapshotFingerprints = new Map();
 
   function quickBodyHash(str) {
     let h = 2166136261;
@@ -1689,9 +1726,86 @@
     return (clone.textContent || "").replace(/\s+/g, " ").trim();
   }
 
-  function extractConversationBodyText(root) {
-    if (!root) return { text: "", charCount: 0 };
-    const chunks = [];
+  function detectCodeLanguagesInElement(el) {
+    const langs = new Set();
+    for (const node of el.querySelectorAll("code[class*='language-'], pre[class*='language-'], [data-language], .code-block-decoration span, .code-block-header span")) {
+      const cls = typeof node.className === "string" ? node.className : "";
+      const m = cls.match(/language-([a-z0-9+#_-]{1,20})/i);
+      if (m) {
+        const l = m[1].toLowerCase();
+        if (knownCodeLangSet.has(l)) langs.add(l);
+      }
+      const attrLang = (node.getAttribute("data-language") || "").trim().toLowerCase();
+      if (attrLang && knownCodeLangSet.has(attrLang)) langs.add(attrLang);
+      if (node.tagName === "SPAN") {
+        const lbl = (node.textContent || "").trim().toLowerCase();
+        if (lbl && knownCodeLangSet.has(lbl)) langs.add(lbl);
+      }
+    }
+    return Array.from(langs).slice(0, 12);
+  }
+
+  function detectAttachmentsInElement(el) {
+    const atts = new Set();
+    const candidates = el.querySelectorAll(
+      "[data-test-id*='file' i], [data-test-id*='attachment' i], [class*='file-preview' i], [class*='file-name' i], [class*='attachment' i], a[download], img[alt]"
+    );
+    for (const node of candidates) {
+      if (atts.size >= 12) break;
+      const raw = (
+        node.getAttribute("title") ||
+        node.getAttribute("download") ||
+        node.getAttribute("alt") ||
+        node.textContent ||
+        ""
+      ).replace(/\s+/g, " ").trim();
+      if (!raw || raw.length < 2 || raw.length > 100) continue;
+      if (/^(?:image|photo|avatar|profile|gemini|icon|thumbnail)$/i.test(raw)) continue;
+      if (/\.[a-z0-9]{2,6}$/i.test(raw) || node.matches("[data-test-id*='file' i], [class*='file-name' i], a[download]")) {
+        atts.add(raw);
+      }
+    }
+    return Array.from(atts);
+  }
+
+  function inferTurnRole(el) {
+    if (el.matches(userTurnMatchSel)) return "user";
+    if (el.matches(thoughtTurnMatchSel)) return "thought";
+    if (el.matches(toolTurnMatchSel)) return "tool";
+    return "model";
+  }
+
+  function resolveCurrentConversationTitle(cid) {
+    const link = findSidebarLinkById(cid);
+    if (link) {
+      const titleNode = link.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
+      const txt = (titleNode?.textContent || link.getAttribute("aria-label") || link.textContent || "").replace(/\s+/g, " ").trim();
+      if (txt && txt.length >= 2 && !sidebarIgnoredTitles.has(txt.toLowerCase())) {
+        return txt.slice(0, 160);
+      }
+    }
+    const docTitle = String(document.title || "").replace(/\s*[-–|]\s*Google\s+Gemini\s*$/i, "").replace(/^\s*Gemini\s*[-–|]\s*/i, "").trim();
+    if (docTitle && !sidebarIgnoredTitles.has(docTitle.toLowerCase())) {
+      return docTitle.slice(0, 160);
+    }
+    return "";
+  }
+
+  function extractStructuredConversation(root, cid) {
+    if (!root) {
+      return {
+        turns: [],
+        turnCount: 0,
+        charCount: 0,
+        codeLangs: [],
+        attachments: [],
+        hasCanvas: false,
+        lastUserPreview: "",
+        lastModelPreview: "",
+        legacyBodyText: ""
+      };
+    }
+
     const turnEls = Array.from(root.querySelectorAll(bodyTurnSel));
     const topTurns = turnEls.filter((el) => {
       if (el.closest(bodyExcludedAncestorSel)) return false;
@@ -1699,32 +1813,106 @@
       return !parentTurn || !root.contains(parentTurn);
     });
 
+    const turns = [];
+    const allLangs = new Set();
+    const allAttachments = new Set();
+    let hasCanvas = false;
+    let totalChars = 0;
+
     if (topTurns.length > 0) {
       for (const el of topTurns) {
-        const txt = cleanElementTextForIndex(el);
-        if (txt.length >= 2) chunks.push(txt);
+        if (totalChars >= MAX_DEEP_TOTAL_CHARS) break;
+        const role = inferTurnRole(el);
+        const rawText = cleanElementTextForIndex(el);
+        if (rawText.length < 2) continue;
+        const remaining = MAX_DEEP_TOTAL_CHARS - totalChars;
+        const text = rawText.slice(0, Math.min(MAX_DEEP_TURN_CHARS, remaining));
+        const codeLangs = detectCodeLanguagesInElement(el);
+        const attachments = detectAttachmentsInElement(el);
+        const turnCanvas = Boolean(el.querySelector("immersive-entry-chip, [data-test-id*='canvas' i], [class*='immersive-card' i], [class*='canvas-card' i]"));
+        for (const l of codeLangs) allLangs.add(l);
+        for (const a of attachments) allAttachments.add(a);
+        if (turnCanvas) hasCanvas = true;
+
+        turns.push({
+          turnIndex: turns.length,
+          role,
+          text,
+          codeLangs,
+          attachments,
+          hasCanvas: turnCanvas,
+          contentHash: quickBodyHash(`${role}|${codeLangs.join(",")}|${text}`)
+        });
+        totalChars += text.length;
       }
     } else {
       const clone = root.cloneNode(true);
       for (const junk of clone.querySelectorAll(`${bodyExcludedAncestorSel}, style, script, svg, mat-icon, .mat-icon, .google-symbols, .material-symbols-outlined, [aria-hidden='true']`)) {
         junk.remove();
       }
-      const fallbackTxt = (clone.textContent || "").replace(/\s+/g, " ").trim();
-      if (fallbackTxt.length >= 2) chunks.push(fallbackTxt);
+      const fallbackTxt = (clone.textContent || "").replace(/\s+/g, " ").trim().slice(0, MAX_DEEP_TURN_CHARS);
+      if (fallbackTxt.length >= 2) {
+        const codeLangs = detectCodeLanguagesInElement(root);
+        for (const l of codeLangs) allLangs.add(l);
+        turns.push({
+          turnIndex: 0,
+          role: "model",
+          text: fallbackTxt,
+          codeLangs,
+          attachments: [],
+          hasCanvas: false,
+          contentHash: quickBodyHash(`model|${fallbackTxt}`)
+        });
+        totalChars = fallbackTxt.length;
+      }
     }
 
-    const joined = chunks.join(" \n ").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
-    const charCount = joined.length;
-    if (charCount === 0) return { text: "", charCount: 0 };
-    if (charCount <= MAX_BODY_CHARS) {
-      return { text: joined, charCount };
+    // Also capture open Canvas / Deep Research immersive side panel if visible
+    const canvasPanel = document.querySelector(canvasPanelSel);
+    if (canvasPanel && !canvasPanel.closest(bodyExcludedAncestorSel)) {
+      const canvasText = cleanElementTextForIndex(canvasPanel).slice(0, MAX_DEEP_TURN_CHARS);
+      if (canvasText.length >= 16) {
+        hasCanvas = true;
+        const cLangs = detectCodeLanguagesInElement(canvasPanel);
+        for (const l of cLangs) allLangs.add(l);
+        turns.push({
+          turnIndex: turns.length,
+          role: "model",
+          text: canvasText,
+          codeLangs: cLangs,
+          attachments: [],
+          hasCanvas: true,
+          contentHash: quickBodyHash(`canvas|${canvasText}`)
+        });
+        totalChars += canvasText.length;
+      }
     }
-    const head = joined.slice(0, BODY_HEAD_CHARS).trimEnd();
-    const tail = joined.slice(charCount - BODY_TAIL_CHARS).trimStart();
-    return { text: `${head} … ${tail}`, charCount };
+
+    const userTurns = turns.filter((t) => t.role === "user");
+    const modelTurns = turns.filter((t) => t.role === "model");
+    const lastUserPreview = userTurns.length ? userTurns[userTurns.length - 1].text.slice(0, 220) : "";
+    const lastModelPreview = modelTurns.length ? modelTurns[modelTurns.length - 1].text.slice(0, 220) : "";
+
+    const joined = turns.map((t) => t.text).join(" \n ").trim();
+    const legacyBodyText = joined.length <= MAX_BODY_CHARS
+      ? joined
+      : `${joined.slice(0, BODY_HEAD_CHARS).trimEnd()} … ${joined.slice(joined.length - BODY_TAIL_CHARS).trimStart()}`;
+
+    return {
+      title: resolveCurrentConversationTitle(cid),
+      turns,
+      turnCount: turns.length,
+      charCount: totalChars,
+      codeLangs: Array.from(allLangs).slice(0, 16),
+      attachments: Array.from(allAttachments).slice(0, 16),
+      hasCanvas,
+      lastUserPreview,
+      lastModelPreview,
+      legacyBodyText
+    };
   }
 
-  function scanAndReportConversationBody() {
+  function scanAndReportConversationBody(force = false, preExtractedResources = null) {
     const url = currentUrl();
     const conversationId = extractConversationId(url);
     if (!url || !conversationId) return;
@@ -1732,11 +1920,54 @@
     const root = document.querySelector("main, [role='main'], chat-window") || document.body;
     if (!root) return;
 
-    const { text, charCount } = extractConversationBodyText(root);
-    if (text.length < 4) return;
+    const structured = extractStructuredConversation(root, conversationId);
+    if (structured.charCount < 4) return;
 
+    const deepFp = quickBodyHash(
+      `${structured.title}|${structured.turnCount}|${structured.charCount}|${structured.codeLangs.join(",")}|${structured.attachments.join(",")}|${structured.hasCanvas ? 1 : 0}|${structured.turns.map((t) => t.contentHash).join(",")}`
+    );
+
+    if (force || lastDeepSnapshotFingerprints.get(conversationId) !== deepFp) {
+      lastDeepSnapshotFingerprints.set(conversationId, deepFp);
+      if (lastDeepSnapshotFingerprints.size > 60) {
+        lastDeepSnapshotFingerprints.delete(lastDeepSnapshotFingerprints.keys().next().value);
+      }
+
+      void chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "conversation-deep-snapshot",
+        url,
+        conversationId,
+        snapshot: {
+          conversationId,
+          url,
+          title: structured.title,
+          turns: structured.turns,
+          turnCount: structured.turnCount,
+          charCount: structured.charCount,
+          codeLangs: structured.codeLangs,
+          attachments: structured.attachments,
+          hasCanvas: structured.hasCanvas,
+          lastUserPreview: structured.lastUserPreview,
+          lastModelPreview: structured.lastModelPreview,
+          resources: preExtractedResources || null,
+          updatedAt: Date.now()
+        }
+      }).then((res) => {
+        if (!res?.ok && lastDeepSnapshotFingerprints.get(conversationId) === deepFp) {
+          lastDeepSnapshotFingerprints.delete(conversationId);
+        }
+      }).catch(() => {
+        if (lastDeepSnapshotFingerprints.get(conversationId) === deepFp) {
+          lastDeepSnapshotFingerprints.delete(conversationId);
+        }
+      });
+    }
+
+    // Legacy compact body update for backward compatibility
+    const text = structured.legacyBodyText;
     const fp = quickBodyHash(text);
-    if (lastBodyFingerprints.get(conversationId) === fp) return;
+    if (!force && lastBodyFingerprints.get(conversationId) === fp) return;
     lastBodyFingerprints.set(conversationId, fp);
     if (lastBodyFingerprints.size > 40) {
       lastBodyFingerprints.delete(lastBodyFingerprints.keys().next().value);
@@ -1748,7 +1979,7 @@
       url,
       conversationId,
       text,
-      charCount
+      charCount: structured.charCount
     }).then((res) => {
       if (!res?.ok && lastBodyFingerprints.get(conversationId) === fp) {
         lastBodyFingerprints.delete(conversationId);
@@ -1762,8 +1993,12 @@
 
   let lastSidebarCatalogFp = "";
   let sidebarObserver = null;
+  let sidebarBootObserver = null;
   let observedSidebarRoot = null;
+  let conversationContentObserver = null;
+  let observedMainRoot = null;
   let sidebarScanDebounceTimer = undefined;
+  const knownSidebarCache = new Map();
   const sidebarIgnoredTitles = new Set(["gemini", "新しいチャット", "new chat", "チャットを新規作成", "マイアクティビティ", "設定", "ヘルプ"]);
   const sidebarNavSelector = "bard-sidenav, side-navigation-content, nav, [role='navigation']";
 
@@ -1875,6 +2110,7 @@
   function extractSidebarConversations() {
     const navRoot = document.querySelector(sidebarNavSelector);
     if (!navRoot) return [];
+    const currentCid = extractConversationId(location.href);
     const links = navRoot.querySelectorAll("a[href*='/app/']");
     const items = [];
     const seen = new Set();
@@ -1892,22 +2128,43 @@
       if (!rawTitle || rawTitle.length < 2 || sidebarIgnoredTitles.has(rawTitle.toLowerCase())) continue;
       seen.add(id);
       const row = getSidebarRowContainer(a, id);
-      const nativePinned = detectSidebarNativePin(a, row);
+      const nativePinned = detectSidebarNativePin(a, row) || Boolean(row?.closest?.("[data-test-id*='pinned' i], [class*='pinned-conversations' i]"));
       const nativeStatus = detectSidebarNativeStatus(a, row);
+      const aCls = typeof a.className === "string" ? a.className.toLowerCase() : "";
+      const rowCls = typeof row?.className === "string" ? row.className.toLowerCase() : "";
+      const isActiveDom =
+        a.getAttribute("aria-current") === "page" ||
+        a.getAttribute("aria-selected") === "true" ||
+        /\bselected\b|\bactive\b/.test(aCls) ||
+        /\bselected\b|\bactive\b/.test(rowCls) ||
+        (Boolean(currentCid) && id === currentCid);
       items.push({
         id,
         url: absUrl,
         title: rawTitle.slice(0, 140),
         sidebarIndex: items.length,
         nativePinned,
-        nativeStatus
+        nativeStatus,
+        isActiveDom
       });
-      if (items.length >= 200) break;
+      if (items.length >= 500) break;
     }
     return items;
   }
 
-  function scheduleSidebarCatalogScan(delayMs = 350) {
+  function findSidebarScrollContainer(navRoot) {
+    if (!navRoot) return null;
+    const candidates = [
+      navRoot.querySelector(".conversations-container, .conversation-items-container, [class*='overflow'], [class*='scroll']"),
+      navRoot
+    ].filter(Boolean);
+    for (const el of candidates) {
+      if (el.scrollHeight > el.clientHeight + 16) return el;
+    }
+    return navRoot;
+  }
+
+  function scheduleSidebarCatalogScan(delayMs = 120) {
     if (sidebarScanDebounceTimer !== undefined) return;
     sidebarScanDebounceTimer = setTimeout(() => {
       sidebarScanDebounceTimer = undefined;
@@ -1917,36 +2174,97 @@
 
   function ensureSidebarObserver() {
     const navRoot = document.querySelector(sidebarNavSelector);
-    if (!navRoot || navRoot === observedSidebarRoot) return;
+    if (!navRoot) {
+      if (!sidebarBootObserver && document.documentElement) {
+        sidebarBootObserver = new MutationObserver(() => {
+          if (document.querySelector(sidebarNavSelector)) {
+            try { sidebarBootObserver.disconnect(); } catch {}
+            sidebarBootObserver = null;
+            ensureSidebarObserver();
+            scheduleSidebarCatalogScan(100);
+          }
+        });
+        try {
+          sidebarBootObserver.observe(document.documentElement, { childList: true, subtree: true });
+        } catch {}
+      }
+      return;
+    }
+    if (navRoot === observedSidebarRoot && observedSidebarRoot.isConnected) return;
     if (sidebarObserver) {
       try { sidebarObserver.disconnect(); } catch {}
     }
     observedSidebarRoot = navRoot;
     sidebarObserver = new MutationObserver(() => {
-      scheduleSidebarCatalogScan(350);
+      scheduleSidebarCatalogScan(120);
     });
     try {
       sidebarObserver.observe(navRoot, {
         childList: true,
         subtree: true,
+        characterData: true,
         attributes: true,
-        attributeFilter: ["class", "aria-label", "aria-current", "aria-busy", "fonticon"]
+        attributeFilter: ["class", "aria-label", "aria-current", "aria-selected", "aria-busy", "fonticon", "data-test-id", "title", "href"]
       });
     } catch {}
   }
 
-  function scanAndReportSidebarConversations() {
+  function ensureConversationContentObserver() {
+    const mainRoot = document.querySelector("main, [role='main'], chat-window");
+    if (!mainRoot || (mainRoot === observedMainRoot && observedMainRoot.isConnected)) return;
+    if (conversationContentObserver) {
+      try { conversationContentObserver.disconnect(); } catch {}
+    }
+    observedMainRoot = mainRoot;
+    conversationContentObserver = new MutationObserver(() => {
+      if (location.href !== lastObservedHref) {
+        onUrlChanged();
+        return;
+      }
+      scheduleResourceScan(650);
+    });
+    try {
+      conversationContentObserver.observe(mainRoot, {
+        childList: true,
+        subtree: true,
+        characterData: true
+      });
+    } catch {}
+  }
+
+  function scanAndReportSidebarConversations(force = false) {
     ensureSidebarObserver();
+    const navRoot = document.querySelector(sidebarNavSelector);
     const items = extractSidebarConversations();
     if (items.length === 0) return;
-    const fp = items.map((x) => `${x.sidebarIndex}:${x.id}:${x.nativePinned ? 1 : 0}:${x.nativeStatus}:${x.title}`).join("|");
-    if (fp === lastSidebarCatalogFp) return;
+
+    const scrollEl = findSidebarScrollContainer(navRoot);
+    const isScrolledDown = Boolean(scrollEl && scrollEl.scrollTop > 40);
+    const partialScan = isScrolledDown;
+
+    // Maintain cumulative session cache so scrolling down preserves top items while discovering older ones
+    if (!isScrolledDown) {
+      knownSidebarCache.clear();
+    }
+    for (const item of items) {
+      knownSidebarCache.set(item.id, item);
+    }
+    const mergedItems = isScrolledDown
+      ? Array.from(knownSidebarCache.values()).map((x, idx) => ({ ...x, sidebarIndex: idx }))
+      : items;
+
+    const fp = `${partialScan ? "P" : "F"}|` + mergedItems
+      .map((x) => `${x.sidebarIndex}:${x.id}:${x.nativePinned ? 1 : 0}:${x.nativeStatus}:${x.isActiveDom ? 1 : 0}:${x.title}`)
+      .join("|");
+    if (!force && fp === lastSidebarCatalogFp) return;
     lastSidebarCatalogFp = fp;
     void chrome.runtime.sendMessage({
       source: "gemini-auto-approval-content",
       type: "sidebar-conversations",
       url: location.href,
-      items
+      partialScan,
+      observedAt: Date.now(),
+      items: mergedItems
     }).then((res) => {
       if (!res?.ok && lastSidebarCatalogFp === fp) {
         lastSidebarCatalogFp = "";
@@ -1957,6 +2275,107 @@
       }
     });
   }
+
+  async function crawlFullOfficialSidebar() {
+    ensureSidebarObserver();
+    let openedTemporarily = false;
+    let toggleBtn = null;
+    let navRoot = document.querySelector(sidebarNavSelector);
+    if (!navRoot || !isElementVisibleForOverlay(navRoot)) {
+      toggleBtn = findSidebarMenuToggleButton();
+      if (toggleBtn) {
+        triggerRealisticApprovalClick(toggleBtn);
+        openedTemporarily = true;
+        await sleepMs(260);
+        navRoot = document.querySelector(sidebarNavSelector);
+      }
+    }
+    if (!navRoot) return { ok: false, reason: "sidebar-not-found", items: [] };
+
+    const scrollEl = findSidebarScrollContainer(navRoot);
+    const originalScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+    const collected = new Map();
+
+    const harvest = () => {
+      for (const item of extractSidebarConversations()) {
+        collected.set(item.id, item);
+      }
+    };
+
+    try {
+      harvest();
+      let stagnantRounds = 0;
+      for (let step = 0; step < 12; step++) {
+        const beforeCount = collected.size;
+        // Click "Show more" / "さらに表示" inside sidebar if present
+        const moreBtn = Array.from(navRoot.querySelectorAll("button, [role='button']")).find((b) => {
+          const txt = (b.textContent || b.getAttribute("aria-label") || "").trim();
+          return /^(?:さらに表示|もっと見る|show\s+more|load\s+more)$/i.test(txt) && isElementVisibleForOverlay(b);
+        });
+        if (moreBtn) {
+          try { moreBtn.click(); } catch {}
+          await sleepMs(380);
+        } else if (scrollEl) {
+          const prevTop = scrollEl.scrollTop;
+          scrollEl.scrollTop = Math.min(scrollEl.scrollHeight, prevTop + Math.max(480, scrollEl.clientHeight * 0.9));
+          await sleepMs(360);
+          if (scrollEl.scrollTop === prevTop) stagnantRounds += 1;
+        } else {
+          break;
+        }
+        harvest();
+        if (collected.size === beforeCount) {
+          stagnantRounds += 1;
+          if (stagnantRounds >= 2) break;
+        } else {
+          stagnantRounds = 0;
+        }
+      }
+    } finally {
+      if (scrollEl) {
+        try { scrollEl.scrollTop = originalScrollTop; } catch {}
+      }
+      if (openedTemporarily && toggleBtn) {
+        await sleepMs(100);
+        try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+      }
+    }
+
+    const items = Array.from(collected.values()).map((item, idx) => ({ ...item, sidebarIndex: idx }));
+    if (items.length > 0) {
+      lastSidebarCatalogFp = "";
+      await chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "sidebar-conversations",
+        url: location.href,
+        partialScan: false,
+        observedAt: Date.now(),
+        items
+      }).catch(() => {});
+    }
+    return { ok: true, count: items.length, items };
+  }
+
+  let lastRpcForwardAt = 0;
+  function onPageBridgeRpcMessage(event) {
+    if (event.source !== window || event.origin !== location.origin) return;
+    const data = event.data;
+    if (!data || data.source !== "gemini-permissions:rpc-observer" || data.type !== "rpc-response") return;
+    if (typeof data.text !== "string" || data.text.length < 32) return;
+    const now = Date.now();
+    if (now - lastRpcForwardAt < 150) return;
+    lastRpcForwardAt = now;
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "rpc-observed",
+      url: location.href,
+      rpcUrl: data.url || "",
+      text: data.text,
+      observedAt: data.at || now
+    }).catch(() => {});
+  }
+
+  window.addEventListener("message", onPageBridgeRpcMessage);
 
   function handleOfficialSidebarClick(event) {
     if (event.defaultPrevented || event.button !== 0) return;
@@ -2391,21 +2810,26 @@
   }
 
 
-  function scheduleResourceScan(delayMs = 1200) {
+  function scheduleResourceScan(delayMs = 800) {
     if (resourceScanTimer !== undefined) return;
     resourceScanTimer = setTimeout(() => {
       resourceScanTimer = undefined;
-      try { scanAndReportConversationResources(); } catch {}
-      try { scanAndReportConversationBody(); } catch {}
-      try { scanAndReportSidebarConversations(); } catch {}
+      ensureConversationContentObserver();
+      let res = null;
+      try { res = scanAndReportConversationResources(); } catch {}
+      try { scanAndReportConversationBody(false, res); } catch {}
+      try { scanAndReportSidebarConversations(false); } catch {}
     }, delayMs);
   }
 
   const dashboardExtractTimer = setInterval(() => {
+    try { ensureSidebarObserver(); } catch {}
+    try { ensureConversationContentObserver(); } catch {}
     try { extractDashboardJsonFromPage(); } catch {}
-    try { scanAndReportConversationResources(); } catch {}
-    try { scanAndReportConversationBody(); } catch {}
-    try { scanAndReportSidebarConversations(); } catch {}
+    let res = null;
+    try { res = scanAndReportConversationResources(); } catch {}
+    try { scanAndReportConversationBody(false, res); } catch {}
+    try { scanAndReportSidebarConversations(false); } catch {}
   }, 4000);
 
   function handleMessage(message, sender, respond) {
@@ -2448,6 +2872,19 @@
         .then(respond, (error) => respond({ ok: false, syncedOfficial: false, reason: error?.message || "error" }));
       return true;
     }
+    if (message?.source === "gemini-auto-approval" && message.type === "force-sync-now") {
+      let res = null;
+      try { res = scanAndReportConversationResources(); } catch {}
+      try { scanAndReportConversationBody(true, res); } catch {}
+      try { scanAndReportSidebarConversations(true); } catch {}
+      respond({ ok: true, url: location.href, sidebarCount: knownSidebarCache.size });
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "crawl-full-sidebar") {
+      void crawlFullOfficialSidebar()
+        .then(respond, (error) => respond({ ok: false, reason: error?.message || "error", items: [] }));
+      return true;
+    }
     if (message?.source === "command-approval-popup" && message.type === "approve-from-panel" &&
         typeof sender.url === "string" && sender.url.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html")) {
       respond(approveFromPanel(message));
@@ -2481,6 +2918,16 @@
       }
       clearTimeout(retryTimer);
       retryTimer = undefined;
+      clearTimeout(sidebarScanDebounceTimer);
+      sidebarScanDebounceTimer = undefined;
+      clearTimeout(resourceScanTimer);
+      resourceScanTimer = undefined;
+      clearInterval(dashboardExtractTimer);
+      try { sidebarObserver?.disconnect(); } catch {}
+      try { sidebarBootObserver?.disconnect(); } catch {}
+      try { conversationContentObserver?.disconnect(); } catch {}
+      window.removeEventListener("message", onPageBridgeRpcMessage);
+      document.removeEventListener("click", handleOfficialSidebarClick, true);
       clearActiveDeleteCountdown("");
       window.removeEventListener("popstate", onUrlChanged);
       window.removeEventListener("keydown", onGlobalKeyDown, true);
@@ -2502,5 +2949,8 @@
     .then((enabled) => { if (monitorRevision === 0) setDashboardMonitoring(enabled === true); }).catch(() => {});
   void chrome.runtime.sendMessage({ source: "gemini-auto-approval-content", type: "get-config" })
     .then((config) => { if (autoApprovalRevision === 0 && config) setAutoApprovalConfig(config, true); }).catch(() => {});
-  scheduleResourceScan(800);
+  ensureSidebarObserver();
+  ensureConversationContentObserver();
+  scheduleSidebarCatalogScan(150);
+  scheduleResourceScan(600);
 })();

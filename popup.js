@@ -558,7 +558,13 @@ function queueSidebarAwareAutoApprovalRefresh() {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && "dashboardEnabled" in changes) queueDashboardRefresh();
-  if (area === "local" && ("autoApprovalConfig" in changes || "autoApprovalHistory" in changes || "geminiConversationResources" in changes || "geminiSidebarCatalog" in changes)) {
+  if (area === "local" && (
+    "autoApprovalConfig" in changes ||
+    "autoApprovalHistory" in changes ||
+    "geminiConversationResources" in changes ||
+    "geminiConversationBodies" in changes ||
+    "geminiSidebarCatalog" in changes
+  )) {
     queueSidebarAwareAutoApprovalRefresh();
   }
   if (area === "local" && ("devReloadEnabled" in changes || "lastActivated" in changes || "lastReload" in changes)) {
@@ -683,10 +689,26 @@ function renderMasterPauseButton(paused) {
   }
 }
 
+const sqliteUiState = {
+  client: null,
+  ready: false,
+  failed: false,
+  stats: null,
+  summaries: {},
+  searchQuery: "",
+  searchHits: null, // Map<convId, hit> | null
+  searchElapsedMs: 0,
+  searchEngineLabel: "",
+  searchTimer: null,
+  searchSeq: 0,
+  seededLegacy: false
+};
+
 async function autoApprovalAction(type, details = {}) {
   const response = await chrome.runtime.sendMessage({
     source: "gemini-auto-approval-panel",
     type,
+    includeBodies: !sqliteUiState.ready,
     ...details
   });
   if (response?.error) throw new Error(response.error);
@@ -1521,6 +1543,50 @@ function renderTaskMetaPopoverContent(conv) {
       }));
     }
   }
+
+  const deepSection = document.querySelector("#task-meta-deep-section");
+  const deepBody = document.querySelector("#task-meta-deep-body");
+  if (deepSection && deepBody) {
+    const deep = conv.deepSummary || null;
+    if (deep && (deep.turnCount > 0 || deep.charCount > 0 || deep.lastUserPreview || deep.lastModelPreview)) {
+      deepSection.hidden = false;
+      const statsRow = document.createElement("div");
+      statsRow.className = "g-meta-deep-stats";
+      const pills = [
+        `${deep.turnCount || 0} ターン`,
+        `${(deep.charCount || 0).toLocaleString("ja-JP")} 文字`
+      ];
+      if (deep.codeLangs?.length) pills.push(`コード: ${deep.codeLangs.slice(0, 4).join(", ")}`);
+      if (deep.attachments?.length) pills.push(`添付 ${deep.attachments.length}`);
+      if (deep.hasCanvas) pills.push("Canvas");
+      for (const text of pills) {
+        const span = document.createElement("span");
+        span.className = "g-deep-pill";
+        span.textContent = text;
+        statsRow.append(span);
+      }
+      const nodes = [statsRow];
+      if (deep.lastUserPreview) {
+        const uBox = document.createElement("div");
+        uBox.className = "g-meta-deep-preview";
+        const strong = document.createElement("strong");
+        strong.textContent = "質問:";
+        uBox.append(strong, document.createTextNode(deep.lastUserPreview.slice(0, 140)));
+        nodes.push(uBox);
+      }
+      if (deep.lastModelPreview) {
+        const mBox = document.createElement("div");
+        mBox.className = "g-meta-deep-preview";
+        const strong = document.createElement("strong");
+        strong.textContent = "応答:";
+        mBox.append(strong, document.createTextNode(deep.lastModelPreview.slice(0, 140)));
+        nodes.push(mBox);
+      }
+      deepBody.replaceChildren(...nodes);
+    } else {
+      deepSection.hidden = true;
+    }
+  }
 }
 
 function openTaskMetaPopover(anchorEl, conv) {
@@ -1754,6 +1820,36 @@ function findTokenRangesInOriginal(text, tokens) {
   return merged;
 }
 
+function buildMarkedSnippetFragment(markedText, fallbackTokens = []) {
+  const str = String(markedText || "");
+  if (!str.includes("\u0001")) {
+    return buildHighlightedFragment(str, fallbackTokens);
+  }
+  const frag = document.createDocumentFragment();
+  let cursor = 0;
+  while (cursor < str.length) {
+    const start = str.indexOf("\u0001", cursor);
+    if (start < 0) {
+      frag.append(document.createTextNode(str.slice(cursor)));
+      break;
+    }
+    if (start > cursor) {
+      frag.append(document.createTextNode(str.slice(cursor, start)));
+    }
+    const end = str.indexOf("\u0002", start + 1);
+    if (end < 0) {
+      frag.append(document.createTextNode(str.slice(start + 1)));
+      break;
+    }
+    const mark = document.createElement("mark");
+    mark.className = "g-match-hl";
+    mark.textContent = str.slice(start + 1, end);
+    frag.append(mark);
+    cursor = end + 1;
+  }
+  return frag;
+}
+
 function buildHighlightedFragment(text, tokens) {
   const frag = document.createDocumentFragment();
   const str = String(text || "");
@@ -1897,6 +1993,7 @@ function buildMergedConversations(payload) {
     const inferredRes = extractResourcesFromHistoryAndTitle(base.title, convHist);
     const resources = mergeConversationResourcesForUi(conversationResources[base.id], inferredRes);
     const bodyEntry = conversationBodies[base.id];
+    const deepSummary = sqliteUiState.summaries[base.id] || null;
     const commandTexts = searchHistoryMap.get(base.id) ?? convHist.map((h) => h.command || h.detail || "").filter(Boolean);
     const sidebarEntry = sidebarMap.get(base.id) || null;
     const inOfficialSidebar = Boolean(sidebarEntry?.inLatestScan);
@@ -1909,11 +2006,14 @@ function buildMergedConversations(payload) {
       localPinned,
       nativePinned,
       nativeStatus: sidebarEntry?.nativeStatus || "",
+      isActiveDom: sidebarEntry?.isActiveDom === true,
       sidebarIndex: sidebarEntry && Number.isInteger(sidebarEntry.resolvedIndex) ? sidebarEntry.resolvedIndex : null,
       inOfficialSidebar,
       resources,
+      deepSummary,
+      turnCount: deepSummary?.turnCount || 0,
       bodyText: bodyEntry?.text || "",
-      bodyUpdatedAt: bodyEntry?.updatedAt || 0,
+      bodyUpdatedAt: deepSummary?.updatedAt || bodyEntry?.updatedAt || 0,
       commandTexts,
       categoryOverride: tax.category || "auto",
       autoCategory,
@@ -2311,6 +2411,16 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     }
   }
 
+  if (conv.turnCount > 0) {
+    const turnPill = document.createElement("span");
+    turnPill.className = "g-deep-pill";
+    turnPill.textContent = `${conv.turnCount}T`;
+    const langs = conv.deepSummary?.codeLangs?.length ? ` · ${conv.deepSummary.codeLangs.slice(0, 3).join("/")}` : "";
+    turnPill.dataset.tipTitle = `SQLite 全文インデックス済み (${conv.turnCount} ターン)`;
+    turnPill.dataset.tipSub = `${(conv.deepSummary?.charCount || 0).toLocaleString("ja-JP")} 文字${langs}`;
+    metaIconsRow.append(turnPill);
+  }
+
   // Tag & Meta Popover Icon Button
   const tagText = conv.tags.length ? conv.tags.map((x) => `#${x}`).join(" ") : "未分類";
   const tagIconBtn = createM3MetaIcon(
@@ -2394,10 +2504,12 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     if (conv.searchMatch.sourceLabel) {
       const badge = document.createElement("span");
       badge.className = "g-match-badge";
-      badge.textContent = conv.searchMatch.sourceLabel;
+      badge.textContent = conv.searchMatch.hitCount > 1
+        ? `${conv.searchMatch.sourceLabel} ×${conv.searchMatch.hitCount}`
+        : conv.searchMatch.sourceLabel;
       snip.append(badge);
     }
-    snip.append(buildHighlightedFragment(conv.searchMatch.snippet, conv.searchMatch.tokens));
+    snip.append(buildMarkedSnippetFragment(conv.searchMatch.snippet, conv.searchMatch.tokens));
     pill.append(snip);
   }
 
@@ -2791,10 +2903,10 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
       const draft = quotaState?.limited && quotaState.draftConversations?.[c.id]?.hasDraft ? "1" : "0";
       const res = c.resources || {};
       const resSig = [
-        res.desktop ? "d" : "",
-        Array.isArray(res.repos) ? res.repos.join(",") : "",
+        res.primaryDesktop?.key || "",
+        Array.isArray(res.repos) ? res.repos.map((r) => r.key || r.label).join(",") : "",
         Array.isArray(res.drives) ? res.drives.length : 0,
-        Array.isArray(res.hosts) ? res.hosts.join(",") : ""
+        Array.isArray(res.hosts) ? res.hosts.map((h) => h.key || h.label).join(",") : ""
       ].join("|");
       parts.push([
         c.id,
@@ -2806,13 +2918,16 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
         c.pinned ? "1" : "0",
         c.nativePinned ? "1" : "0",
         c.nativeStatus || "",
+        c.isActiveDom ? "1" : "0",
+        c.turnCount || 0,
         c.approvedCount ?? 0,
         latestAt,
         expanded,
         draft,
         (c.tags || []).join(","),
         resSig,
-        c.searchMatch?.matchedInTitle ? "m" : ""
+        c.searchMatch?.matchedInTitle ? "m" : "",
+        c.searchMatch?.snippet || ""
       ].join("~"));
     }
   }
@@ -2968,19 +3083,60 @@ function renderAutoApproval(payload) {
     : merged.filter((c) => c.tags.includes(activeFilterTag));
 
   const queryRaw = uiState.watchFilterQuery || "";
+  const queryTrimmed = queryRaw.trim();
   const queryTokens = tokenizeSearchQuery(queryRaw);
-  const filteredConvs = queryTokens.length === 0
-    ? tagFilteredConvs.map((c) => ({ ...c, searchMatch: null }))
-    : tagFilteredConvs
-        .map((c) => {
-          const match = matchConversationQuery(c, queryTokens);
-          return match ? { ...c, searchMatch: match } : null;
-        })
-        .filter(Boolean);
+  const useSqliteHits = Boolean(
+    queryTrimmed &&
+    sqliteUiState.ready &&
+    sqliteUiState.searchHits instanceof Map &&
+    sqliteUiState.searchQuery === queryTrimmed
+  );
+
+  let filteredConvs;
+  if (!queryTrimmed) {
+    filteredConvs = tagFilteredConvs.map((c) => ({ ...c, searchMatch: null }));
+  } else if (useSqliteHits) {
+    const highlightTokens = queryTokens.filter((tok) => !/^[a-z]+:/i.test(tok) && !tok.startsWith("-"));
+    filteredConvs = tagFilteredConvs
+      .map((c) => {
+        const hit = sqliteUiState.searchHits.get(c.id);
+        if (!hit) {
+          // Also match local-only command history / open tab titles not yet in SQLite
+          if (highlightTokens.length > 0 && !/[a-z]+:/i.test(queryTrimmed)) {
+            const fallback = matchConversationQuery(c, highlightTokens);
+            return fallback ? { ...c, searchMatch: fallback } : null;
+          }
+          return null;
+        }
+        return {
+          ...c,
+          searchMatch: {
+            tokens: highlightTokens,
+            matchedInTitle: hit.matchedInTitle,
+            matchedInBody: hit.matchedInBody,
+            sourceLabel: hit.sourceLabel || "SQLite",
+            snippet: hit.snippet || "",
+            hitCount: hit.hitCount || 1,
+            score: hit.score
+          }
+        };
+      })
+      .filter(Boolean);
+  } else {
+    filteredConvs = tagFilteredConvs
+      .map((c) => {
+        const match = matchConversationQuery(c, queryTokens);
+        return match ? { ...c, searchMatch: match } : null;
+      })
+      .filter(Boolean);
+  }
 
   if (watchFilterCountEl) {
-    if (queryTokens.length > 0) {
-      watchFilterCountEl.textContent = `${filteredConvs.length}/${tagFilteredConvs.length}`;
+    if (queryTrimmed) {
+      const msHint = useSqliteHits && Number.isFinite(sqliteUiState.searchElapsedMs)
+        ? ` · ${sqliteUiState.searchElapsedMs}ms`
+        : "";
+      watchFilterCountEl.textContent = `${filteredConvs.length}/${tagFilteredConvs.length}${msHint}`;
       watchFilterCountEl.hidden = false;
     } else {
       watchFilterCountEl.hidden = true;
@@ -3312,11 +3468,29 @@ historyClearBtn.addEventListener("click", async () => {
   }
 });
 
-// サイドパネル表示中は Service Worker と持続ポートを接続し、裏タブの即時ウェイクアップを維持する
+// サイドパネル表示中は Service Worker と持続ポートを接続し、裏タブの即時ウェイクアップ＋リアルタイム差分プッシュを維持する
 let panelKeepalivePort = null;
 function connectPanelKeepalive() {
   try {
     panelKeepalivePort = chrome.runtime.connect({ name: "gemini-panel-keepalive" });
+    panelKeepalivePort.onMessage.addListener((msg) => {
+      if (msg?.source !== "gemini-gravity-sync") return;
+      queueSidebarAwareAutoApprovalRefresh();
+      if (sqliteUiState.ready && sqliteUiState.client) {
+        void sqliteUiState.client.drain().then((res) => {
+          if (res?.stats) {
+            sqliteUiState.stats = res.stats;
+            sqliteUiState.summaries = res.summaries || sqliteUiState.summaries;
+            renderSqliteStatusUi();
+            if (uiState.watchFilterQuery?.trim()) {
+              scheduleSqliteSearch(uiState.watchFilterQuery);
+            } else if (res.drained > 0 && uiState.lastPayload) {
+              renderAutoApproval(uiState.lastPayload);
+            }
+          }
+        }).catch(() => {});
+      }
+    });
     panelKeepalivePort.onDisconnect.addListener(() => {
       panelKeepalivePort = null;
       setTimeout(connectPanelKeepalive, 1500);
@@ -3333,7 +3507,7 @@ setInterval(() => {
   if (!document.hidden && !modeMenuState.open && !listInteractionState.pointerDownInList && !listInteractionState.focusInFlight) {
     void pollWatchedConversations();
   }
-}, 1500);
+}, 4000);
 
 
 usageStripBtn?.addEventListener("click", () => {
@@ -4266,10 +4440,326 @@ historyFilterToggleBtn?.addEventListener("click", () => {
   historyFilterToggleBtn.setAttribute("aria-expanded", String(nextOpen));
 });
 
-// ==================== v2.15.0: タスク横断フィルタ入力イベント ====================
+// ==================== v4.2.0: SQLite WASM (OPFS) + FTS5 全文検索 & リアルタイム同期 UI ====================
+const watchSearchMetaEl = document.querySelector("#watch-search-meta");
+const watchSearchEngineBadge = document.querySelector("#watch-search-engine-badge");
+const watchSyncNowBtn = document.querySelector("#watch-sync-now");
+const sqliteModeChip = document.querySelector("#sqlite-mode-chip");
+const sqliteStatsSummaryEl = document.querySelector("#sqlite-stats-summary");
+const sqliteSyncNowBtn = document.querySelector("#sqlite-sync-now");
+const sqliteCrawlSidebarBtn = document.querySelector("#sqlite-crawl-sidebar");
+const sqliteRebuildFtsBtn = document.querySelector("#sqlite-rebuild-fts");
+const sqliteExportBtn = document.querySelector("#sqlite-export-btn");
+const sqliteImportBtn = document.querySelector("#sqlite-import-btn");
+const sqliteImportFileInput = document.querySelector("#sqlite-import-file");
+const sqliteFeedbackEl = document.querySelector("#sqlite-feedback");
+
+function formatBytesJa(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function setSqliteFeedback(msg, isError = false) {
+  if (!sqliteFeedbackEl) return;
+  const text = String(msg || "").trim();
+  sqliteFeedbackEl.hidden = !text;
+  sqliteFeedbackEl.textContent = text;
+  sqliteFeedbackEl.classList.toggle("is-error", Boolean(text && isError));
+}
+
+function renderSqliteStatusUi() {
+  const st = sqliteUiState.stats;
+  if (sqliteModeChip) {
+    if (sqliteUiState.failed) {
+      sqliteModeChip.textContent = "フォールバック";
+      sqliteModeChip.classList.remove("is-ready");
+    } else if (sqliteUiState.ready && st) {
+      sqliteModeChip.textContent = st.storageMode === "opfs-sahpool" ? "OPFS 永続" : "メモリ同期";
+      sqliteModeChip.classList.add("is-ready");
+    } else {
+      sqliteModeChip.textContent = "初期化中";
+      sqliteModeChip.classList.remove("is-ready");
+    }
+  }
+  if (sqliteStatsSummaryEl) {
+    if (sqliteUiState.failed) {
+      sqliteStatsSummaryEl.textContent = `SQLite Worker 利用不可のため標準検索モードで稼働中 (${sqliteUiState.client?.getLastError?.() || ""})`;
+    } else if (st) {
+      const syncedStr = st.lastSyncedAt ? formatShortTime(st.lastSyncedAt) : "未同期";
+      sqliteStatsSummaryEl.textContent =
+        `SQLite ${st.sqliteVersion} · 会話 ${st.conversationsCount}件（本文済 ${st.indexedConversationsCount}件 / ${st.turnsCount}ターン）· ${(st.totalChars || 0).toLocaleString("ja-JP")}文字 · ${formatBytesJa(st.dbSizeBytes)} · 最終同期 ${syncedStr}`;
+    }
+  }
+  if (watchSearchEngineBadge) {
+    if (sqliteUiState.ready && st) {
+      const ms = sqliteUiState.searchQuery && Number.isFinite(sqliteUiState.searchElapsedMs)
+        ? ` · ${sqliteUiState.searchElapsedMs}ms`
+        : "";
+      watchSearchEngineBadge.textContent = `SQLite FTS5 (${st.turnsCount}T${ms})`;
+      watchSearchEngineBadge.classList.add("is-ready");
+    } else {
+      watchSearchEngineBadge.textContent = sqliteUiState.failed ? "標準検索" : "SQLite 起動中…";
+      watchSearchEngineBadge.classList.remove("is-ready");
+    }
+  }
+}
+
+function scheduleSqliteSearch(rawQuery) {
+  const trimmed = String(rawQuery || "").trim();
+  if (sqliteUiState.searchTimer !== null) {
+    clearTimeout(sqliteUiState.searchTimer);
+    sqliteUiState.searchTimer = null;
+  }
+  if (!trimmed) {
+    sqliteUiState.searchQuery = "";
+    sqliteUiState.searchHits = null;
+    sqliteUiState.searchElapsedMs = 0;
+    renderSqliteStatusUi();
+    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    return;
+  }
+  if (!sqliteUiState.ready || !sqliteUiState.client) {
+    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    return;
+  }
+  const reqSeq = ++sqliteUiState.searchSeq;
+  sqliteUiState.searchTimer = setTimeout(async () => {
+    sqliteUiState.searchTimer = null;
+    try {
+      const res = await sqliteUiState.client.search(trimmed, 300);
+      if (reqSeq !== sqliteUiState.searchSeq) return;
+      const map = new Map();
+      for (const hit of res?.results || []) {
+        if (hit?.convId) map.set(hit.convId, hit);
+      }
+      sqliteUiState.searchQuery = trimmed;
+      sqliteUiState.searchHits = map;
+      sqliteUiState.searchElapsedMs = Number.isFinite(res?.elapsedMs) ? res.elapsedMs : 0;
+      sqliteUiState.searchEngineLabel = res?.engine || "sqlite-fts5";
+      renderSqliteStatusUi();
+      if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    } catch {
+      if (reqSeq !== sqliteUiState.searchSeq) return;
+      sqliteUiState.searchHits = null;
+      if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    }
+  }, 45);
+}
+
+async function initSqliteEngineClient() {
+  try {
+    const mod = await import(chrome.runtime.getURL("storage/db-client.mjs"));
+    sqliteUiState.client = mod.createSqliteClient({
+      onUpdated: (msg) => {
+        if (msg?.stats) sqliteUiState.stats = msg.stats;
+        if (msg?.summaries) sqliteUiState.summaries = msg.summaries;
+        renderSqliteStatusUi();
+        if (uiState.watchFilterQuery?.trim()) {
+          scheduleSqliteSearch(uiState.watchFilterQuery);
+        } else if (uiState.lastPayload) {
+          renderAutoApproval(uiState.lastPayload);
+        }
+      }
+    });
+    const initRes = await sqliteUiState.client.init();
+    sqliteUiState.ready = true;
+    sqliteUiState.failed = false;
+    sqliteUiState.stats = initRes?.stats || null;
+    sqliteUiState.summaries = initRes?.summaries || {};
+
+    // One-time seed from legacy chrome.storage.local cache so existing conversations are immediately searchable
+    if (!sqliteUiState.seededLegacy) {
+      sqliteUiState.seededLegacy = true;
+      try {
+        const legacy = await chrome.runtime.sendMessage({
+          source: "gemini-auto-approval-panel",
+          type: "get-legacy-seed-data"
+        });
+        if (legacy && !legacy.error) {
+          const seeded = await sqliteUiState.client.seedLegacy(legacy);
+          if (seeded?.stats) sqliteUiState.stats = seeded.stats;
+          if (seeded?.summaries) sqliteUiState.summaries = seeded.summaries;
+        }
+      } catch {}
+    }
+
+    renderSqliteStatusUi();
+    if (uiState.watchFilterQuery?.trim()) {
+      scheduleSqliteSearch(uiState.watchFilterQuery);
+    } else if (uiState.lastPayload) {
+      renderAutoApproval(uiState.lastPayload);
+    }
+  } catch (err) {
+    sqliteUiState.failed = true;
+    sqliteUiState.ready = false;
+    console.warn("[Gemini Gravity] SQLite worker init failed:", err?.message || err);
+    renderSqliteStatusUi();
+  }
+}
+
+void initSqliteEngineClient();
+
+async function triggerRealtimeSidebarSync(fullCrawl = false) {
+  const btn = fullCrawl ? sqliteCrawlSidebarBtn : watchSyncNowBtn;
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add("is-syncing");
+  }
+  if (sqliteSyncNowBtn && !fullCrawl) sqliteSyncNowBtn.disabled = true;
+  setSqliteFeedback(fullCrawl ? "公式サイドバーを末尾まで自動走査しています…" : "公式サイドバーと会話内容を同期中…");
+  try {
+    const res = await autoApprovalAction(fullCrawl ? "crawl-official-sidebar" : "sync-official-sidebar-now");
+    renderAutoApproval(res);
+    if (sqliteUiState.ready && sqliteUiState.client) {
+      const drained = await sqliteUiState.client.drain();
+      if (drained?.stats) sqliteUiState.stats = drained.stats;
+      if (drained?.summaries) sqliteUiState.summaries = drained.summaries;
+      renderSqliteStatusUi();
+      renderAutoApproval(res);
+    }
+    if (fullCrawl) {
+      const cnt = res?.crawlResult?.count ?? 0;
+      const msg = res?.crawlResult?.ok
+        ? `公式サイドバー全件同期が完了しました（${cnt} 件取得）。`
+        : `全件同期を実行できませんでした（${res?.crawlResult?.reason || "Gemini タブを開いてください"}）。`;
+      setSqliteFeedback(msg, !res?.crawlResult?.ok);
+      showText(autoFeedback, msg);
+    } else {
+      const n = res?.syncedTabs ?? 0;
+      const msg = n > 0 ? `Gemini タブ ${n} 件から最新状態を同期しました。` : "開いている Gemini タブがありません。";
+      setSqliteFeedback(msg, n === 0);
+      showText(autoFeedback, msg);
+    }
+  } catch (error) {
+    setSqliteFeedback(error.message, true);
+    showText(autoFeedback, error.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove("is-syncing");
+    }
+    if (sqliteSyncNowBtn) sqliteSyncNowBtn.disabled = false;
+  }
+}
+
+watchSyncNowBtn?.addEventListener("click", () => {
+  void triggerRealtimeSidebarSync(false);
+});
+sqliteSyncNowBtn?.addEventListener("click", () => {
+  void triggerRealtimeSidebarSync(false);
+});
+sqliteCrawlSidebarBtn?.addEventListener("click", () => {
+  void triggerRealtimeSidebarSync(true);
+});
+
+sqliteRebuildFtsBtn?.addEventListener("click", async () => {
+  if (!sqliteUiState.ready || !sqliteUiState.client) {
+    setSqliteFeedback("SQLite エンジンが未準備です。", true);
+    return;
+  }
+  sqliteRebuildFtsBtn.disabled = true;
+  setSqliteFeedback("FTS5 二段インデックスを再構築中…");
+  try {
+    const res = await sqliteUiState.client.rebuildFts();
+    if (res?.stats) sqliteUiState.stats = res.stats;
+    if (res?.summaries) sqliteUiState.summaries = res.summaries;
+    renderSqliteStatusUi();
+    setSqliteFeedback("FTS5 インデックスを再構築しました。");
+  } catch (error) {
+    setSqliteFeedback(error.message, true);
+  } finally {
+    sqliteRebuildFtsBtn.disabled = false;
+  }
+});
+
+sqliteExportBtn?.addEventListener("click", async () => {
+  if (!sqliteUiState.ready || !sqliteUiState.client) {
+    setSqliteFeedback("SQLite エンジンが未準備です。", true);
+    return;
+  }
+  sqliteExportBtn.disabled = true;
+  setSqliteFeedback("SQLite データベースを書き出し中…");
+  try {
+    const res = await sqliteUiState.client.exportDb();
+    const blob = new Blob([res.buffer], { type: "application/x-sqlite3" });
+    const url = URL.createObjectURL(blob);
+    const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `gemini-gravity-${ts}.sqlite3`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    setSqliteFeedback(`.sqlite3 ファイルを書き出しました（${formatBytesJa(res.byteLength)}）。`);
+  } catch (error) {
+    setSqliteFeedback(error.message, true);
+  } finally {
+    sqliteExportBtn.disabled = false;
+  }
+});
+
+sqliteImportBtn?.addEventListener("click", () => {
+  sqliteImportFileInput?.click();
+});
+
+sqliteImportFileInput?.addEventListener("change", async () => {
+  const file = sqliteImportFileInput.files?.[0];
+  sqliteImportFileInput.value = "";
+  if (!file) return;
+  if (!sqliteUiState.ready || !sqliteUiState.client) {
+    setSqliteFeedback("SQLite エンジンが未準備です。", true);
+    return;
+  }
+  sqliteImportBtn.disabled = true;
+  setSqliteFeedback(`${file.name} をインポートして FTS5 インデックスを更新中…`);
+  try {
+    const buf = await file.arrayBuffer();
+    const res = await sqliteUiState.client.importDb(buf);
+    if (res?.stats) sqliteUiState.stats = res.stats;
+    if (res?.summaries) sqliteUiState.summaries = res.summaries;
+    renderSqliteStatusUi();
+    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    setSqliteFeedback(`インポート完了: 会話 ${res.importedConvs}件 / ターン ${res.importedTurns}件 を統合しました。`);
+  } catch (error) {
+    setSqliteFeedback(error.message, true);
+  } finally {
+    sqliteImportBtn.disabled = false;
+  }
+});
+
+function updateSearchMetaVisibility(forceShow = false) {
+  if (!watchSearchMetaEl) return;
+  const active = forceShow || Boolean(uiState.watchFilterQuery?.trim()) || document.activeElement === watchFilterQueryInput;
+  watchSearchMetaEl.hidden = !active;
+}
+
+for (const chip of document.querySelectorAll("[data-insert-op]")) {
+  chip.addEventListener("mousedown", (event) => event.preventDefault());
+  chip.addEventListener("click", () => {
+    if (!watchFilterQueryInput) return;
+    const op = chip.getAttribute("data-insert-op") || "";
+    const cur = watchFilterQueryInput.value || "";
+    const sep = cur && !cur.endsWith(" ") ? " " : "";
+    watchFilterQueryInput.value = `${cur}${sep}${op}`;
+    uiState.watchFilterQuery = watchFilterQueryInput.value;
+    watchFilterQueryInput.focus();
+    scheduleSqliteSearch(uiState.watchFilterQuery);
+  });
+}
+
+// ==================== v2.15.0 + v4.2.0: タスク横断フィルタ入力イベント ====================
+watchFilterQueryInput?.addEventListener("focus", () => updateSearchMetaVisibility(true));
+watchFilterQueryInput?.addEventListener("blur", () => {
+  setTimeout(() => updateSearchMetaVisibility(false), 140);
+});
+
 watchFilterQueryInput?.addEventListener("input", () => {
   uiState.watchFilterQuery = watchFilterQueryInput.value;
-  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+  updateSearchMetaVisibility(true);
+  scheduleSqliteSearch(uiState.watchFilterQuery);
 });
 
 watchFilterQueryInput?.addEventListener("keydown", (event) => {
@@ -4277,7 +4767,8 @@ watchFilterQueryInput?.addEventListener("keydown", (event) => {
     event.preventDefault();
     watchFilterQueryInput.value = "";
     uiState.watchFilterQuery = "";
-    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    scheduleSqliteSearch("");
+    updateSearchMetaVisibility(false);
   }
 });
 
@@ -4287,7 +4778,8 @@ watchFilterClearBtn?.addEventListener("click", () => {
     watchFilterQueryInput.focus();
   }
   uiState.watchFilterQuery = "";
-  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+  scheduleSqliteSearch("");
+  updateSearchMetaVisibility(true);
 });
 
 

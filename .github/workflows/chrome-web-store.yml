@@ -44,7 +44,7 @@ jobs:
             }
             console.log("Verified manifest version:", m.version);
           '
-          for f in background.js page-bridge.js content.js popup.js agy/*.mjs agy/*.js scripts/cws-publish.mjs; do
+          for f in background.js page-bridge.js content.js popup.js storage/*.mjs agy/*.mjs agy/*.js scripts/cws-publish.mjs; do
             node --check "$f"
           done
           node --test tests/*.test.mjs
@@ -60,7 +60,7 @@ jobs:
           for f in manifest.json background.js page-bridge.js content.js popup.html popup.css popup.js; do
             cp "$f" "$STAGE_DIR/"
           done
-          for d in _locales icons agy vendor; do
+          for d in _locales icons storage agy vendor; do
             if [ -d "$d" ]; then cp -R "$d" "$STAGE_DIR/"; fi
           done
           (cd "$STAGE_DIR" && zip -r "../${ZIP_NAME}" .)

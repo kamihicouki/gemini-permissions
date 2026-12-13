@@ -3,8 +3,51 @@ import {
   initializeAgyOnStartup,
   installAgyController
 } from "./agy/controller.mjs";
+import {
+  enqueueIngestEvent,
+  trimIngestQueueOverflow
+} from "./storage/idb-store.mjs";
+import { extractBatchexecuteData } from "./storage/text-search-utils.mjs";
 
 installAgyController();
+
+const panelKeepalivePorts = new Set();
+const syncBroadcastChannel = typeof BroadcastChannel === "function"
+  ? (() => { try { return new BroadcastChannel("gemini-gravity-sync"); } catch { return null; } })()
+  : null;
+
+function broadcastRealtimeSync(eventType, detail = {}) {
+  const payload = {
+    source: "gemini-gravity-sync",
+    type: eventType,
+    at: Date.now(),
+    ...detail
+  };
+  try {
+    syncBroadcastChannel?.postMessage(payload);
+  } catch {}
+  for (const port of Array.from(panelKeepalivePorts)) {
+    try {
+      port.postMessage(payload);
+    } catch {
+      panelKeepalivePorts.delete(port);
+    }
+  }
+}
+
+let queueTrimCounter = 0;
+async function recordIngestAndNotify(type, payload, notifyDetail = {}) {
+  try {
+    await enqueueIngestEvent(type, payload);
+    queueTrimCounter += 1;
+    if (queueTrimCounter % 25 === 0) {
+      void trimIngestQueueOverflow().catch(() => {});
+    }
+  } catch {
+    // IndexedDB unavailable in restricted environments; continue gracefully
+  }
+  broadcastRealtimeSync(type, notifyDetail);
+}
 
 function isPopupSenderUrl(url) {
   return typeof url === "string" && url.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html");
@@ -23,8 +66,9 @@ const conversationBodiesKey = "geminiConversationBodies";
 const maxConversationBodyChars = 16_000;
 const maxConversationBodies = 100;
 const sidebarCatalogKey = "geminiSidebarCatalog";
-const maxSidebarCatalogEntries = 200;
+const maxSidebarCatalogEntries = 500;
 const mainBridgeScriptId = "gemini-main-page-bridge";
+const appRootContentScriptId = "gemini-app-root-content-sync";
 const scriptChannel = "command-approval-reloader";
 const panelChannel = "command-approval-dev-panel";
 const geminiOrigin = "https://gemini.google.com";
@@ -37,6 +81,11 @@ const runtimeFiles = [
   "popup.html",
   "popup.css",
   "popup.js",
+  "storage/text-search-utils.mjs",
+  "storage/idb-store.mjs",
+  "storage/sqlite-engine.mjs",
+  "storage/db-worker.mjs",
+  "storage/db-client.mjs",
   "agy/controller.mjs",
   "agy/remote.mjs",
   "agy/pins.mjs",
@@ -51,7 +100,9 @@ const runtimeFiles = [
   "agy/attachment-settings.mjs",
   "agy/panel.css",
   "vendor/readability.js",
-  "vendor/turndown.js"
+  "vendor/turndown.js",
+  "vendor/sqlite/sqlite3.mjs",
+  "vendor/sqlite/sqlite3.wasm"
 ];
 const allPermissionModes = ["review", "default", "auto", "turbo"];
 const selectablePermissionModes = new Set(["review", "turbo"]);
@@ -84,6 +135,12 @@ function isGeminiTaskUrl(value) {
   return /^(?:\/u\/\d+)?\/app\/[A-Za-z0-9_-]+(?:\/|$)/.test(url.pathname);
 }
 
+function isGeminiAppUrl(value) {
+  if (!isGeminiOriginUrl(value)) return false;
+  const url = new URL(value);
+  return /^(?:\/u\/\d+)?\/app(?:\/|$)/.test(url.pathname);
+}
+
 function isTrustedGeminiTaskSender(sender, messageUrl) {
   if (sender?.frameId !== 0 || sender.tab?.id === undefined) return false;
   if (!isGeminiOriginUrl(sender.url)) return false;
@@ -92,27 +149,50 @@ function isTrustedGeminiTaskSender(sender, messageUrl) {
     isGeminiTaskUrl(messageUrl);
 }
 
+function isTrustedGeminiAppSender(sender, messageUrl) {
+  if (sender?.frameId !== 0 || sender.tab?.id === undefined) return false;
+  if (!isGeminiOriginUrl(sender.url)) return false;
+  return isGeminiAppUrl(sender.url) ||
+    isGeminiAppUrl(sender.tab.url) ||
+    isGeminiAppUrl(messageUrl);
+}
+
 async function queryGeminiTasks() {
   return (await chrome.tabs.query({})).filter((tab) => isGeminiTaskUrl(tab.url || tab.pendingUrl));
+}
+
+async function queryGeminiAppTabs() {
+  return (await chrome.tabs.query({})).filter((tab) => isGeminiAppUrl(tab.url || tab.pendingUrl));
 }
 
 async function ensureMainWorldPageBridgeRegistered() {
   if (!chrome.scripting?.registerContentScripts) return;
   try {
-    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [mainBridgeScriptId] });
-    const definition = {
-      id: mainBridgeScriptId,
-      matches: ["https://gemini.google.com/*"],
-      js: ["page-bridge.js"],
-      runAt: "document_start",
-      world: "MAIN",
-      persistAcrossSessions: true
-    };
-    if (existing.length > 0) {
-      await chrome.scripting.updateContentScripts([definition]);
-    } else {
-      await chrome.scripting.registerContentScripts([definition]);
-    }
+    const existing = await chrome.scripting.getRegisteredContentScripts({
+      ids: [mainBridgeScriptId, appRootContentScriptId]
+    });
+    const existingIds = new Set(existing.map((s) => s.id));
+    const definitions = [
+      {
+        id: mainBridgeScriptId,
+        matches: ["https://gemini.google.com/*"],
+        js: ["page-bridge.js"],
+        runAt: "document_start",
+        world: "MAIN",
+        persistAcrossSessions: true
+      },
+      {
+        id: appRootContentScriptId,
+        matches: ["https://gemini.google.com/app", "https://gemini.google.com/u/*/app"],
+        js: ["content.js"],
+        runAt: "document_idle",
+        persistAcrossSessions: true
+      }
+    ];
+    const toUpdate = definitions.filter((d) => existingIds.has(d.id));
+    const toRegister = definitions.filter((d) => !existingIds.has(d.id));
+    if (toUpdate.length > 0) await chrome.scripting.updateContentScripts(toUpdate);
+    if (toRegister.length > 0) await chrome.scripting.registerContentScripts(toRegister);
   } catch {
     // 並列呼び出し時の競合は無視
   }
@@ -239,7 +319,7 @@ async function checkLocalBuild() {
 
 async function activateOpenTabs() {
   await chrome.storage.local.remove("reloadHandoff");
-  const tabs = await queryGeminiTasks();
+  const tabs = await queryGeminiAppTabs();
   const outcomes = await Promise.allSettled(tabs.map(async (tab) => {
     await injectPageBridgeIntoTab(tab.id);
     const [frame] = await chrome.scripting.executeScript({
@@ -251,7 +331,8 @@ async function activateOpenTabs() {
       source: scriptChannel,
       type: "status"
     }, { documentId: frame.documentId });
-    if (result?.version !== installedVersion || result.url !== tab.url) {
+    const urlMatches = isGeminiTaskUrl(tab.url) ? result?.url === tab.url : true;
+    if (result?.version !== installedVersion || !urlMatches) {
       throw new Error("Geminiタブの稼働バージョンを確認できません。");
     }
   }));
@@ -1514,9 +1595,13 @@ async function upsertConversationResources(conversationId, incomingResources) {
   if (!cid || !incomingResources || typeof incomingResources !== "object") return { ok: false };
   const all = await getConversationResources();
   all[cid] = mergeConversationResourcesEntry(all[cid], incomingResources);
-  // Keep latest 150 conversations
-  const entries = Object.entries(all).sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0)).slice(0, 150);
+  // Keep latest 250 conversations
+  const entries = Object.entries(all).sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0)).slice(0, 250);
   await chrome.storage.local.set({ [conversationResourcesKey]: Object.fromEntries(entries) });
+  void recordIngestAndNotify("resources_sync", {
+    conversationId: cid,
+    resources: { ...all[cid], urls: Array.isArray(incomingResources.urls) ? incomingResources.urls : [] }
+  }, { conversationId: cid });
   return { ok: true, count: all[cid].repos.length + all[cid].drives.length + all[cid].hosts.length };
 }
 
@@ -1550,6 +1635,7 @@ async function getSidebarCatalog() {
       sidebarIndex: Number.isInteger(entry.sidebarIndex) && entry.sidebarIndex >= 0 ? entry.sidebarIndex : null,
       nativePinned: entry.nativePinned === true,
       nativeStatus: normalizeNativeStatus(entry.nativeStatus),
+      isActiveDom: entry.isActiveDom === true,
       inLatestScan: entry.inLatestScan === true,
       seenAt: Number.isFinite(entry.seenAt) ? entry.seenAt : 0
     });
@@ -1564,14 +1650,17 @@ async function getSidebarCatalog() {
   return list.slice(0, maxSidebarCatalogEntries);
 }
 
-function upsertSidebarCatalog(items) {
+function upsertSidebarCatalog(items, options = {}) {
   if (!Array.isArray(items) || items.length === 0) return Promise.resolve({ ok: false, count: 0 });
+  const partialScan = options.partialScan === true;
+  const observedAt = Number.isFinite(options.observedAt) ? options.observedAt : Date.now();
   return enqueueSidebarCatalogOp(async () => {
     const data = await chrome.storage.local.get(sidebarCatalogKey);
     const raw = data[sidebarCatalogKey];
     const map = raw && typeof raw === "object" ? { ...raw } : {};
-    const now = Date.now();
+    const now = observedAt;
     const freshIds = new Set();
+    const normalizedForIdb = [];
     let updated = 0;
 
     for (let i = 0; i < items.length && i < maxSidebarCatalogEntries; i++) {
@@ -1584,16 +1673,31 @@ function upsertSidebarCatalog(items) {
       freshIds.add(id);
       const prev = map[id];
       const nextUrl = normalizeTargetUrl(item.url || prev?.url, id);
-      const nextIndex = Number.isInteger(item.sidebarIndex) && item.sidebarIndex >= 0 ? item.sidebarIndex : i;
+      const nextIndex = Number.isInteger(item.sidebarIndex) && item.sidebarIndex >= 0
+        ? item.sidebarIndex
+        : (partialScan && Number.isInteger(prev?.sidebarIndex) ? prev.sidebarIndex : i);
       const nextPinned = item.nativePinned === true;
       const nextStatus = normalizeNativeStatus(item.nativeStatus);
+      const nextActiveDom = item.isActiveDom === true;
       const nextSeenAt = now - nextIndex;
+
+      normalizedForIdb.push({
+        id,
+        url: nextUrl,
+        title,
+        sidebarIndex: nextIndex,
+        nativePinned: nextPinned,
+        nativeStatus: nextStatus,
+        isActiveDom: nextActiveDom
+      });
+
       const changed = !prev ||
         prev.title !== title ||
         prev.url !== nextUrl ||
         prev.sidebarIndex !== nextIndex ||
         (prev.nativePinned === true) !== nextPinned ||
         normalizeNativeStatus(prev.nativeStatus) !== nextStatus ||
+        (prev.isActiveDom === true) !== nextActiveDom ||
         prev.inLatestScan !== true ||
         Math.abs((prev.seenAt || 0) - nextSeenAt) > 60_000;
       if (changed) {
@@ -1604,6 +1708,7 @@ function upsertSidebarCatalog(items) {
           sidebarIndex: nextIndex,
           nativePinned: nextPinned,
           nativeStatus: nextStatus,
+          isActiveDom: nextActiveDom,
           inLatestScan: true,
           seenAt: nextSeenAt
         };
@@ -1611,16 +1716,19 @@ function upsertSidebarCatalog(items) {
       }
     }
 
-    for (const [cid, prev] of Object.entries(map)) {
-      if (freshIds.has(cid) || !prev || typeof prev !== "object") continue;
-      if (prev.inLatestScan !== false || prev.sidebarIndex !== null || prev.nativeStatus) {
-        map[cid] = {
-          ...prev,
-          inLatestScan: false,
-          sidebarIndex: null,
-          nativeStatus: ""
-        };
-        updated += 1;
+    if (!partialScan) {
+      for (const [cid, prev] of Object.entries(map)) {
+        if (freshIds.has(cid) || !prev || typeof prev !== "object") continue;
+        if (prev.inLatestScan !== false || prev.sidebarIndex !== null || prev.nativeStatus || prev.isActiveDom) {
+          map[cid] = {
+            ...prev,
+            inLatestScan: false,
+            sidebarIndex: null,
+            nativeStatus: "",
+            isActiveDom: false
+          };
+          updated += 1;
+        }
       }
     }
 
@@ -1638,8 +1746,61 @@ function upsertSidebarCatalog(items) {
         .slice(0, maxSidebarCatalogEntries);
       await chrome.storage.local.set({ [sidebarCatalogKey]: Object.fromEntries(trimmed) });
     }
+    if (normalizedForIdb.length > 0 && (updated > 0 || !partialScan)) {
+      await recordIngestAndNotify("sidebar_sync", {
+        items: normalizedForIdb,
+        partialScan,
+        observedAt: now
+      }, { count: normalizedForIdb.length, updated });
+    }
     return { ok: true, updated, total: Object.keys(map).length };
   });
+}
+
+async function handleObservedRpcResponse(rawText, observedAt = Date.now()) {
+  if (typeof rawText !== "string" || rawText.length < 32) return { ok: false };
+  const extracted = extractBatchexecuteData(rawText);
+  let sidebarUpdated = 0;
+  let convsIngested = 0;
+
+  if (extracted.sidebarItems.length > 0) {
+    const res = await upsertSidebarCatalog(
+      extracted.sidebarItems.map((item, idx) => ({
+        id: item.id,
+        url: normalizeTargetUrl("", item.id),
+        title: item.title,
+        sidebarIndex: idx,
+        nativePinned: item.nativePinned === true,
+        nativeStatus: ""
+      })),
+      { partialScan: true, observedAt }
+    );
+    sidebarUpdated = res?.updated || 0;
+  }
+
+  for (const conv of extracted.conversationTurns) {
+    if (!conv?.conversationId || !Array.isArray(conv.turns) || conv.turns.length === 0) continue;
+    const normalizedTurns = conv.turns.map((t, idx) => ({
+      turnIndex: idx,
+      role: t.role === "user" ? "user" : "model",
+      text: String(t.text || "").slice(0, 40_000),
+      codeLangs: [],
+      attachments: [],
+      hasCanvas: false
+    }));
+    const charCount = normalizedTurns.reduce((sum, t) => sum + t.text.length, 0);
+    await recordIngestAndNotify("conversation_snapshot", {
+      conversationId: conv.conversationId,
+      url: normalizeTargetUrl("", conv.conversationId),
+      turns: normalizedTurns,
+      turnCount: normalizedTurns.length,
+      charCount,
+      updatedAt: observedAt
+    }, { conversationId: conv.conversationId, fromRpc: true });
+    convsIngested += 1;
+  }
+
+  return { ok: true, sidebarUpdated, convsIngested };
 }
 
 function normalizeConversationBodyEntry(raw) {
@@ -1974,7 +2135,8 @@ function computeUsageStats(history, config) {
   };
 }
 
-async function autoApprovalPanelState() {
+async function autoApprovalPanelState(options = {}) {
+  const includeBodies = options.includeBodies !== false;
   const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
@@ -1986,7 +2148,7 @@ async function autoApprovalPanelState() {
     getTaskTaxonomy(),
     getWatchViewPrefs(),
     getConversationResources(),
-    getConversationBodies(),
+    includeBodies ? getConversationBodies() : Promise.resolve({}),
     getSidebarCatalog()
   ]);
 
@@ -2053,7 +2215,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
 
   if (message?.source === "gemini-auto-approval-content") {
-    if (!isTrustedGeminiTaskSender(sender, message.url)) return;
+    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "rpc-observed", "wake-watched-tabs"]);
+    const trusted = appLevelTypes.has(message.type)
+      ? isTrustedGeminiAppSender(sender, message.url)
+      : isTrustedGeminiTaskSender(sender, message.url);
+    if (!trusted) return;
     const run = async () => {
       if (message.type === "get-config") return await getAutoApprovalConfig();
       if (message.type === "claim") return await handleClaim(message);
@@ -2069,8 +2235,25 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const cid = extractConversationId(message.conversationId || message.url || sender.tab?.url || "");
         return await upsertConversationBody(cid, message.text, message.charCount);
       }
+      if (message.type === "conversation-deep-snapshot") {
+        const snap = message.snapshot && typeof message.snapshot === "object" ? message.snapshot : null;
+        const cid = extractConversationId(snap?.conversationId || message.conversationId || message.url || sender.tab?.url || "");
+        if (!cid || !snap) return { ok: false };
+        await recordIngestAndNotify("conversation_snapshot", {
+          ...snap,
+          conversationId: cid,
+          url: normalizeTargetUrl(snap.url || message.url || sender.tab?.url || "", cid)
+        }, { conversationId: cid, turnCount: snap.turnCount || 0 });
+        return { ok: true, conversationId: cid };
+      }
+      if (message.type === "rpc-observed") {
+        return await handleObservedRpcResponse(message.text, message.observedAt);
+      }
       if (message.type === "sidebar-conversations") {
-        return await upsertSidebarCatalog(message.items);
+        return await upsertSidebarCatalog(message.items, {
+          partialScan: message.partialScan === true,
+          observedAt: message.observedAt
+        });
       }
       if (message.type === "sidebar-link-click") {
         return await handleSidebarLinkClick({
@@ -2100,10 +2283,76 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
   if (message?.source === "gemini-auto-approval-panel" && isPopupSenderUrl(sender.url)) {
     const run = async () => {
-      if (message.type === "status") return await autoApprovalPanelState();
+      const stateOpts = { includeBodies: message.includeBodies !== false };
+      if (message.type === "status") return await autoApprovalPanelState(stateOpts);
       if (message.type === "poll-watched") {
         await runWatchHeartbeat();
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
+      }
+      if (message.type === "get-legacy-seed-data") {
+        const [sidebarCatalog, conversationBodies, conversationResources, taskTaxonomy] = await Promise.all([
+          getSidebarCatalog(),
+          getConversationBodies(),
+          getConversationResources(),
+          getTaskTaxonomy()
+        ]);
+        return { sidebarCatalog, conversationBodies, conversationResources, taskTaxonomy };
+      }
+      if (message.type === "sync-official-sidebar-now") {
+        const tabs = await queryGeminiAppTabs();
+        let syncedTabs = 0;
+        for (const tab of tabs) {
+          if (tab.id === undefined || tab.discarded) continue;
+          try {
+            await chrome.tabs.sendMessage(tab.id, {
+              source: "gemini-auto-approval",
+              type: "force-sync-now"
+            });
+            syncedTabs += 1;
+          } catch {
+            try {
+              await injectPageBridgeIntoTab(tab.id);
+              await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+              await chrome.tabs.sendMessage(tab.id, {
+                source: "gemini-auto-approval",
+                type: "force-sync-now"
+              });
+              syncedTabs += 1;
+            } catch {}
+          }
+        }
+        return { ...(await autoApprovalPanelState(stateOpts)), syncedTabs };
+      }
+      if (message.type === "crawl-official-sidebar") {
+        const tabs = await queryGeminiAppTabs();
+        tabs.sort((a, b) => Number(b.active) - Number(a.active));
+        let crawlResult = { ok: false, reason: "no-gemini-tab", count: 0 };
+        for (const tab of tabs) {
+          if (tab.id === undefined || tab.discarded) continue;
+          try {
+            const res = await chrome.tabs.sendMessage(tab.id, {
+              source: "gemini-auto-approval",
+              type: "crawl-full-sidebar"
+            });
+            if (res?.ok) {
+              crawlResult = res;
+              break;
+            }
+          } catch {
+            try {
+              await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+              const res = await chrome.tabs.sendMessage(tab.id, {
+                source: "gemini-auto-approval",
+                type: "crawl-full-sidebar"
+              });
+              if (res?.ok) {
+                crawlResult = res;
+                break;
+              }
+            } catch {}
+          }
+        }
+        return { ...(await autoApprovalPanelState(stateOpts)), crawlResult };
       }
       if (message.type === "set-conversation-mode" || message.type === "toggle-conversation") {
         return await applyConversationModeChange(message);
@@ -2210,7 +2459,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const patch = message.patch && typeof message.patch === "object" ? message.patch : {};
         taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, ...patch });
         await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
-        return await autoApprovalPanelState();
+        void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "toggle-conversation-pin") {
         const cid = extractConversationId(message.id || "");
@@ -2263,6 +2513,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
           taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, pinned: desiredPinned });
           await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+          void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
         }
 
         if (officialRes.syncedOfficial) {
@@ -2406,6 +2657,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "gemini-panel-keepalive") return;
+  panelKeepalivePorts.add(port);
+  port.onDisconnect.addListener(() => {
+    panelKeepalivePorts.delete(port);
+  });
   void getAutoApprovalConfig().then((config) => reconcileWatchHeartbeatAlarm(config)).catch(() => {});
 });
 

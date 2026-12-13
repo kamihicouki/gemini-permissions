@@ -422,7 +422,7 @@
     rafChainDepth = 0;
     flushStalledRaf();
     for (const io of activeIOInstances) io._flushUnnotified();
-    for (const ro of activeROInstances) io._flushUnnotified();
+    for (const ro of activeROInstances) ro._flushUnnotified();
   }
 
   // 5. Web Locks API による Chromium Intensive Wake Up Throttling（裏タブ5分後の1分凍結）免除
@@ -470,6 +470,93 @@
     syncKeepaliveLock();
     pulseForegroundWakeup();
   });
+
+  // 6. Passive read-only Gemini Web RPC observer (batchexecute / StreamGenerate)
+  // Extracts conversation list updates & deep turn histories without altering network behavior.
+  const rpcBridgeSource = "gemini-permissions:rpc-observer";
+  const maxRpcInspectBytes = 4_000_000;
+  const nativeFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
+  const nativeXhrOpen = XMLHttpRequest?.prototype?.open;
+  const nativeXhrSend = XMLHttpRequest?.prototype?.send;
+  const xhrMetaMap = new WeakMap();
+
+  function isInterestingGeminiRpcUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return false;
+    try {
+      const u = new URL(rawUrl, location.origin);
+      if (u.origin !== location.origin) return false;
+      return u.pathname.includes("/_/BardChatUi/data/");
+    } catch {
+      return false;
+    }
+  }
+
+  function emitObservedRpcPayload(url, text) {
+    if (typeof text !== "string" || text.length < 32 || text.length > maxRpcInspectBytes) return;
+    if (!text.includes("wrb.fr")) return;
+    try {
+      window.postMessage({
+        source: rpcBridgeSource,
+        type: "rpc-response",
+        url: String(url || ""),
+        href: location.href,
+        text,
+        at: Date.now()
+      }, location.origin);
+    } catch {
+      // Never disturb page execution
+    }
+  }
+
+  if (nativeFetch) {
+    window.fetch = function observedGeminiFetch(input, init) {
+      const reqUrl = typeof input === "string"
+        ? input
+        : (input instanceof URL ? input.href : (input && typeof input.url === "string" ? input.url : ""));
+      const shouldInspect = isInterestingGeminiRpcUrl(reqUrl);
+      const promise = nativeFetch(input, init);
+      if (shouldInspect) {
+        promise.then((response) => {
+          try {
+            if (!response || !response.ok) return;
+            const cloned = response.clone();
+            cloned.text().then((txt) => {
+              emitObservedRpcPayload(reqUrl, txt);
+            }).catch(() => {});
+          } catch {}
+        }).catch(() => {});
+      }
+      return promise;
+    };
+  }
+
+  if (typeof nativeXhrOpen === "function" && typeof nativeXhrSend === "function") {
+    XMLHttpRequest.prototype.open = function observedGeminiXhrOpen(method, url, ...rest) {
+      try {
+        const reqUrl = typeof url === "string" ? url : String(url || "");
+        if (isInterestingGeminiRpcUrl(reqUrl)) {
+          xhrMetaMap.set(this, { url: reqUrl });
+        } else {
+          xhrMetaMap.delete(this);
+        }
+      } catch {}
+      return nativeXhrOpen.call(this, method, url, ...rest);
+    };
+
+    XMLHttpRequest.prototype.send = function observedGeminiXhrSend(...args) {
+      const meta = xhrMetaMap.get(this);
+      if (meta) {
+        this.addEventListener("load", function onObservedXhrLoad() {
+          try {
+            if (this.status >= 200 && this.status < 300 && (this.responseType === "" || this.responseType === "text")) {
+              emitObservedRpcPayload(meta.url, this.responseText);
+            }
+          } catch {}
+        }, { once: true });
+      }
+      return nativeXhrSend.apply(this, args);
+    };
+  }
 
   globalThis[bridgeKey] = {
     pulse: pulseForegroundWakeup,
