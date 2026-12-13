@@ -81,6 +81,11 @@ const runtimeFiles = [
   "popup.html",
   "popup.css",
   "popup.js",
+  "storage/text-search-utils.mjs",
+  "storage/idb-store.mjs",
+  "storage/sqlite-engine.mjs",
+  "storage/db-worker.mjs",
+  "storage/db-client.mjs",
   "agy/controller.mjs",
   "agy/remote.mjs",
   "agy/pins.mjs",
@@ -95,13 +100,16 @@ const runtimeFiles = [
   "agy/attachment-settings.mjs",
   "agy/panel.css",
   "vendor/readability.js",
-  "vendor/turndown.js"
+  "vendor/turndown.js",
+  "vendor/sqlite/sqlite3.mjs",
+  "vendor/sqlite/sqlite3.wasm"
 ];
 
 const extraVendorFiles = [
   "vendor/README.md",
   "vendor/readability.LICENSE.md",
-  "vendor/turndown.LICENSE"
+  "vendor/turndown.LICENSE",
+  "vendor/sqlite/LICENSE.md"
 ].filter((name) => existsSync(join(baseDir, name)));
 
 const files = {};

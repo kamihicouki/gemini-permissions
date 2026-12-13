@@ -17,7 +17,7 @@
         <h1>Gemini Gravity</h1>
         <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" data-tip-title="バージョンと自動更新設定" data-tip-sub="クリックしてローカルビルドの自動更新を確認">
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v4.1.1</span>
+          <span id="dev-version-label">v4.2.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -55,7 +55,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.1.1</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.2.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -209,6 +209,13 @@
           <option value="title" data-i18n="sortTitle">並び: 名前順</option>
         </select>
 
+        <button id="watch-sync-now" type="button" class="g-toolbar-icon-btn" aria-label="本家サイドバーを今すぐ同期" data-tip-title="本家サイドバーを今すぐ同期" data-tip-sub="開いている Gemini タブの公式サイドバーと会話本文を即時収集">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+
         <button id="watch-tag-filter-toggle" type="button" class="g-toolbar-icon-btn" aria-expanded="false" data-tip-title="タグで絞り込み" data-tip-sub="タグ一覧バーを開いてタスクをフィルタ">
           <span id="watch-tag-filter-label">#</span>
         </button>
@@ -216,15 +223,25 @@
         <button id="watch-add-toggle" type="button" class="g-toolbar-icon-btn is-accent" data-tip-title="URL / 会話 ID で追加" data-tip-sub="監視したい会話を手動登録して Turbo を開始">＋</button>
       </div>
 
-      <!-- v2.15.0: タスク横断フィルタ（タイトル・本文・タグ・リソース・履歴コマンド） -->
+      <!-- v4.2.0: SQLite WASM FTS5 横断検索（タイトル・全ターン本文・コード・タグ・リソース・構造化演算子） -->
       <div class="g-watch-search-bar" role="search" aria-label="タスクをフィルタ">
         <svg class="g-search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="9" cy="9" r="5.5"/>
           <line x1="13.2" y1="13.2" x2="17" y2="17"/>
         </svg>
-        <input id="watch-filter-query" type="search" autocomplete="off" spellcheck="false" placeholder="タスクを検索（タイトル・本文・タグ・リポ…）" aria-label="タスクを検索">
+        <input id="watch-filter-query" type="search" autocomplete="off" spellcheck="false" placeholder="全文検索（例: repo: lang:sql role:user has:code）" aria-label="タスクを検索">
         <span id="watch-filter-count" class="g-search-count" hidden></span>
         <button id="watch-filter-clear" type="button" class="g-search-clear" aria-label="検索をクリア" title="検索をクリア" hidden>×</button>
+      </div>
+      <div id="watch-search-meta" class="g-search-meta-bar" hidden>
+        <span id="watch-search-engine-badge" class="g-search-engine-badge">SQLite FTS5</span>
+        <div class="g-search-op-chips" role="group" aria-label="検索演算子ショートカット">
+          <button type="button" class="g-op-chip" data-insert-op="has:code ">has:code</button>
+          <button type="button" class="g-op-chip" data-insert-op="role:user ">role:user</button>
+          <button type="button" class="g-op-chip" data-insert-op="pin:true ">pin:true</button>
+          <button type="button" class="g-op-chip" data-insert-op="repo:">repo:</button>
+          <button type="button" class="g-op-chip" data-insert-op="lang:">lang:</button>
+        </div>
       </div>
 
       <!-- 表示整理ポップオーバー（グルーピング・並び替え） -->
@@ -400,6 +417,25 @@
             <ul id="agy-diag-list" class="g-agy-diag-list"></ul>
           </div>
         </details>
+      </section>
+
+      <section class="g-card" aria-label="ローカル全文検索 DB（SQLite WASM + FTS5）">
+        <div class="g-card-head">
+          <div class="g-agy-head-left">
+            <h2>ローカル全文検索 DB</h2>
+            <span id="sqlite-mode-chip" class="g-agy-status-chip">初期化中</span>
+          </div>
+          <button id="sqlite-crawl-sidebar" type="button" class="g-mini-btn" data-tip-title="本家サイドバーを末尾まで取得" data-tip-sub="公式サイドバーを自動スクロールして過去の会話一覧を一括取り込み">全件同期</button>
+        </div>
+        <div id="sqlite-stats-summary" class="g-sqlite-stats">SQLite WASM (OPFS) + 二段 FTS5 インデックスを準備中…</div>
+        <div class="g-agy-grid-actions">
+          <button id="sqlite-sync-now" type="button" class="g-mini-btn">今すぐ同期</button>
+          <button id="sqlite-rebuild-fts" type="button" class="g-mini-btn">FTS5 再構築</button>
+          <button id="sqlite-export-btn" type="button" class="g-mini-btn">.sqlite3 書出</button>
+          <button id="sqlite-import-btn" type="button" class="g-mini-btn">.sqlite3 読込</button>
+          <input id="sqlite-import-file" type="file" accept=".sqlite,.sqlite3,.db,application/x-sqlite3,application/octet-stream" hidden>
+        </div>
+        <p id="sqlite-feedback" class="g-agy-feedback" role="status" hidden></p>
       </section>
 
       <section class="g-card" aria-label="会話削除アシスタント">
@@ -616,6 +652,11 @@
     <div id="task-meta-links-section" class="g-meta-section">
       <div class="g-usage-box-title">接続先リンク（自動検出）</div>
       <div id="task-meta-links-list" class="g-meta-links-list"></div>
+    </div>
+
+    <div id="task-meta-deep-section" class="g-meta-section" hidden>
+      <div class="g-usage-box-title">収集済みチャット詳細（SQLite インデックス）</div>
+      <div id="task-meta-deep-body" class="g-meta-deep-body"></div>
     </div>
   </div>
   <!-- v2.14.2: body直下の固定フローティング縦ホバーメニュー（再描画ちらつき・隙間消え防止） -->

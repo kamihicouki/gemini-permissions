@@ -3985,3 +3985,115 @@ body {
 .g-agy-feedback[hidden] {
   display: none !important;
 }
+
+/* ==================== v4.2.0: SQLite FTS5 検索バー・同期UI・深層メタ表示 ==================== */
+.g-search-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: -2px;
+  padding: 2px 2px 0;
+}
+
+.g-search-meta-bar[hidden] {
+  display: none !important;
+}
+
+.g-search-engine-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--g-muted);
+  white-space: nowrap;
+}
+
+.g-search-engine-badge.is-ready {
+  color: var(--g-ok-text);
+}
+
+.g-search-op-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.g-op-chip {
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-muted);
+  border-radius: 9999px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+
+.g-op-chip:hover {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: transparent;
+}
+
+.g-toolbar-icon-btn.is-syncing svg {
+  animation: g-spin .85s linear infinite;
+}
+
+@keyframes g-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.g-sqlite-stats {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--g-muted);
+  background: var(--g-surface);
+  border-radius: 10px;
+  padding: 6px 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.g-deep-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: var(--g-surface);
+  color: var(--g-muted);
+  border: 1px solid var(--g-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.g-meta-deep-body {
+  display: grid;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--g-muted);
+}
+
+.g-meta-deep-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.g-meta-deep-preview {
+  background: var(--g-surface);
+  border-radius: 8px;
+  padding: 5px 7px;
+  font-size: 11px;
+  color: var(--g-text);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.g-meta-deep-preview strong {
+  color: var(--g-muted);
+  font-weight: 600;
+  margin-right: 4px;
+}
