@@ -11,7 +11,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.9.0');
+  assert.equal(manifest.version, '4.10.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -204,4 +204,220 @@ test("v4.9.0: hybrid signal-driven patrol strategy defaults to patrol with auto-
   assert.match(html, /id="watch-strategy-multitab"/);
   assert.match(html, /id="patrol-auto-hibernate"[^>]*aria-checked="false"/);
   assert.match(pop, /set-patrol-auto-hibernate/);
+});
+
+test("v4.10.0: 3-tier MAIN-world SPA navigation bridge, bare-ID extraction, and title guard", async () => {
+  const vm = await import("node:vm");
+  const bridgeSrc = fs.readFileSync(new URL("../page-bridge.js", import.meta.url), "utf8");
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const bgSrc = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+
+  assert.match(bridgeSrc, /__geminiPermissionsSpaNavBridge/);
+  assert.match(bridgeSrc, /spa-push-popstate/);
+  assert.match(bridgeSrc, /spa-replace-popstate/);
+  assert.match(bridgeSrc, /armSpaTitleGuard/);
+  assert.match(contentSrc, /async function performInPageSpaNavigation\(/);
+  assert.match(bgSrc, /function selectPreferredHumanGeminiTab\(/);
+  assert.match(bgSrc, /function resolveTabConversationTitle\(/);
+
+  // Verify page-bridge.js Tier 1, Tier 2 (account-aware + title guard), and Tier 3 fallback in a VM sandbox
+  const listeners = new Map();
+  let currentPathname = "/u/1/app/initial_task_01";
+  let pushCalls = 0;
+  let replaceCalls = 0;
+  const titleObservers = [];
+  let anchorsInDom = [];
+
+  const titleNode = { tagName: "TITLE" };
+  const mainNode = { tagName: "MAIN" };
+  class FakeMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = [];
+    }
+    observe(target) {
+      this.targets.push(target);
+      if (target === titleNode && !titleObservers.includes(this)) {
+        titleObservers.push(this);
+      }
+    }
+    disconnect() {
+      this.targets = [];
+      const idx = titleObservers.indexOf(this);
+      if (idx >= 0) titleObservers.splice(idx, 1);
+    }
+  }
+
+  class FakeMouseEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.button = init.button ?? 0;
+      this.defaultPrevented = false;
+    }
+    preventDefault() { this.defaultPrevented = true; }
+  }
+
+  class FakePopStateEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.state = init.state ?? null;
+    }
+  }
+
+  const locationObj = {
+    origin: "https://gemini.google.com",
+    get pathname() { return currentPathname; },
+    get href() { return "https://gemini.google.com" + currentPathname; }
+  };
+
+  const historyObj = {
+    state: { init: 1 },
+    pushState(st, _unused, path) {
+      pushCalls += 1;
+      this.state = st;
+      currentPathname = path;
+    },
+    replaceState(st, _unused, path) {
+      replaceCalls += 1;
+      this.state = st;
+      if (typeof path === "string") {
+        currentPathname = path.startsWith("http") ? new URL(path).pathname : path;
+      }
+    }
+  };
+
+  let docTitle = "Initial Task - Google Gemini";
+  const documentObj = {
+    documentElement: {
+      getAttribute: () => "false",
+      setAttribute: () => {}
+    },
+    head: {},
+    get title() { return docTitle; },
+    set title(v) {
+      docTitle = v;
+      for (const obs of Array.from(titleObservers)) {
+        obs.cb([{ type: "childList", target: titleNode, addedNodes: [{}], removedNodes: [] }]);
+      }
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    querySelector: (sel) => (sel.includes("title") ? titleNode : (sel.includes("main") ? mainNode : null)),
+    querySelectorAll: (sel) => (sel.includes("a[href*='/app/']") ? anchorsInDom : [])
+  };
+
+  function Document() {}
+  Document.prototype = {};
+
+  const windowObj = {
+    location: locationObj,
+    history: historyObj,
+    document: documentObj,
+    Document,
+    MutationObserver: FakeMutationObserver,
+    MouseEvent: FakeMouseEvent,
+    PopStateEvent: FakePopStateEvent,
+    URL,
+    WeakSet,
+    WeakMap,
+    Set,
+    Map,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: (fn) => setTimeout(fn, 16),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    postMessage: () => {},
+    addEventListener(type, fn) {
+      const arr = listeners.get(type) || [];
+      arr.push(fn);
+      listeners.set(type, arr);
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners.get(type) || [];
+      listeners.set(type, arr.filter((x) => x !== fn));
+    },
+    dispatchEvent(ev) {
+      const arr = listeners.get(ev.type) || [];
+      for (const fn of Array.from(arr)) fn(ev);
+      return !ev.defaultPrevented;
+    }
+  };
+  windowObj.window = windowObj;
+  windowObj.globalThis = windowObj;
+
+  vm.runInNewContext(bridgeSrc, windowObj);
+  const spaBridge = windowObj.__geminiPermissionsSpaNavBridge;
+  assert.ok(spaBridge, "spaBridge installed");
+
+  // 1) Tier 1: anchor exists in official sidebar DOM -> SPA click without pushState fallback
+  anchorsInDom = [{
+    href: "https://gemini.google.com/u/1/app/sidebar_task_02",
+    getAttribute: () => "/u/1/app/sidebar_task_02",
+    dispatchEvent(ev) {
+      ev.preventDefault();
+      currentPathname = "/u/1/app/sidebar_task_02";
+      return false;
+    }
+  }];
+  const r1 = await spaBridge.navigateSpa({
+    targetId: "sidebar_task_02",
+    replaceHistory: false,
+    expectedTitle: "サイドバー内タスク"
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.method, "spa-link");
+  assert.equal(currentPathname, "/u/1/app/sidebar_task_02");
+  assert.equal(documentObj.title, "サイドバー内タスク");
+
+  // Transient reset to "Google Gemini" is suppressed by title guard
+  documentObj.title = "Google Gemini";
+  assert.equal(documentObj.title, "サイドバー内タスク");
+
+  // 2) Tier 2: off-DOM task -> pushState + popstate + account prefix /u/1 preserved
+  anchorsInDom = [];
+  const onPopstateRouter = () => {
+    // Simulate Angular Router initiating batchexecute RPC upon popstate
+    setTimeout(() => spaBridge.notifyRpcStarted("/_/BardChatUi/data/batchexecute"), 10);
+  };
+  windowObj.addEventListener("popstate", onPopstateRouter);
+
+  const beforePush = pushCalls;
+  const r2 = await spaBridge.navigateSpa({
+    targetId: "offdom_task_03",
+    targetPath: "/app/offdom_task_03",
+    replaceHistory: false,
+    expectedTitle: "DOM外タスク3",
+    verifyTimeoutMs: 300
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.method, "spa-push-popstate");
+  assert.equal(currentPathname, "/u/1/app/offdom_task_03");
+  assert.equal(pushCalls, beforePush + 1);
+  assert.equal(documentObj.title, "DOM外タスク3");
+
+  // 3) Patrol Worker navigation uses replaceState so browser Back history isn't bloated
+  const beforeReplace = replaceCalls;
+  const r3 = await spaBridge.navigateSpa({
+    targetId: "patrol_task_04",
+    replaceHistory: true,
+    verifyTimeoutMs: 300
+  });
+  assert.equal(r3.ok, true);
+  assert.equal(r3.method, "spa-replace-popstate");
+  assert.equal(currentPathname, "/u/1/app/patrol_task_04");
+  assert.equal(replaceCalls, beforeReplace + 1);
+
+  // 4) Tier 3 safety fallback: if router ignores popstate, URL is cleanly restored and ok=false returned
+  windowObj.removeEventListener("popstate", onPopstateRouter);
+  const r4 = await spaBridge.navigateSpa({
+    targetId: "unresponsive_task_05",
+    replaceHistory: false,
+    verifyTimeoutMs: 180
+  });
+  assert.equal(r4.ok, false);
+  assert.equal(r4.reason, "router-unresponsive");
+  assert.equal(currentPathname, "/u/1/app/patrol_task_04");
+
+  spaBridge.dispose();
 });

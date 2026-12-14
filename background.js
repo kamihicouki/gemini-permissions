@@ -544,8 +544,69 @@ function defaultAutoApprovalConfig() {
   };
 }
 
+const recentSpaTransitions = new Map();
+const SPA_TRANSITION_TITLE_GUARD_MS = 3200;
+
+function isGenericGeminiPlaceholderTitle(raw) {
+  const t = typeof raw === "string" ? raw.trim() : "";
+  return !t || /^(?:Google\s+Gemini|Gemini)$/i.test(t);
+}
+
+function isPlaceholderConversationTitle(raw) {
+  const t = typeof raw === "string" ? raw.trim() : "";
+  return !t || isGenericGeminiPlaceholderTitle(t) || /^会話\s+[A-Za-z0-9_-]{4,16}$/.test(t);
+}
+
 function cleanGeminiTitle(title) {
-  return typeof title === "string" ? title.replace(/ - Google Gemini$/, "").trim() : "";
+  if (typeof title !== "string") return "";
+  const cleaned = title.replace(/\s*-\s*Google Gemini$/i, "").trim();
+  return isGenericGeminiPlaceholderTitle(cleaned) ? "" : cleaned;
+}
+
+function resolveKnownConversationTitle(cid, config, sidebarCatalog) {
+  if (!cid) return "";
+  const catTitle = cleanGeminiTitle(sidebarCatalog?.[cid]?.title || "");
+  if (catTitle && !isPlaceholderConversationTitle(catTitle)) return catTitle;
+  const target = Array.isArray(config?.targets) ? config.targets.find((t) => t?.id === cid) : null;
+  const targetTitle = cleanGeminiTitle(target?.title || "");
+  if (targetTitle && !isPlaceholderConversationTitle(targetTitle)) return targetTitle;
+  return "";
+}
+
+function recordRecentSpaTransition(tabId, { targetCid = "", prevTitle = "", expectedTitle = "" } = {}) {
+  if (typeof tabId !== "number" || !targetCid) return;
+  const now = Date.now();
+  for (const [k, v] of recentSpaTransitions) {
+    if (now - (v?.at || 0) > SPA_TRANSITION_TITLE_GUARD_MS * 2) recentSpaTransitions.delete(k);
+  }
+  recentSpaTransitions.set(tabId, {
+    targetCid,
+    prevTitle: cleanGeminiTitle(prevTitle),
+    expectedTitle: cleanGeminiTitle(expectedTitle),
+    at: now
+  });
+}
+
+function resolveTabConversationTitle(tab, cid, config, sidebarCatalog) {
+  const rawCleaned = cleanGeminiTitle(tab?.title);
+  const tr = typeof tab?.id === "number" ? recentSpaTransitions.get(tab.id) : null;
+  const isFreshTransition = Boolean(
+    tr &&
+    tr.targetCid === cid &&
+    (Date.now() - tr.at) < SPA_TRANSITION_TITLE_GUARD_MS
+  );
+  if (isFreshTransition) {
+    const isStalePrev = Boolean(rawCleaned && tr.prevTitle && rawCleaned === tr.prevTitle && rawCleaned !== tr.expectedTitle);
+    if (!rawCleaned || isStalePrev) {
+      const known = tr.expectedTitle || resolveKnownConversationTitle(cid, config, sidebarCatalog);
+      return { title: known || `会話 ${cid.slice(0, 8)}`, reliableForPersist: false };
+    }
+  }
+  if (rawCleaned && !isPlaceholderConversationTitle(rawCleaned)) {
+    return { title: rawCleaned, reliableForPersist: true };
+  }
+  const known = resolveKnownConversationTitle(cid, config, sidebarCatalog);
+  return { title: known || rawCleaned || `会話 ${cid.slice(0, 8)}`, reliableForPersist: false };
 }
 
 function extractConversationId(value) {
@@ -1172,6 +1233,12 @@ async function runPatrolTick() {
     }
 
     // Navigate via lightweight SPA router click first; fallback to tabs.update only if not in sidebar DOM
+    await injectPageBridgeIntoTab(patrolTab.id);
+    recordRecentSpaTransition(patrolTab.id, {
+      targetCid: nextTarget.id,
+      prevTitle: patrolTab.title || "",
+      expectedTitle: nextTarget.title || ""
+    });
     const spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
       source: "gemini-auto-approval",
       type: "patrol-navigate",
@@ -1271,13 +1338,38 @@ async function ensureBackgroundTabForConversation(target, configArg) {
 
 let suppressActivatedReconcileUntil = 0;
 
+function selectPreferredHumanGeminiTab(allTabs, preferredWindowId, excludeTabId, noGroup) {
+  const candidates = allTabs.filter((t) =>
+    !t.discarded &&
+    t.id !== undefined &&
+    t.id !== excludeTabId &&
+    isGeminiAppUrl(t.url || t.pendingUrl || "")
+  );
+  if (candidates.length === 0) return null;
+  const isUngrouped = (t) => typeof t.groupId !== "number" || t.groupId === noGroup;
+  if (preferredWindowId != null) {
+    const activeInFocused = candidates.find((t) => t.windowId === preferredWindowId && t.active);
+    if (activeInFocused) return activeInFocused;
+    const ungroupedInFocused = candidates.find((t) => t.windowId === preferredWindowId && isUngrouped(t));
+    if (ungroupedInFocused) return ungroupedInFocused;
+  }
+  return candidates.find((t) => t.active)
+    || candidates.find((t) => isUngrouped(t))
+    || candidates[0];
+}
+
 async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "" } = {}) {
   return enqueueTabEnsure(async () => {
     suppressActivatedReconcileUntil = Date.now() + 1200;
-    const config = await getAutoApprovalConfig();
+    const [config, sidebarCatalog, allTabs, lastFocusedWin] = await Promise.all([
+      getAutoApprovalConfig(),
+      getSidebarCatalog().catch(() => ({})),
+      chrome.tabs.query({}),
+      chrome.windows?.getLastFocused ? chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null) : Promise.resolve(null)
+    ]);
+    const preferredWindowId = lastFocusedWin?.id ?? null;
     const cid = extractConversationId(id || url);
     const targetUrl = cid ? normalizeTargetUrl(url, cid) : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
-    const allTabs = await chrome.tabs.query({});
 
     let targetTab = null;
     if (cid) {
@@ -1286,7 +1378,9 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
         targetTab = matchingTabs.find((t) => t.id === tabId) || null;
       }
       if (!targetTab && matchingTabs.length > 0) {
-        targetTab = matchingTabs.find((t) => !t.discarded && t.active)
+        targetTab = (preferredWindowId != null ? matchingTabs.find((t) => !t.discarded && t.active && t.windowId === preferredWindowId) : null)
+          || matchingTabs.find((t) => !t.discarded && t.active)
+          || matchingTabs.find((t) => !t.discarded && t.id !== patrolRuntime.patrolTabId)
           || matchingTabs.find((t) => !t.discarded)
           || matchingTabs[0];
       }
@@ -1298,35 +1392,53 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
     const singleTabFocus = config.singleTabFocusMode !== false;
     const isPatrolMode = config.watchStrategy !== "multi-tab";
 
-    // In Patrol + Single-Tab Focus mode, prefer navigating the active Human Gemini tab in-place via SPA
-    // rather than spawning a new tab or pulling the background patrol tab out of its group.
-    const activeHumanTab = (isPatrolMode && singleTabFocus)
-      ? allTabs.find((t) => t.active && !t.discarded && t.id !== undefined && t.id !== patrolRuntime.patrolTabId && isGeminiOriginUrl(t.url || t.pendingUrl || "")) || null
+    const candidateHumanTab = singleTabFocus
+      ? selectPreferredHumanGeminiTab(allTabs, preferredWindowId, isPatrolMode ? patrolRuntime.patrolTabId : null, noGroup)
       : null;
+    const candidatePrevCid = candidateHumanTab
+      ? extractConversationId(candidateHumanTab.url || candidateHumanTab.pendingUrl || "")
+      : "";
+    const canReuseHumanTabViaSpa = Boolean(
+      candidateHumanTab &&
+      (
+        (isPatrolMode && (!targetTab || targetTab.id === patrolRuntime.patrolTabId || targetTab.id === candidateHumanTab.id)) ||
+        (!isPatrolMode && !targetTab && (!candidatePrevCid || !isTargetWatching(config, candidatePrevCid)))
+      )
+    );
 
-    if (activeHumanTab && (!targetTab || targetTab.id === patrolRuntime.patrolTabId || targetTab.id === activeHumanTab.id)) {
-      const prevHumanCid = extractConversationId(activeHumanTab.url || activeHumanTab.pendingUrl || "");
-      if (prevHumanCid && prevHumanCid !== cid && isTargetWatching(config, prevHumanCid)) {
-        markConversationHotForPatrol(prevHumanCid, false);
+    if (canReuseHumanTabViaSpa && candidateHumanTab) {
+      if (isPatrolMode && candidatePrevCid && candidatePrevCid !== cid && isTargetWatching(config, candidatePrevCid)) {
+        markConversationHotForPatrol(candidatePrevCid, false);
         schedulePatrolTick(600);
       }
-      if (prevHumanCid !== cid) {
+      if (!candidateHumanTab.active) {
+        await chrome.tabs.update(candidateHumanTab.id, { active: true }).catch(() => {});
+      }
+      if (candidatePrevCid !== cid) {
+        const expectedTitle = resolveKnownConversationTitle(cid, config, sidebarCatalog);
+        await injectPageBridgeIntoTab(candidateHumanTab.id);
+        recordRecentSpaTransition(candidateHumanTab.id, {
+          targetCid: cid,
+          prevTitle: candidateHumanTab.title || "",
+          expectedTitle
+        });
         const spaRes = cid
-          ? await chrome.tabs.sendMessage(activeHumanTab.id, {
+          ? await chrome.tabs.sendMessage(candidateHumanTab.id, {
               source: "gemini-auto-approval",
               type: "human-spa-navigate",
               id: cid,
-              url: targetUrl
+              url: targetUrl,
+              expectedTitle
             }).catch(() => null)
           : null;
         if (!spaRes?.ok) {
-          await chrome.tabs.update(activeHumanTab.id, { url: targetUrl, active: true }).catch(() => {});
+          await chrome.tabs.update(candidateHumanTab.id, { url: targetUrl, active: true }).catch(() => {});
         }
       }
-      if (activeHumanTab.windowId != null) {
-        await chrome.windows.update(activeHumanTab.windowId, { focused: true }).catch(() => {});
+      if (candidateHumanTab.windowId != null) {
+        await chrome.windows.update(candidateHumanTab.windowId, { focused: true }).catch(() => {});
       }
-      targetTab = activeHumanTab;
+      targetTab = candidateHumanTab;
     } else {
       if (targetTab?.id !== undefined && targetTab.id === patrolRuntime.patrolTabId && isPatrolMode) {
         patrolRuntime.patrolTabId = null;
@@ -1406,7 +1518,28 @@ async function handleSidebarLinkClick({ id = "", url = "" } = {}, senderTab = nu
       const senderCid = senderTab ? extractConversationId(senderTab.url || senderTab.pendingUrl || "") : "";
       const senderIsWatched = Boolean(senderCid) && isTargetWatching(config, senderCid);
       if (senderTab?.id !== undefined && !senderIsWatched) {
-        targetTab = await chrome.tabs.update(senderTab.id, { url: targetUrl, active: true }).catch(() => null);
+        const sidebarCatalog = await getSidebarCatalog().catch(() => ({}));
+        const expectedTitle = resolveKnownConversationTitle(cid, config, sidebarCatalog);
+        await injectPageBridgeIntoTab(senderTab.id);
+        recordRecentSpaTransition(senderTab.id, {
+          targetCid: cid,
+          prevTitle: senderTab.title || "",
+          expectedTitle
+        });
+        const spaRes = cid
+          ? await chrome.tabs.sendMessage(senderTab.id, {
+              source: "gemini-auto-approval",
+              type: "human-spa-navigate",
+              id: cid,
+              url: targetUrl,
+              expectedTitle
+            }).catch(() => null)
+          : null;
+        if (spaRes?.ok) {
+          targetTab = senderTab;
+        } else {
+          targetTab = await chrome.tabs.update(senderTab.id, { url: targetUrl, active: true }).catch(() => null);
+        }
       } else {
         targetTab = await chrome.tabs.create({ url: targetUrl, active: true }).catch(() => null);
         if (targetTab?.windowId != null) {
@@ -2650,14 +2783,15 @@ async function autoApprovalPanelState(options = {}) {
   for (const tab of tabs) {
     const id = extractConversationId(tab.url || tab.pendingUrl);
     if (!id) continue;
-    const title = cleanGeminiTitle(tab.title) || `会話 ${id.slice(0, 8)}`;
+    const resolvedTitle = resolveTabConversationTitle(tab, id, config, sidebarCatalog);
     const prev = openByConv.get(id);
     if (!prev || tab.active) {
       openByConv.set(id, {
         id,
         tabId: tab.id,
         url: normalizeTargetUrl(tab.url || tab.pendingUrl, id),
-        title,
+        title: resolvedTitle.title,
+        reliableTitle: resolvedTitle.reliableForPersist,
         active: Boolean(tab.active),
         grouped: typeof tab.groupId === "number" && tab.groupId >= 0,
         autoDiscardable: tab.autoDiscardable !== false
@@ -2668,7 +2802,7 @@ async function autoApprovalPanelState(options = {}) {
   let configChanged = false;
   for (const target of config.targets) {
     const open = openByConv.get(target.id);
-    if (open && open.title && target.title !== open.title) {
+    if (open && open.reliableTitle && open.title && target.title !== open.title) {
       target.title = open.title;
       configChanged = true;
     }
@@ -2678,13 +2812,17 @@ async function autoApprovalPanelState(options = {}) {
   }
 
   const focused = activeTabs[0];
-  const focusedId = focused && isGeminiTaskUrl(focused.url) ? extractConversationId(focused.url) : "";
+  const focusedTransition = typeof focused?.id === "number" ? recentSpaTransitions.get(focused.id) : null;
+  const freshFocusedTargetId = (focusedTransition && (Date.now() - focusedTransition.at) < 450)
+    ? focusedTransition.targetCid
+    : "";
+  const focusedId = freshFocusedTargetId || (focused && isGeminiTaskUrl(focused.url) ? extractConversationId(focused.url) : "");
   const activeTab = focusedId
     ? {
         id: focusedId,
         tabId: focused.id,
         url: normalizeTargetUrl(focused.url, focusedId),
-        title: cleanGeminiTitle(focused.title) || `会話 ${focusedId.slice(0, 8)}`
+        title: resolveTabConversationTitle(focused, focusedId, config, sidebarCatalog).title
       }
     : null;
 
@@ -3624,6 +3762,17 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return;
     }
     if (message.type === "open-conversation") {
+      const rawId = String(message.conversationId || "").trim().replace(/^c_/, "");
+      const geminiCid = extractConversationId(rawId || message.url || "");
+      if (geminiCid) {
+        const tab = await focusConversationInSingleTabSlot({
+          id: geminiCid,
+          tabId: typeof message.tabId === "number" ? message.tabId : null,
+          url: typeof message.url === "string" ? message.url : ""
+        });
+        respond({ opened: Boolean(tab), reused: true });
+        return;
+      }
       if (typeof message.tabId === "number") {
         try {
           const tab = await chrome.tabs.update(message.tabId, { active: true });
@@ -3645,18 +3794,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         }
         return;
       }
-      const rawId = String(message.conversationId || "").trim().replace(/^c_/, "");
-      const targetUrl = rawId ? `https://gemini.google.com/app/${rawId}` : "https://gemini.google.com/app";
-      const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
-      const existing = rawId ? tabs.find((t) => String(t.url || "").includes(rawId)) : null;
-      if (existing) {
-        await chrome.tabs.update(existing.id, { active: true });
-        if (existing.windowId != null) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
-        respond({ opened: true, reused: true });
-      } else {
-        await chrome.tabs.create({ url: targetUrl, active: true });
-        respond({ opened: true, reused: false });
-      }
+      const tab = await focusConversationInSingleTabSlot({ url: "https://gemini.google.com/app" });
+      respond({ opened: Boolean(tab), reused: Boolean(tab) });
       return;
     }
     if (message.type === "request-gemini-sync") {
