@@ -11,7 +11,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.8.0');
+  assert.equal(manifest.version, '4.9.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -156,7 +156,7 @@ test('requestLock delegates to globalThis.navigator.locks.request when Web Locks
   }
 });
 
-test("v4.8.0: lower panel includes related tasks tab and upper list does not auto-filter by default", () => {
+test("v4.9.0: lower panel includes related tasks tab and upper list does not auto-filter by default", () => {
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
   const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
@@ -169,14 +169,14 @@ test("v4.8.0: lower panel includes related tasks tab and upper list does not aut
   assert.match(pop, /function renderRelatedTasksIntoLowerDock\(/);
 });
 
-test("v4.8.0: content.js includes per-message timestamp extraction and inline renderer", () => {
+test("v4.9.0: content.js includes per-message timestamp extraction and inline renderer", () => {
   const content = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
   assert.match(content, /function ingestTurnTimestampsFromRpc\(/);
   assert.match(content, /function renderMessageTimestampsInDom\(/);
   assert.match(content, /gg-msg-ts/);
 });
 
-test("v4.8.0: task typography upgraded to 14px base with 3-tier fontScale and 2-line wrap toggle", () => {
+test("v4.9.0: task typography upgraded to 14px base with 3-tier fontScale and 2-line wrap toggle", () => {
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
@@ -185,4 +185,23 @@ test("v4.8.0: task typography upgraded to 14px base with 3-tier fontScale and 2-
   assert.match(css, /font-size:\s*14px/);
   assert.match(css, /font-size:\s*15\.5px/);
   assert.match(bg, /fontScale:\s*"normal"/);
+});
+
+test("v4.9.0: hybrid signal-driven patrol strategy defaults to patrol with auto-hibernate toggle OFF", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const content = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  assert.match(bg, /watchStrategy:\s*"patrol"/);
+  assert.match(bg, /patrolAutoHibernate:\s*false/);
+  assert.match(bg, /async function runPatrolTick\(/);
+  assert.match(bg, /message\.type === "set-watch-strategy"/);
+  assert.match(bg, /message\.type === "set-patrol-auto-hibernate"/);
+  assert.match(content, /message\.type === "patrol-navigate"/);
+  assert.match(content, /message\.type === "patrol-can-leave"/);
+  assert.match(content, /message\.type === "patrol-prepare-hibernate"/);
+  assert.match(html, /id="watch-strategy-patrol"/);
+  assert.match(html, /id="watch-strategy-multitab"/);
+  assert.match(html, /id="patrol-auto-hibernate"[^>]*aria-checked="false"/);
+  assert.match(pop, /set-patrol-auto-hibernate/);
 });

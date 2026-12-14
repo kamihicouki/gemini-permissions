@@ -529,11 +529,15 @@ function normalizeDesktopAppUrl(raw) {
   return trimmed;
 }
 
+const validWatchStrategies = new Set(["patrol", "multi-tab"]);
+
 function defaultAutoApprovalConfig() {
   return {
     masterPaused: false,
     autoOpenBackgroundTab: true,
     singleTabFocusMode: true,
+    watchStrategy: "patrol",
+    patrolAutoHibernate: false,
     desktopAppUrl: "gemini://",
     deleteAssist: defaultDeleteAssistConfig(),
     targets: []
@@ -616,6 +620,8 @@ function normalizeAutoApprovalConfig(raw) {
     masterPaused: raw.masterPaused === true,
     autoOpenBackgroundTab: raw.autoOpenBackgroundTab !== false,
     singleTabFocusMode: raw.singleTabFocusMode !== false,
+    watchStrategy: validWatchStrategies.has(raw.watchStrategy) ? raw.watchStrategy : "patrol",
+    patrolAutoHibernate: raw.patrolAutoHibernate === true,
     desktopAppUrl: normalizeDesktopAppUrl(raw.desktopAppUrl),
     deleteAssist: normalizeDeleteAssistConfig(raw.deleteAssist),
     targets
@@ -677,6 +683,53 @@ async function resolveWatchedGroupForTab(windowId, tabId, currentTabGroupId, gro
   }).catch(() => {});
   groupMap[windowId] = createdGroupId;
   return createdGroupId;
+}
+
+
+// =====================================================================
+// v4.9.0: Hybrid Signal-Driven Patrol Worker Coordinator (Human 1 + Patrol 0-1)
+// =====================================================================
+const PATROL_HOT_TTL_MS = 15 * 60_000;
+const PATROL_ATTENTION_COOLDOWN_MS = 12_000;
+const PATROL_HOT_COOLDOWN_MS = 22_000;
+const PATROL_SWEEP_COOLDOWN_MS = 120_000;
+const PATROL_MIN_DWELL_MS = 5_000;
+const PATROL_POST_APPROVAL_DWELL_MS = 6_500;
+const PATROL_HIBERNATE_IDLE_MS = 3 * 60_000;
+
+const patrolRuntime = {
+  patrolTabId: null,
+  currentConvId: "",
+  lastNavigatedAt: 0,
+  lastApprovalAt: 0,
+  lastActiveSignalAt: Date.now(),
+  hibernated: false,
+  tickTimer: null,
+  tickInFlight: false,
+  visitedAtByConv: {},
+  hotUntilByConv: {},
+  priorityQueue: []
+};
+
+function markConversationHotForPatrol(cid, urgent = false) {
+  if (!cid) return;
+  const now = Date.now();
+  patrolRuntime.hotUntilByConv[cid] = now + PATROL_HOT_TTL_MS;
+  patrolRuntime.lastActiveSignalAt = now;
+  if (urgent) {
+    patrolRuntime.priorityQueue = [cid, ...patrolRuntime.priorityQueue.filter((x) => x !== cid)].slice(0, 40);
+  }
+}
+
+function schedulePatrolTick(delayMs = 450, opts = {}) {
+  if (opts.forceOpen) patrolRuntime.forceNextOpen = true;
+  if (patrolRuntime.tickTimer !== null) {
+    clearTimeout(patrolRuntime.tickTimer);
+  }
+  patrolRuntime.tickTimer = setTimeout(() => {
+    patrolRuntime.tickTimer = null;
+    void runPatrolTick().catch(() => {});
+  }, Math.max(80, delayMs));
 }
 
 async function reconcileWatchedTabsAndGroupsInternal(configArg) {
@@ -743,7 +796,106 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
   const nextProtected = new Set();
   const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
   const singleTabFocus = config.singleTabFocusMode !== false;
+  const isPatrolMode = config.watchStrategy !== "multi-tab";
   const groupsToCollapse = new Set();
+
+  if (isPatrolMode) {
+    // If the user focused/activated the patrol worker tab, promote it to the human tab and detach patrolTabId
+    const activeTabIds = new Set(allTabs.filter((t) => t.active && t.id !== undefined).map((t) => t.id));
+    if (patrolRuntime.patrolTabId !== null && activeTabIds.has(patrolRuntime.patrolTabId)) {
+      patrolRuntime.patrolTabId = null;
+    }
+
+    // Pick at most ONE background Gemini tab as the Patrol Worker tab; close excess extension-created/grouped background tabs
+    const bgCandidates = allTabs.filter((tab) => {
+      if (closedDuplicateTabIds.has(tab.id) || tab.id === undefined || tab.active || tab.pinned) return false;
+      const rawUrl = tab.url || tab.pendingUrl || "";
+      if (!isGeminiOriginUrl(rawUrl)) return false;
+      const cid = extractConversationId(rawUrl);
+      const inManaged = typeof tab.groupId === "number" && tab.groupId !== noGroup && managedGroupIds.has(tab.groupId);
+      const isExtCreated = Object.hasOwn(createdMap, String(tab.id));
+      const isWatchedCid = Boolean(cid) && watchedIds.has(cid);
+      return tab.id === patrolRuntime.patrolTabId || inManaged || isExtCreated || isWatchedCid;
+    });
+
+    bgCandidates.sort((a, b) => {
+      const aIsPatrol = a.id === patrolRuntime.patrolTabId ? 1 : 0;
+      const bIsPatrol = b.id === patrolRuntime.patrolTabId ? 1 : 0;
+      if (aIsPatrol !== bIsPatrol) return bIsPatrol - aIsPatrol;
+      const aLive = !a.discarded ? 1 : 0;
+      const bLive = !b.discarded ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      return (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0);
+    });
+
+    const chosenPatrolTab = (watchedIds.size > 0 && !config.masterPaused) ? (bgCandidates[0] || null) : null;
+    patrolRuntime.patrolTabId = chosenPatrolTab?.id ?? null;
+    if (chosenPatrolTab) {
+      patrolRuntime.currentConvId = extractConversationId(chosenPatrolTab.url || chosenPatrolTab.pendingUrl || "") || patrolRuntime.currentConvId;
+    } else {
+      patrolRuntime.hibernated = false;
+    }
+
+    // Cleanly close surplus extension-managed background tabs so 40 tabs collapse to 1 patrol worker tab
+    for (const extra of bgCandidates) {
+      if (chosenPatrolTab && extra.id === chosenPatrolTab.id) continue;
+      const inManaged = typeof extra.groupId === "number" && extra.groupId !== noGroup && managedGroupIds.has(extra.groupId);
+      const isExtCreated = Object.hasOwn(createdMap, String(extra.id));
+      if (inManaged || isExtCreated) {
+        await chrome.tabs.remove(extra.id).catch(() => {});
+        delete createdMap[String(extra.id)];
+        closedDuplicateTabIds.add(extra.id);
+      }
+    }
+
+    for (const tab of allTabs) {
+      if (closedDuplicateTabIds.has(tab.id)) continue;
+      if (tab.id === undefined || tab.windowId === undefined) continue;
+      const inManagedGroup = typeof tab.groupId === "number" && tab.groupId !== noGroup && managedGroupIds.has(tab.groupId);
+      const isChosenPatrol = chosenPatrolTab && tab.id === chosenPatrolTab.id;
+
+      if (isChosenPatrol) {
+        try {
+          const assignedGroupId = await resolveWatchedGroupForTab(tab.windowId, tab.id, tab.groupId, groupMap);
+          if (Number.isInteger(assignedGroupId) && assignedGroupId >= 0) {
+            managedGroupIds.add(assignedGroupId);
+            if (singleTabFocus) groupsToCollapse.add(assignedGroupId);
+          }
+          const isHibernating = patrolRuntime.hibernated === true && config.patrolAutoHibernate === true;
+          const desiredAutoDiscardable = isHibernating;
+          if (tab.autoDiscardable !== desiredAutoDiscardable) {
+            await chrome.tabs.update(tab.id, { autoDiscardable: desiredAutoDiscardable }).catch(() => {});
+          }
+          if (!isHibernating) {
+            nextProtected.add(tab.id);
+            if (!tab.discarded) {
+              await injectPageBridgeIntoTab(tab.id);
+            }
+          }
+        } catch {}
+      } else {
+        if (inManagedGroup) {
+          await chrome.tabs.ungroup(tab.id).catch(() => {});
+        }
+        if ((inManagedGroup || prevProtected.has(tab.id)) && tab.autoDiscardable === false) {
+          await chrome.tabs.update(tab.id, { autoDiscardable: true }).catch(() => {});
+        }
+      }
+    }
+
+    if (singleTabFocus && chrome.tabGroups?.update) {
+      for (const gid of groupsToCollapse) {
+        await chrome.tabGroups.update(gid, { collapsed: true }).catch(() => {});
+      }
+    }
+
+    await chrome.storage.session.set({
+      [watchedGroupsSessionKey]: groupMap,
+      [protectedTabsSessionKey]: Array.from(nextProtected),
+      [extensionCreatedTabsSessionKey]: createdMap
+    });
+    return;
+  }
 
   for (const tab of allTabs) {
     if (closedDuplicateTabIds.has(tab.id)) continue;
@@ -838,6 +990,227 @@ function schedulePostOpenHeartbeats(tabId) {
   }
 }
 
+
+async function runPatrolTick() {
+  if (patrolRuntime.tickInFlight) return;
+  patrolRuntime.tickInFlight = true;
+  const forceOpen = patrolRuntime.forceNextOpen === true;
+  patrolRuntime.forceNextOpen = false;
+  try {
+    const config = await getAutoApprovalConfig();
+    if (config.masterPaused || config.watchStrategy === "multi-tab") return;
+    const watchedTargets = config.targets.filter((t) => t.watching === true);
+    if (watchedTargets.length === 0) return;
+
+    const [allTabs, sidebarCatalog, sessionData] = await Promise.all([
+      chrome.tabs.query({}),
+      getSidebarCatalog(),
+      chrome.storage.session.get(extensionCreatedTabsSessionKey)
+    ]);
+
+    const now = Date.now();
+    // Human tabs (active Gemini tabs) handle their own conversation directly; don't visit them in patrol
+    const activeHumanCids = new Set();
+    for (const t of allTabs) {
+      if (t.active && isGeminiTaskUrl(t.url || t.pendingUrl || "")) {
+        const cid = extractConversationId(t.url || t.pendingUrl || "");
+        if (cid) activeHumanCids.add(cid);
+      }
+    }
+
+    let patrolTab = patrolRuntime.patrolTabId !== null
+      ? allTabs.find((t) => t.id === patrolRuntime.patrolTabId && !t.active) || null
+      : null;
+
+    if (!patrolTab) {
+      await reconcileWatchedTabsAndGroupsInternal(config);
+      if (patrolRuntime.patrolTabId !== null) {
+        patrolTab = await chrome.tabs.get(patrolRuntime.patrolTabId).catch(() => null);
+        if (patrolTab?.active) {
+          patrolRuntime.patrolTabId = null;
+          patrolTab = null;
+        }
+      }
+    }
+
+    // Build prioritized candidate queue
+    const candidates = [];
+    const targetMap = new Map(watchedTargets.map((t) => [t.id, t]));
+
+    // 0. Urgent priorityQueue items (newly toggled Turbo, manual open, or newly flagged)
+    while (patrolRuntime.priorityQueue.length > 0) {
+      const qid = patrolRuntime.priorityQueue[0];
+      if (!targetMap.has(qid) || activeHumanCids.has(qid)) {
+        patrolRuntime.priorityQueue.shift();
+        continue;
+      }
+      candidates.push({ target: targetMap.get(qid), tier: 0, reason: "urgent" });
+      break;
+    }
+
+    for (const target of watchedTargets) {
+      if (activeHumanCids.has(target.id)) continue;
+      if (candidates.some((c) => c.target.id === target.id)) continue;
+      const cat = sidebarCatalog?.[target.id];
+      const nativeStatus = cat?.nativeStatus || "";
+      const lastVisit = patrolRuntime.visitedAtByConv[target.id] || 0;
+      const elapsed = now - lastVisit;
+      const isHot = (patrolRuntime.hotUntilByConv[target.id] || 0) > now;
+
+      if (nativeStatus === "attention" && elapsed >= PATROL_ATTENTION_COOLDOWN_MS) {
+        candidates.push({ target, tier: 1, reason: "attention", elapsed });
+      } else if ((nativeStatus === "running" || isHot) && elapsed >= PATROL_HOT_COOLDOWN_MS) {
+        candidates.push({ target, tier: 2, reason: nativeStatus === "running" ? "running" : "hot", elapsed });
+      } else if (forceOpen && elapsed >= 5_000) {
+        candidates.push({ target, tier: 3, reason: "manual-sweep", elapsed });
+      } else if (!cat?.inLatestScan && elapsed >= PATROL_SWEEP_COOLDOWN_MS && !config.patrolAutoHibernate) {
+        // Off-sidebar safety sweep (only when not auto-hibernating)
+        candidates.push({ target, tier: 4, reason: "off-sidebar-sweep", elapsed });
+      }
+    }
+
+    candidates.sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      return (b.elapsed || 0) - (a.elapsed || 0);
+    });
+
+    if (candidates.length === 0) {
+      // Idle: check optional auto-hibernate (default OFF)
+      if (
+        config.patrolAutoHibernate === true &&
+        patrolTab?.id !== undefined &&
+        !patrolTab.discarded &&
+        now - patrolRuntime.lastActiveSignalAt >= PATROL_HIBERNATE_IDLE_MS &&
+        now - patrolRuntime.lastApprovalAt >= PATROL_HIBERNATE_IDLE_MS
+      ) {
+        patrolRuntime.hibernated = true;
+        await chrome.tabs.sendMessage(patrolTab.id, {
+          source: "gemini-auto-approval",
+          type: "patrol-prepare-hibernate"
+        }).catch(() => {});
+        await chrome.tabs.update(patrolTab.id, { autoDiscardable: true }).catch(() => {});
+        await chrome.tabs.discard(patrolTab.id).catch(() => {});
+      }
+      return;
+    }
+
+    const chosen = candidates[0];
+    const nextTarget = chosen.target;
+    patrolRuntime.lastActiveSignalAt = now;
+
+    // Create the single patrol tab if none exists yet
+    if (!patrolTab) {
+      if (!config.autoOpenBackgroundTab && !forceOpen) return;
+      patrolRuntime.hibernated = false;
+      const rawCreated = sessionData[extensionCreatedTabsSessionKey];
+      const createdMap = rawCreated && typeof rawCreated === "object" ? { ...rawCreated } : {};
+      const created = await chrome.tabs.create({
+        url: nextTarget.url,
+        active: false,
+        pinned: false
+      }).catch(() => null);
+      if (created?.id !== undefined) {
+        patrolRuntime.patrolTabId = created.id;
+        patrolRuntime.currentConvId = nextTarget.id;
+        patrolRuntime.lastNavigatedAt = now;
+        patrolRuntime.visitedAtByConv[nextTarget.id] = now;
+        if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
+        createdMap[String(created.id)] = { conversationId: nextTarget.id, createdAt: now };
+        await chrome.storage.session.set({ [extensionCreatedTabsSessionKey]: createdMap });
+        await reconcileWatchedTabsAndGroupsInternal(config);
+        schedulePostOpenHeartbeats(created.id);
+      }
+      return;
+    }
+
+    // Wake hibernated / discarded patrol tab directly onto nextTarget
+    if (patrolTab.discarded) {
+      patrolRuntime.hibernated = false;
+      await chrome.tabs.update(patrolTab.id, { autoDiscardable: false, url: nextTarget.url, active: false }).catch(async () => {
+        await chrome.tabs.reload(patrolTab.id).catch(() => {});
+      });
+      patrolRuntime.currentConvId = nextTarget.id;
+      patrolRuntime.lastNavigatedAt = now;
+      patrolRuntime.visitedAtByConv[nextTarget.id] = now;
+      if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
+      schedulePostOpenHeartbeats(patrolTab.id);
+      return;
+    }
+
+    const currentCid = extractConversationId(patrolTab.url || patrolTab.pendingUrl || "");
+    if (currentCid === nextTarget.id) {
+      patrolRuntime.currentConvId = nextTarget.id;
+      patrolRuntime.visitedAtByConv[nextTarget.id] = now;
+      if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
+      await deliverAutoApprovalToTab(patrolTab, config, "heartbeat");
+      return;
+    }
+
+    // Dwell guard: protect chained approvals & active streaming before moving patrol tab
+    const minDwell = Math.max(
+      PATROL_MIN_DWELL_MS,
+      now - patrolRuntime.lastApprovalAt < PATROL_POST_APPROVAL_DWELL_MS ? PATROL_POST_APPROVAL_DWELL_MS : 0
+    );
+    const sinceNav = now - patrolRuntime.lastNavigatedAt;
+    if (sinceNav < minDwell) {
+      schedulePatrolTick(minDwell - sinceNav + 120);
+      return;
+    }
+
+    const canLeaveRes = await chrome.tabs.sendMessage(patrolTab.id, {
+      source: "gemini-auto-approval",
+      type: "patrol-can-leave"
+    }).catch(() => null);
+
+    if (canLeaveRes?.busy) {
+      schedulePatrolTick(2500);
+      return;
+    }
+    if (canLeaveRes?.streaming && chosen.tier > 1 && sinceNav < 14_000) {
+      schedulePatrolTick(3500);
+      return;
+    }
+
+    // Navigate via lightweight SPA router click first; fallback to tabs.update only if not in sidebar DOM
+    const spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
+      source: "gemini-auto-approval",
+      type: "patrol-navigate",
+      id: nextTarget.id,
+      url: nextTarget.url
+    }).catch(() => null);
+
+    if (!spaRes?.ok) {
+      await chrome.tabs.update(patrolTab.id, { url: nextTarget.url, active: false }).catch(() => {});
+    }
+
+    patrolRuntime.hibernated = false;
+    patrolRuntime.currentConvId = nextTarget.id;
+    patrolRuntime.lastNavigatedAt = Date.now();
+    patrolRuntime.visitedAtByConv[nextTarget.id] = Date.now();
+    if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
+    schedulePostOpenHeartbeats(patrolTab.id);
+
+    if (candidates.length > 1) {
+      schedulePatrolTick(PATROL_MIN_DWELL_MS + 400);
+    }
+  } finally {
+    patrolRuntime.tickInFlight = false;
+  }
+}
+
+async function triggerPatrolForConversation(target, configArg, forceOpen = false) {
+  const config = configArg ?? await getAutoApprovalConfig();
+  if (config.watchStrategy === "multi-tab") {
+    return await ensureBackgroundTabForConversation(target, config);
+  }
+  if (target?.id) {
+    markConversationHotForPatrol(target.id, true);
+  }
+  await reconcileWatchedTabsAndGroups(config);
+  schedulePatrolTick(120, { forceOpen });
+  return null;
+}
+
 async function ensureBackgroundTabForConversation(target, configArg) {
   if (!target?.id || !target?.url) return null;
   return enqueueTabEnsure(async () => {
@@ -923,36 +1296,73 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
 
     const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
     const singleTabFocus = config.singleTabFocusMode !== false;
+    const isPatrolMode = config.watchStrategy !== "multi-tab";
 
-    if (targetTab?.id !== undefined) {
-      // 案A: 折りたたみグループ内のタブをアクティブ化する前にグループ外へ出して、グループ展開ちらつきを防ぐ
-      if (typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
-        if (singleTabFocus) {
-          await chrome.tabs.ungroup(targetTab.id).catch(() => {});
-        } else if (chrome.tabGroups?.update) {
-          await chrome.tabGroups.update(targetTab.groupId, { collapsed: false }).catch(() => {});
+    // In Patrol + Single-Tab Focus mode, prefer navigating the active Human Gemini tab in-place via SPA
+    // rather than spawning a new tab or pulling the background patrol tab out of its group.
+    const activeHumanTab = (isPatrolMode && singleTabFocus)
+      ? allTabs.find((t) => t.active && !t.discarded && t.id !== undefined && t.id !== patrolRuntime.patrolTabId && isGeminiOriginUrl(t.url || t.pendingUrl || "")) || null
+      : null;
+
+    if (activeHumanTab && (!targetTab || targetTab.id === patrolRuntime.patrolTabId || targetTab.id === activeHumanTab.id)) {
+      const prevHumanCid = extractConversationId(activeHumanTab.url || activeHumanTab.pendingUrl || "");
+      if (prevHumanCid && prevHumanCid !== cid && isTargetWatching(config, prevHumanCid)) {
+        markConversationHotForPatrol(prevHumanCid, false);
+        schedulePatrolTick(600);
+      }
+      if (prevHumanCid !== cid) {
+        const spaRes = cid
+          ? await chrome.tabs.sendMessage(activeHumanTab.id, {
+              source: "gemini-auto-approval",
+              type: "human-spa-navigate",
+              id: cid,
+              url: targetUrl
+            }).catch(() => null)
+          : null;
+        if (!spaRes?.ok) {
+          await chrome.tabs.update(activeHumanTab.id, { url: targetUrl, active: true }).catch(() => {});
         }
       }
-      const activated = await chrome.tabs.update(targetTab.id, { active: true }).catch(() => null);
-      if (activated?.discarded || targetTab.discarded) {
-        await chrome.tabs.reload(targetTab.id).catch(() => {});
+      if (activeHumanTab.windowId != null) {
+        await chrome.windows.update(activeHumanTab.windowId, { focused: true }).catch(() => {});
       }
-      if (targetTab.windowId != null) {
-        await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
-      }
+      targetTab = activeHumanTab;
     } else {
-      let targetWindowId;
-      try {
-        const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-        if (win?.id != null) targetWindowId = win.id;
-      } catch {
-        // fallback to default window
+      if (targetTab?.id !== undefined && targetTab.id === patrolRuntime.patrolTabId && isPatrolMode) {
+        patrolRuntime.patrolTabId = null;
+        patrolRuntime.hibernated = false;
       }
-      const createOpts = { url: targetUrl, active: true };
-      if (targetWindowId != null) createOpts.windowId = targetWindowId;
-      targetTab = await chrome.tabs.create(createOpts).catch(() => null);
-      if (targetTab?.windowId != null) {
-        await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+
+      if (targetTab?.id !== undefined) {
+        // 案A: 折りたたみグループ内のタブをアクティブ化する前にグループ外へ出して、グループ展開ちらつきを防ぐ
+        if (typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
+          if (singleTabFocus) {
+            await chrome.tabs.ungroup(targetTab.id).catch(() => {});
+          } else if (chrome.tabGroups?.update) {
+            await chrome.tabGroups.update(targetTab.groupId, { collapsed: false }).catch(() => {});
+          }
+        }
+        const activated = await chrome.tabs.update(targetTab.id, { active: true }).catch(() => null);
+        if (activated?.discarded || targetTab.discarded) {
+          await chrome.tabs.reload(targetTab.id).catch(() => {});
+        }
+        if (targetTab.windowId != null) {
+          await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+        }
+      } else {
+        let targetWindowId;
+        try {
+          const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+          if (win?.id != null) targetWindowId = win.id;
+        } catch {
+          // fallback to default window
+        }
+        const createOpts = { url: targetUrl, active: true };
+        if (targetWindowId != null) createOpts.windowId = targetWindowId;
+        targetTab = await chrome.tabs.create(createOpts).catch(() => null);
+        if (targetTab?.windowId != null) {
+          await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+        }
       }
     }
 
@@ -1022,6 +1432,7 @@ async function pulseWatchedBackgroundTabs(configArg, onlyInactive = true) {
     const tabs = await queryGeminiTasks();
     const targets = tabs.filter((tab) => {
       if (tab.id === undefined || tab.discarded) return false;
+      if (config.watchStrategy !== "multi-tab" && patrolRuntime.hibernated && tab.id === patrolRuntime.patrolTabId) return false;
       if (onlyInactive && tab.active) return false;
       return isTargetWatching(config, extractConversationId(tab.url || tab.pendingUrl));
     });
@@ -1090,8 +1501,15 @@ async function runWatchHeartbeat() {
   await reconcileWatchedTabsAndGroups(config);
   if (config.masterPaused) return;
 
+  if (config.watchStrategy !== "multi-tab") {
+    schedulePatrolTick(100);
+  }
+
   const tabs = await queryGeminiTasks();
   await Promise.allSettled(tabs.map(async (tab) => {
+    if (config.watchStrategy !== "multi-tab" && patrolRuntime.hibernated && tab.id === patrolRuntime.patrolTabId) {
+      return;
+    }
     const cid = extractConversationId(tab.url || tab.pendingUrl);
     if (!isTargetWatching(config, cid)) return;
     if (tab.discarded) {
@@ -1279,6 +1697,10 @@ async function handleReportDecision(message, senderTab) {
       }
     }
     await chrome.storage.local.set(updates);
+    if (decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed") {
+      patrolRuntime.lastApprovalAt = at;
+      if (conversationId) markConversationHotForPatrol(conversationId, false);
+    }
     if (decision.outcome === "click-accepted") {
       broadcastSoundCue("approved");
     }
@@ -1337,9 +1759,12 @@ async function applyConversationModeChange(message) {
   }
 
   await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+  if (watching) {
+    markConversationHotForPatrol(id, true);
+  }
   if (watching && !config.masterPaused && config.autoOpenBackgroundTab) {
     const target = config.targets.find((t) => t.id === id);
-    await ensureBackgroundTabForConversation(target, config);
+    await triggerPatrolForConversation(target, config, false);
   }
   await syncWatchedEnvironment(config);
   return await autoApprovalPanelState();
@@ -1795,6 +2220,32 @@ function upsertSidebarCatalog(items, options = {}) {
         observedAt: now
       }, { count: normalizedForIdb.length, updated });
     }
+    // v4.9.0: Signal-driven patrol wakeup when any watched task shows 🚩 attention or running in official sidebar
+    void (async () => {
+      try {
+        const cfg = await getAutoApprovalConfig();
+        if (cfg.masterPaused || cfg.watchStrategy === "multi-tab") return;
+        const watchedSet = new Set(cfg.targets.filter((t) => t.watching === true).map((t) => t.id));
+        let hasUrgent = false;
+        let hasRunning = false;
+        for (const entry of normalizedForIdb) {
+          if (!watchedSet.has(entry.id)) continue;
+          if (entry.nativeStatus === "attention") {
+            const elapsed = Date.now() - (patrolRuntime.visitedAtByConv[entry.id] || 0);
+            markConversationHotForPatrol(entry.id, elapsed >= PATROL_ATTENTION_COOLDOWN_MS);
+            if (elapsed >= PATROL_ATTENTION_COOLDOWN_MS) hasUrgent = true;
+          } else if (entry.nativeStatus === "running") {
+            markConversationHotForPatrol(entry.id, false);
+            hasRunning = true;
+          }
+        }
+        if (hasUrgent) {
+          schedulePatrolTick(200);
+        } else if (hasRunning) {
+          schedulePatrolTick(1200);
+        }
+      } catch {}
+    })();
     return { ok: true, updated, total: Object.keys(map).length };
   });
 }
@@ -2237,8 +2688,33 @@ async function autoApprovalPanelState(options = {}) {
       }
     : null;
 
+  const patrolTabObj = patrolRuntime.patrolTabId !== null
+    ? tabs.find((t) => t.id === patrolRuntime.patrolTabId && !t.active) || null
+    : null;
+  const watchedSet = new Set(config.targets.filter((t) => t.watching === true).map((t) => t.id));
+  let attentionWatchedCount = 0;
+  let hotWatchedCount = 0;
+  const nowTs = Date.now();
+  for (const wid of watchedSet) {
+    if (wid === focusedId) continue;
+    const st = sidebarCatalog?.[wid]?.nativeStatus || "";
+    if (st === "attention") attentionWatchedCount += 1;
+    if (st === "running" || (patrolRuntime.hotUntilByConv[wid] || 0) > nowTs) hotWatchedCount += 1;
+  }
+  const patrolStatus = {
+    strategy: config.watchStrategy || "patrol",
+    autoHibernate: config.patrolAutoHibernate === true,
+    patrolTabId: patrolTabObj?.id ?? null,
+    patrolTabOpen: Boolean(patrolTabObj && !patrolTabObj.discarded),
+    hibernated: Boolean(patrolTabObj && patrolTabObj.discarded && patrolRuntime.hibernated),
+    currentConvId: patrolTabObj ? extractConversationId(patrolTabObj.url || patrolTabObj.pendingUrl || "") : "",
+    attentionCount: attentionWatchedCount,
+    hotCount: hotWatchedCount
+  };
+
   return {
     config,
+    patrolStatus,
     history,
     openTabs: Array.from(openByConv.values()),
     activeTab,
@@ -2259,7 +2735,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
 
   if (message?.source === "gemini-auto-approval-content") {
-    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "rpc-observed", "wake-watched-tabs"]);
+    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "human-left-conversation", "rpc-observed", "wake-watched-tabs"]);
     const trusted = appLevelTypes.has(message.type)
       ? isTrustedGeminiAppSender(sender, message.url)
       : isTrustedGeminiTaskSender(sender, message.url);
@@ -2305,6 +2781,17 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           url: message.url || ""
         }, sender.tab || null);
       }
+      if (message.type === "human-left-conversation") {
+        const leftCid = extractConversationId(message.id || "");
+        if (leftCid) {
+          const cfg = await getAutoApprovalConfig();
+          if (!cfg.masterPaused && cfg.watchStrategy !== "multi-tab" && isTargetWatching(cfg, leftCid)) {
+            markConversationHotForPatrol(leftCid, false);
+            schedulePatrolTick(650);
+          }
+        }
+        return { ok: true };
+      }
       if (message.type === "pending-detected") {
         if (!message.isTurbo) {
           broadcastSoundCue("pending");
@@ -2316,6 +2803,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (now - lastWakePulseAt >= 250) {
           lastWakePulseAt = now;
           void pulseWatchedBackgroundTabs(null, true).catch(() => {});
+          schedulePatrolTick(350);
         }
         return { ok: true };
       }
@@ -2430,8 +2918,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           config.targets.unshift(addedTarget);
         }
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        markConversationHotForPatrol(addedTarget.id, true);
         if (!config.masterPaused && config.autoOpenBackgroundTab) {
-          await ensureBackgroundTabForConversation(addedTarget, config);
+          await triggerPatrolForConversation(addedTarget, config, false);
         }
         await syncWatchedEnvironment(config);
         return await autoApprovalPanelState();
@@ -2442,10 +2931,38 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const targets = targetId
           ? config.targets.filter((t) => t.id === targetId)
           : config.targets.filter((t) => t.watching === true);
-        for (const target of targets) {
-          await ensureBackgroundTabForConversation(target, config);
+        if (config.watchStrategy === "multi-tab") {
+          for (const target of targets) {
+            await ensureBackgroundTabForConversation(target, config);
+          }
+        } else if (targets.length > 0) {
+          for (const t of targets.slice(0, 8)) markConversationHotForPatrol(t.id, true);
+          await triggerPatrolForConversation(targets[0], config, true);
         }
         await syncWatchedEnvironment(config);
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "set-watch-strategy") {
+        const config = await getAutoApprovalConfig();
+        config.watchStrategy = validWatchStrategies.has(message.strategy) ? message.strategy : "patrol";
+        patrolRuntime.hibernated = false;
+        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        await reconcileWatchedTabsAndGroups(config);
+        if (!config.masterPaused && config.watchStrategy === "patrol") {
+          schedulePatrolTick(200);
+        }
+        await syncWatchedEnvironment(config);
+        return await autoApprovalPanelState();
+      }
+      if (message.type === "set-patrol-auto-hibernate") {
+        const config = await getAutoApprovalConfig();
+        config.patrolAutoHibernate = message.enabled === true;
+        if (!config.patrolAutoHibernate) {
+          patrolRuntime.hibernated = false;
+        }
+        patrolRuntime.lastActiveSignalAt = Date.now();
+        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        await reconcileWatchedTabsAndGroups(config);
         return await autoApprovalPanelState();
       }
       if (message.type === "set-auto-open") {
@@ -2480,8 +2997,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         config.masterPaused = message.paused === true;
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         if (!config.masterPaused && config.autoOpenBackgroundTab) {
-          for (const target of config.targets.filter((t) => t.watching === true)) {
-            await ensureBackgroundTabForConversation(target, config);
+          const watchedList = config.targets.filter((t) => t.watching === true);
+          if (config.watchStrategy === "multi-tab") {
+            for (const target of watchedList) {
+              await ensureBackgroundTabForConversation(target, config);
+            }
+          } else if (watchedList.length > 0) {
+            schedulePatrolTick(150);
           }
         }
         await syncWatchedEnvironment(config);
@@ -2731,6 +3253,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (!isWatched) return;
 
     if (becameDiscarded && !config.masterPaused) {
+      if (config.watchStrategy !== "multi-tab" && patrolRuntime.hibernated && tabId === patrolRuntime.patrolTabId) {
+        return;
+      }
       const key = autoReloadCooldownKey(tabId);
       const lastAttempt = (await chrome.storage.session.get(key))[key] ?? 0;
       if (Date.now() - lastAttempt < crashReloadCooldownMs) return;

@@ -82,8 +82,12 @@
     return currentTargetMode() === "turbo";
   }
 
+  let isPatrolWorkerTab = false;
+  let patrolHibernating = false;
+  let bypassSidebarInterceptUntil = 0;
+
   function syncPageBridgeState(sendWakeup = false) {
-    const active = isTargetConversation();
+    const active = !patrolHibernating && (isTargetConversation() || isPatrolWorkerTab);
     if (document.documentElement) {
       document.documentElement.setAttribute(activeAttr, active ? "true" : "false");
     }
@@ -462,6 +466,9 @@
     autoApprovalConfig = next && typeof next === "object"
       ? {
           masterPaused: next.masterPaused === true,
+          singleTabFocusMode: next.singleTabFocusMode !== false,
+          watchStrategy: next.watchStrategy === "multi-tab" ? "multi-tab" : "patrol",
+          patrolAutoHibernate: next.patrolAutoHibernate === true,
           deleteAssist: {
             autoConfirmEnabled: rawDa?.autoConfirmEnabled === true,
             countdownSeconds: Number.isFinite(secs) ? Math.min(10, Math.max(1, Math.round(secs))) : 3,
@@ -2716,6 +2723,7 @@
   window.addEventListener("message", onPageBridgeRpcMessage);
 
   function handleOfficialSidebarClick(event) {
+    if (Date.now() < bypassSidebarInterceptUntil) return;
     if (event.defaultPrevented || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     if (autoApprovalConfig && autoApprovalConfig.singleTabFocusMode === false) return;
@@ -2735,6 +2743,16 @@
     if (!targetCid) return;
     const currentCid = extractConversationId(location.href);
     if (targetCid === currentCid) return;
+    if (!autoApprovalConfig || autoApprovalConfig.watchStrategy !== "multi-tab") {
+      if (currentCid) {
+        void chrome.runtime.sendMessage({
+          source: "gemini-auto-approval-content",
+          type: "human-left-conversation",
+          id: currentCid
+        }).catch(() => {});
+      }
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     void chrome.runtime.sendMessage({
@@ -3223,6 +3241,100 @@
       void crawlFullOfficialSidebar()
         .then(respond, (error) => respond({ ok: false, reason: error?.message || "error", items: [] }));
       return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "patrol-can-leave") {
+      let hasActionableCard = false;
+      for (const item of approvalCards()) {
+        if (!item.requiresPage && canAttemptButton(item.allow)) {
+          hasActionableCard = true;
+          break;
+        }
+      }
+      if (hasActionableCard && isTargetConversation()) {
+        void evaluateAutoApproval();
+      }
+      const isStreaming = Boolean(
+        document.querySelector(
+          "button[aria-label*='回答を停止'], button[aria-label*='生成を停止'], button[aria-label*='Stop response' i], mat-icon[fonticon='stop_circle'], .stop-icon"
+        )
+      );
+      respond({
+        ok: true,
+        busy: Boolean(autoEvalInFlight || hasActionableCard),
+        streaming: isStreaming
+      });
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "patrol-navigate") {
+      const targetId = extractConversationId(message.id || message.url || "");
+      isPatrolWorkerTab = true;
+      patrolHibernating = false;
+      syncPageBridgeState(true);
+      if (!targetId) {
+        respond({ ok: false, reason: "invalid-id" });
+        return;
+      }
+      const currentCid = extractConversationId(location.href);
+      if (currentCid === targetId) {
+        if (isTargetConversation()) void evaluateAutoApproval();
+        respond({ ok: true, method: "already-here" });
+        return;
+      }
+      const links = document.querySelectorAll("a[href*='/app/']");
+      let matchedLink = null;
+      for (const a of links) {
+        const cid = extractConversationId(a.href || a.getAttribute("href") || "");
+        if (cid === targetId) {
+          matchedLink = a;
+          break;
+        }
+      }
+      if (matchedLink) {
+        bypassSidebarInterceptUntil = Date.now() + 800;
+        try {
+          matchedLink.click();
+          setTimeout(() => {
+            syncPageBridgeState(true);
+            if (isTargetConversation()) void evaluateAutoApproval();
+          }, 500);
+          respond({ ok: true, method: "spa-link" });
+          return;
+        } catch {}
+      }
+      respond({ ok: false, reason: "link-not-in-dom" });
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "human-spa-navigate") {
+      const targetId = extractConversationId(message.id || message.url || "");
+      if (!targetId) {
+        respond({ ok: false, reason: "invalid-id" });
+        return;
+      }
+      if (extractConversationId(location.href) === targetId) {
+        respond({ ok: true, method: "already-here" });
+        return;
+      }
+      const links = document.querySelectorAll("a[href*='/app/']");
+      for (const a of links) {
+        const cid = extractConversationId(a.href || a.getAttribute("href") || "");
+        if (cid === targetId) {
+          bypassSidebarInterceptUntil = Date.now() + 800;
+          try {
+            a.click();
+            respond({ ok: true, method: "spa-link" });
+            return;
+          } catch {}
+        }
+      }
+      respond({ ok: false, reason: "link-not-in-dom" });
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "patrol-prepare-hibernate") {
+      patrolHibernating = true;
+      isPatrolWorkerTab = false;
+      syncPageBridgeState(false);
+      respond({ ok: true });
+      return;
     }
     if (message?.source === "command-approval-popup" && message.type === "approve-from-panel" &&
         typeof sender.url === "string" && sender.url.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html")) {
