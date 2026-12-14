@@ -63,8 +63,23 @@
   }
 
   function extractConversationId(value) {
-    if (typeof value !== "string" || !URL.canParse(value)) return "";
-    const match = new URL(value).pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
+    if (typeof value !== "string") return "";
+    const trimmed = value.trim();
+    if (!trimmed) return "";
+    if (/^[A-Za-z0-9_-]{4,128}$/.test(trimmed)) return trimmed;
+    const pageOrigin = location.origin || (typeof location.href === "string" && URL.canParse(location.href) ? new URL(location.href).origin : "https://gemini.google.com");
+    let url = null;
+    try {
+      if (trimmed.startsWith("/")) {
+        url = new URL(trimmed, pageOrigin);
+      } else if (URL.canParse(trimmed)) {
+        url = new URL(trimmed);
+      }
+    } catch {
+      return "";
+    }
+    if (!url || url.origin !== pageOrigin) return "";
+    const match = url.pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
     return match ? match[1] : "";
   }
 
@@ -2700,10 +2715,117 @@
     }, delayMs);
   }
 
+  const spaNavChannel = "gemini-permissions:spa-nav";
+  const pendingSpaNavRequests = new Map();
+
+  function buildAccountAwareAppPath(targetId, rawUrl = "") {
+    const curMatch = location.pathname.match(/^(\/u\/\d+)?\/app(?:\/|$)/);
+    if (curMatch) {
+      return `${curMatch[1] || ""}/app/${targetId}`;
+    }
+    if (typeof rawUrl === "string" && rawUrl) {
+      try {
+        const u = new URL(rawUrl, location.origin);
+        if (u.origin === location.origin) {
+          const m = u.pathname.match(/^(\/u\/\d+)?\/app\/[A-Za-z0-9_-]+/);
+          if (m) return `${m[1] || ""}/app/${targetId}`;
+        }
+      } catch {}
+    }
+    return `/app/${targetId}`;
+  }
+
+  async function performInPageSpaNavigation({
+    targetId = "",
+    targetUrl = "",
+    replaceHistory = false,
+    expectedTitle = "",
+    verifyTimeoutMs = 550
+  } = {}) {
+    const cid = extractConversationId(targetId || targetUrl || "");
+    if (!cid) return { ok: false, reason: "invalid-id" };
+    if (extractConversationId(location.href) === cid) {
+      return { ok: true, method: "already-here", href: location.href };
+    }
+
+    bypassSidebarInterceptUntil = Date.now() + 1200;
+    const targetPath = buildAccountAwareAppPath(cid, targetUrl);
+    const requestId = crypto.randomUUID();
+    const waitBudgetMs = Math.max(300, Number(verifyTimeoutMs) || 550) + 320;
+
+    const bridgeResult = await new Promise((resolve) => {
+      const timerId = setTimeout(() => {
+        pendingSpaNavRequests.delete(requestId);
+        resolve(null);
+      }, waitBudgetMs);
+      pendingSpaNavRequests.set(requestId, {
+        resolve: (res) => {
+          clearTimeout(timerId);
+          pendingSpaNavRequests.delete(requestId);
+          resolve(res);
+        }
+      });
+      try {
+        window.postMessage({
+          source: spaNavChannel,
+          type: "navigate",
+          requestId,
+          targetId: cid,
+          targetPath,
+          replaceHistory: replaceHistory === true,
+          expectedTitle: typeof expectedTitle === "string" ? expectedTitle : "",
+          verifyTimeoutMs
+        }, location.origin);
+      } catch {
+        clearTimeout(timerId);
+        pendingSpaNavRequests.delete(requestId);
+        resolve(null);
+      }
+    });
+
+    if (bridgeResult?.ok) {
+      onUrlChanged();
+      return bridgeResult;
+    }
+
+    // Isolated-world fallback if MAIN-world bridge timed out before replying
+    if (!bridgeResult) {
+      const link = findSidebarLinkById(cid);
+      if (link) {
+        bypassSidebarInterceptUntil = Date.now() + 900;
+        try {
+          const ev = new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            view: window,
+            button: 0,
+            buttons: 1,
+            detail: 1
+          });
+          link.dispatchEvent(ev);
+          await sleepMs(60);
+          if (extractConversationId(location.href) === cid) {
+            onUrlChanged();
+            return { ok: true, method: "isolated-spa-link", href: location.href };
+          }
+        } catch {}
+      }
+      return { ok: false, reason: "bridge-timeout" };
+    }
+
+    return bridgeResult;
+  }
+
   let lastRpcForwardAt = 0;
   function onPageBridgeRpcMessage(event) {
     if (event.source !== window || event.origin !== location.origin) return;
     const data = event.data;
+    if (data && data.source === spaNavChannel && data.type === "navigate-result" && typeof data.requestId === "string") {
+      const pending = pendingSpaNavRequests.get(data.requestId);
+      if (pending) pending.resolve(data.result || { ok: false, reason: "empty-result" });
+      return;
+    }
     if (!data || data.source !== "gemini-permissions:rpc-observer" || data.type !== "rpc-response") return;
     if (typeof data.text !== "string" || data.text.length < 32) return;
     try { ingestTurnTimestampsFromRpc(data.text); } catch {}
@@ -3266,68 +3388,43 @@
       return;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "patrol-navigate") {
-      const targetId = extractConversationId(message.id || message.url || "");
       isPatrolWorkerTab = true;
       patrolHibernating = false;
       syncPageBridgeState(true);
-      if (!targetId) {
-        respond({ ok: false, reason: "invalid-id" });
-        return;
-      }
-      const currentCid = extractConversationId(location.href);
-      if (currentCid === targetId) {
-        if (isTargetConversation()) void evaluateAutoApproval();
-        respond({ ok: true, method: "already-here" });
-        return;
-      }
-      const links = document.querySelectorAll("a[href*='/app/']");
-      let matchedLink = null;
-      for (const a of links) {
-        const cid = extractConversationId(a.href || a.getAttribute("href") || "");
-        if (cid === targetId) {
-          matchedLink = a;
-          break;
+      void performInPageSpaNavigation({
+        targetId: message.id || "",
+        targetUrl: message.url || "",
+        replaceHistory: true,
+        expectedTitle: "",
+        verifyTimeoutMs: 480
+      }).then((res) => {
+        if (res?.ok) {
+          for (const delay of [260, 680]) {
+            setTimeout(() => {
+              syncPageBridgeState(true);
+              if (isTargetConversation()) void evaluateAutoApproval();
+            }, delay);
+          }
         }
-      }
-      if (matchedLink) {
-        bypassSidebarInterceptUntil = Date.now() + 800;
-        try {
-          matchedLink.click();
-          setTimeout(() => {
-            syncPageBridgeState(true);
-            if (isTargetConversation()) void evaluateAutoApproval();
-          }, 500);
-          respond({ ok: true, method: "spa-link" });
-          return;
-        } catch {}
-      }
-      respond({ ok: false, reason: "link-not-in-dom" });
-      return;
+        respond(res || { ok: false, reason: "no-response" });
+      }).catch((err) => {
+        respond({ ok: false, reason: err?.message || "patrol-spa-error" });
+      });
+      return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "human-spa-navigate") {
-      const targetId = extractConversationId(message.id || message.url || "");
-      if (!targetId) {
-        respond({ ok: false, reason: "invalid-id" });
-        return;
-      }
-      if (extractConversationId(location.href) === targetId) {
-        respond({ ok: true, method: "already-here" });
-        return;
-      }
-      const links = document.querySelectorAll("a[href*='/app/']");
-      for (const a of links) {
-        const cid = extractConversationId(a.href || a.getAttribute("href") || "");
-        if (cid === targetId) {
-          bypassSidebarInterceptUntil = Date.now() + 800;
-          try {
-            a.click();
-            respond({ ok: true, method: "spa-link" });
-            return;
-          } catch {}
-        }
-      }
-      respond({ ok: false, reason: "link-not-in-dom" });
-      return;
+      void performInPageSpaNavigation({
+        targetId: message.id || "",
+        targetUrl: message.url || "",
+        replaceHistory: false,
+        expectedTitle: message.expectedTitle || "",
+        verifyTimeoutMs: 550
+      }).then((res) => {
+        respond(res || { ok: false, reason: "no-response" });
+      }).catch((err) => {
+        respond({ ok: false, reason: err?.message || "human-spa-error" });
+      });
+      return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "patrol-prepare-hibernate") {
       patrolHibernating = true;
@@ -3381,6 +3478,10 @@
       try { sidebarObserver?.disconnect(); } catch {}
       try { sidebarBootObserver?.disconnect(); } catch {}
       try { conversationContentObserver?.disconnect(); } catch {}
+      for (const [, entry] of pendingSpaNavRequests) {
+        try { entry.resolve({ ok: false, reason: "disposed" }); } catch {}
+      }
+      pendingSpaNavRequests.clear();
       window.removeEventListener("message", onPageBridgeRpcMessage);
       document.removeEventListener("click", handleOfficialSidebarClick, true);
       clearActiveDeleteCountdown("");
