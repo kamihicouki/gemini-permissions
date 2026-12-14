@@ -1390,7 +1390,8 @@ function defaultQuotaState() {
 const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
 const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "mode", "tag", "status", "none"]);
 const validSortByModes = new Set(["sidebar", "recent", "count", "title"]);
-const watchViewPrefsSchemaVersion = 4;
+const watchViewPrefsSchemaVersion = 5;
+const validFontScales = new Set(["compact", "normal", "large"]);
 
 function defaultWatchViewPrefs() {
   return {
@@ -1401,6 +1402,8 @@ function defaultWatchViewPrefs() {
     selectedProjectId: "all",
     autoFollowProject: false,
     compactDensity: false,
+    fontScale: "normal",
+    wrapTitles: false,
     turboOnly: false,
     collapsedGroups: []
   };
@@ -1419,6 +1422,10 @@ function normalizeWatchViewPrefs(raw) {
   const rawProj = typeof raw.selectedProjectId === "string" ? raw.selectedProjectId.trim().slice(0, 48) : "all";
   const migratedAutoFollow = ver < 4 ? false : raw.autoFollowProject === true;
   const migratedSelectedProjectId = ver < 4 ? "all" : (rawProj || "all");
+  const migratedFontScale = ver < 5
+    ? "normal"
+    : (validFontScales.has(raw.fontScale) ? raw.fontScale : (raw.compactDensity === true ? "compact" : "normal"));
+  const migratedCompact = migratedFontScale === "compact";
   return {
     prefsVersion: watchViewPrefsSchemaVersion,
     groupBy: migratedGroupBy,
@@ -1426,7 +1433,9 @@ function normalizeWatchViewPrefs(raw) {
     filterTag: typeof raw.filterTag === "string" && raw.filterTag.trim() ? raw.filterTag.trim() : "all",
     selectedProjectId: migratedSelectedProjectId,
     autoFollowProject: migratedAutoFollow,
-    compactDensity: raw.compactDensity === true,
+    compactDensity: migratedCompact,
+    fontScale: migratedFontScale,
+    wrapTitles: ver < 5 ? false : raw.wrapTitles === true,
     turboOnly: raw.turboOnly === true,
     collapsedGroups: Array.isArray(raw.collapsedGroups)
       ? Array.from(new Set(raw.collapsedGroups.filter((k) => typeof k === "string" && k.length <= 80))).slice(0, 60)
