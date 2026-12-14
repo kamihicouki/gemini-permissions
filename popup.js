@@ -2965,6 +2965,8 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
     prefs.selectedProjectId || "all",
     prefs.turboOnly ? "1" : "0",
     prefs.compactDensity ? "1" : "0",
+    prefs.fontScale || "normal",
+    prefs.wrapTitles ? "1" : "0",
     Array.isArray(prefs.collapsedGroups) ? prefs.collapsedGroups.join(",") : "",
     activeFilterTag || "",
     queryRaw || "",
@@ -3113,6 +3115,8 @@ function renderAutoApproval(payload) {
     selectedProjectId: "all",
     autoFollowProject: false,
     compactDensity: false,
+    fontScale: "normal",
+    wrapTitles: false,
     turboOnly: false,
     collapsedGroups: []
   };
@@ -3154,8 +3158,24 @@ function renderAutoApproval(payload) {
   }
   renderWatchViewControls(prefs);
 
+  const activeFontScale = ["compact", "normal", "large"].includes(prefs.fontScale)
+    ? prefs.fontScale
+    : (prefs.compactDensity === true ? "compact" : "normal");
+  const wrapOn = prefs.wrapTitles === true;
   if (panelWatchEl) {
-    panelWatchEl.classList.toggle("is-ultra-compact", prefs.compactDensity === true);
+    panelWatchEl.classList.toggle("is-ultra-compact", activeFontScale === "compact");
+    panelWatchEl.classList.toggle("is-font-large", activeFontScale === "large");
+    panelWatchEl.classList.toggle("is-wrap-titles", wrapOn);
+  }
+  document.querySelectorAll("[data-font-scale]").forEach((btn) => {
+    const on = btn.dataset.fontScale === activeFontScale;
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  });
+  const wrapToggleEl = document.querySelector("#watch-wrap-titles-toggle");
+  if (wrapToggleEl) {
+    wrapToggleEl.classList.toggle("is-active", wrapOn);
+    wrapToggleEl.setAttribute("aria-pressed", String(wrapOn));
   }
   if (watchAutofollowToggle) {
     const afOn = prefs.autoFollowProject === true;
@@ -3168,7 +3188,7 @@ function renderAutoApproval(payload) {
     watchTurboFilterToggle.setAttribute("aria-pressed", String(turboOn));
   }
   if (watchDensityToggle) {
-    const denseOn = prefs.compactDensity === true;
+    const denseOn = activeFontScale === "compact";
     watchDensityToggle.classList.toggle("is-active", denseOn);
     watchDensityToggle.setAttribute("aria-pressed", String(denseOn));
   }
@@ -5908,9 +5928,26 @@ watchTurboFilterToggle?.addEventListener("click", () => {
 });
 
 watchDensityToggle?.addEventListener("click", () => {
-  const current = uiState.lastPayload?.watchViewPrefs?.compactDensity === true;
+  const current = uiState.lastPayload?.watchViewPrefs?.fontScale === "compact";
+  const nextScale = current ? "normal" : "compact";
   void autoApprovalAction("update-watch-view-prefs", {
-    prefs: { compactDensity: !current }
+    prefs: { fontScale: nextScale, compactDensity: nextScale === "compact" }
+  }).then(renderAutoApproval);
+});
+
+document.querySelectorAll("[data-font-scale]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const scale = btn.dataset.fontScale || "normal";
+    void autoApprovalAction("update-watch-view-prefs", {
+      prefs: { fontScale: scale, compactDensity: scale === "compact" }
+    }).then(renderAutoApproval);
+  });
+});
+
+document.querySelector("#watch-wrap-titles-toggle")?.addEventListener("click", () => {
+  const current = uiState.lastPayload?.watchViewPrefs?.wrapTitles === true;
+  void autoApprovalAction("update-watch-view-prefs", {
+    prefs: { wrapTitles: !current }
   }).then(renderAutoApproval);
 });
 

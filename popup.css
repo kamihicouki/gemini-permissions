@@ -6023,3 +6023,197 @@ body {
   gap: 10px;
   padding: 10px 4px;
 }
+
+
+/* =====================================================================
+ * v4.8.0: Task Typography & Readability Overhaul (小 / 標準 / 大 + 2行表示)
+ * ===================================================================== */
+
+/* Fix unintended persistent blue focus ring on topbar circular icon buttons */
+.g-header.is-v45-topbar .g-icon-action-btn:focus:not(:focus-visible),
+.g-top-seg-btn:focus:not(:focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.g-header.is-v45-topbar .g-icon-action-btn:focus-visible {
+  outline: 2px solid var(--g-accent);
+  outline-offset: 1px;
+}
+
+/* Search bar & filter shelf legibility */
+.g-upper-header .g-watch-search-bar.is-inline input {
+  font-size: 13.5px;
+}
+
+.g-filter-shelf-quiet {
+  font-size: 12px;
+  opacity: 0.82;
+}
+
+.g-active-filters.is-fixed-shelf .g-active-filter-chip {
+  font-size: 11.5px;
+}
+
+/* Upper panel task rows: Standard (14px) default */
+.g-square-panel.is-upper .g-pill-list {
+  gap: 3px !important;
+}
+
+.g-square-panel.is-upper .g-conv-item,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row {
+  min-height: 36px !important;
+  padding: 0 11px;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 36px !important;
+  gap: 7px;
+}
+
+.g-dense-main-row .g-conv-btn {
+  gap: 7px;
+  padding: 6px 0;
+}
+
+.g-dense-proj-dot {
+  width: 7.5px;
+  height: 7.5px;
+}
+
+.g-dense-pin {
+  width: 14px;
+  height: 14px;
+}
+
+.g-dense-pin svg {
+  width: 13px;
+  height: 13px;
+}
+
+.g-dense-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.42;
+  letter-spacing: 0.01em;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-active,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-current-tab {
+  border-radius: 16px !important;
+}
+
+/* Active / currently open task automatically expands up to 2 lines so full context is readable */
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-active .g-dense-title,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-current-tab .g-dense-title {
+  font-weight: 650;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Compact right-side badges to maximize title width */
+.g-pure-count-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Lower panel typography upgrade */
+.g-dock-sheet-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.g-subtab-btn {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.g-related-row {
+  min-height: 35px;
+  padding: 6px 11px;
+  font-size: 13.5px;
+}
+
+.g-related-title {
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.g-related-group-label {
+  font-size: 11.5px;
+}
+
+.g-square-panel.is-lower .g-chip-btn,
+.g-square-panel.is-lower .g-meta-tag-remove,
+.g-square-panel.is-lower .g-mini-btn {
+  font-size: 12.5px;
+}
+
+.g-meta-deep-preview {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* Option: 2-Line Title Wrap Mode (↵ 2行表示) */
+#panel-watch.is-wrap-titles .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row,
+#panel-watch.is-wrap-titles .g-related-row {
+  border-radius: 14px !important;
+}
+
+#panel-watch.is-wrap-titles .g-dense-title,
+#panel-watch.is-wrap-titles .g-related-title {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Option: Large Font Scale (A+ 大: 15.5px) */
+#panel-watch.is-font-large .g-square-panel.is-upper .g-conv-item,
+#panel-watch.is-font-large .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row,
+#panel-watch.is-font-large .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 40px !important;
+}
+
+#panel-watch.is-font-large .g-dense-title {
+  font-size: 15.5px;
+  line-height: 1.45;
+}
+
+#panel-watch.is-font-large .g-dock-sheet-title {
+  font-size: 15.5px;
+}
+
+#panel-watch.is-font-large .g-related-row,
+#panel-watch.is-font-large .g-related-title {
+  font-size: 14.5px;
+  min-height: 38px;
+}
+
+#panel-watch.is-font-large .g-subtab-btn,
+#panel-watch.is-font-large .g-square-panel.is-lower .g-chip-btn,
+#panel-watch.is-font-large .g-meta-deep-preview {
+  font-size: 13px;
+}
+
+/* Option: Compact Font Scale (A- 小: 12.5px) */
+#panel-watch.is-ultra-compact .g-square-panel.is-upper .g-conv-item,
+#panel-watch.is-ultra-compact .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row,
+#panel-watch.is-ultra-compact .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 31px !important;
+}
+
+#panel-watch.is-ultra-compact .g-dense-title {
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+
+#panel-watch.is-ultra-compact .g-related-row,
+#panel-watch.is-ultra-compact .g-related-title {
+  font-size: 12.5px;
+  min-height: 31px;
+}
