@@ -11,7 +11,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.5.2');
+  assert.equal(manifest.version, '4.6.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -154,4 +154,17 @@ test('requestLock delegates to globalThis.navigator.locks.request when Web Locks
     if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
     else delete globalThis.navigator;
   }
+});
+
+test("v4.6.0: lower panel includes related tasks tab and upper list does not auto-filter by default", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  assert.match(html, /id="dock-tab-btn-related"/);
+  assert.match(html, /id="dock-pane-related"/);
+  assert.match(html, /id="dock-related-list"/);
+  assert.match(bg, /watchViewPrefsSchemaVersion\s*=\s*4/);
+  assert.match(bg, /autoFollowProject:\s*false/);
+  assert.match(pop, /function computeRelatedTasks\(/);
+  assert.match(pop, /function renderRelatedTasksIntoLowerDock\(/);
 });
