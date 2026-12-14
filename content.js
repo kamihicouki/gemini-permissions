@@ -2356,12 +2356,350 @@
     return { ok: true, count: items.length, items };
   }
 
+
+  // =========================================================================
+  // v4.7.0: Per-Message Timestamp Display (Server hNvQHb + Live First-Seen)
+  // =========================================================================
+  const MSG_TS_STORAGE_KEY = "geminiGravityMsgTimestampsV1";
+  const MSG_TS_MAX_CONVS = 200;
+  const MSG_TS_STYLE_ID = "gemini-gravity-msg-ts-style";
+  let msgTsStore = {};
+  let msgTsStoreLoaded = false;
+  let msgTsPersistTimer;
+  let msgTsRenderTimer;
+  let msgTsHydratedConvId = "";
+  let msgTsHydratedAt = 0;
+  let msgTsHydratedDomCount = 0;
+
+  function ensureMessageTimestampStyles() {
+    if (document.getElementById(MSG_TS_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = MSG_TS_STYLE_ID;
+    style.textContent = `
+      .gg-msg-ts {
+        display: block;
+        font-size: 11px;
+        line-height: 1.4;
+        font-variant-numeric: tabular-nums;
+        color: var(--gm-sys-color-on-surface-variant, rgba(128, 134, 139, 0.9));
+        opacity: 0.72;
+        margin-top: 4px;
+        user-select: none;
+        pointer-events: auto;
+        letter-spacing: 0.01em;
+      }
+      .gg-msg-ts.is-user {
+        text-align: right;
+        padding-right: 6px;
+      }
+      .gg-msg-ts.is-model {
+        text-align: left;
+        padding-left: 2px;
+        margin-top: 6px;
+      }
+    `;
+    (document.head || document.documentElement)?.appendChild(style);
+  }
+
+  function normalizeTsTextKey(role, text) {
+    const clean = String(text || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    if (clean.length < 2) return "";
+    return `${role}:${quickBodyHash(clean)}`;
+  }
+
+  function formatMessageTimestampDisplay(tsMs) {
+    if (!Number.isFinite(tsMs) || tsMs <= 0) return { label: "", full: "" };
+    const d = new Date(tsMs);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    const day = d.getDate();
+    const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const full = `${y}/${pad(m)}/${pad(day)} ${hhmm}:${pad(d.getSeconds())}`;
+    const sameYear = y === now.getFullYear();
+    const sameDay = sameYear && m === (now.getMonth() + 1) && day === now.getDate();
+    const label = sameDay ? hhmm : (sameYear ? `${m}/${day} ${hhmm}` : `${y}/${m}/${day} ${hhmm}`);
+    return { label, full };
+  }
+
+  function loadMessageTimestampStore() {
+    if (msgTsStoreLoaded) return Promise.resolve();
+    msgTsStoreLoaded = true;
+    try {
+      return chrome.storage.local.get(MSG_TS_STORAGE_KEY).then((res) => {
+        const raw = res?.[MSG_TS_STORAGE_KEY];
+        if (raw && typeof raw === "object") {
+          msgTsStore = raw;
+        }
+        scheduleRenderMessageTimestamps(120);
+      }).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
+  function schedulePersistMessageTimestampStore() {
+    clearTimeout(msgTsPersistTimer);
+    msgTsPersistTimer = setTimeout(() => {
+      try {
+        const entries = Object.entries(msgTsStore);
+        if (entries.length > MSG_TS_MAX_CONVS) {
+          entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+          msgTsStore = Object.fromEntries(entries.slice(0, MSG_TS_MAX_CONVS));
+        }
+        void chrome.storage.local.set({ [MSG_TS_STORAGE_KEY]: msgTsStore }).catch(() => {});
+      } catch {}
+    }, 600);
+  }
+
+  function upsertConvTimestampEntry(convId, { turnId = "", textKey = "", tsMs = 0, source = "server" }) {
+    if (!convId || !Number.isFinite(tsMs) || tsMs <= 0) return false;
+    let rec = msgTsStore[convId];
+    if (!rec || typeof rec !== "object") {
+      rec = { byTurnId: {}, byTextKey: {}, updatedAt: 0 };
+      msgTsStore[convId] = rec;
+    }
+    if (!rec.byTurnId) rec.byTurnId = {};
+    if (!rec.byTextKey) rec.byTextKey = {};
+    let changed = false;
+    if (turnId) {
+      const prev = rec.byTurnId[turnId];
+      if (!prev || (source === "server" && prev !== tsMs)) {
+        rec.byTurnId[turnId] = tsMs;
+        changed = true;
+      }
+    }
+    if (textKey) {
+      const prev = rec.byTextKey[textKey];
+      if (!prev || (source === "server" && prev !== tsMs)) {
+        rec.byTextKey[textKey] = tsMs;
+        changed = true;
+      }
+    }
+    if (changed) {
+      rec.updatedAt = Date.now();
+      schedulePersistMessageTimestampStore();
+    }
+    return changed;
+  }
+
+  function ingestTurnTimestampsFromRpc(rawText) {
+    if (typeof rawText !== "string" || rawText.length < 32 || !rawText.includes("r_")) return;
+    const cleaned = rawText.replace(/^\)\]\}'\s*/, "");
+    const lines = cleaned.split(/\r?\n/);
+    const payloads = [];
+
+    function unwrap(node, depth = 0) {
+      if (!Array.isArray(node) || depth > 5) return;
+      if (node[0] === "wrb.fr" && typeof node[2] === "string") {
+        try { payloads.push(JSON.parse(node[2])); } catch {}
+        return;
+      }
+      for (let i = 0; i < node.length && i < 64; i++) {
+        if (Array.isArray(node[i])) unwrap(node[i], depth + 1);
+      }
+    }
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || /^\d+$/.test(trimmed) || (!trimmed.startsWith("[") && !trimmed.startsWith("{"))) continue;
+      try { unwrap(JSON.parse(trimmed), 0); } catch {}
+    }
+
+    function findTs(turnNode) {
+      let found = 0;
+      function scan(val, d) {
+        if (found || d > 2 || val === null || val === undefined) return;
+        if (Array.isArray(val)) {
+          if (
+            val.length >= 1 && val.length <= 2 &&
+            typeof val[0] === "number" && Number.isInteger(val[0]) &&
+            val[0] > 1_650_000_000 && val[0] < 2_500_000_000 &&
+            (val.length === 1 || (typeof val[1] === "number" && val[1] >= 0 && val[1] < 1_000_000_000))
+          ) {
+            found = val[0] * 1000 + (val.length === 2 ? Math.floor(val[1] / 1_000_000) : 0);
+            return;
+          }
+          for (let i = 0; i < val.length && i < 24; i++) {
+            if (d === 0 && (i === 0 || i === 2 || i === 3)) continue;
+            scan(val[i], d + 1);
+            if (found) return;
+          }
+        } else if (typeof val === "number" && Number.isInteger(val) && val > 1_650_000_000 && val < 2_500_000_000) {
+          found = val * 1000;
+        }
+      }
+      scan(turnNode, 0);
+      return found;
+    }
+
+    function collectStrs(node, out, d, maxD) {
+      if (d > maxD || out.length >= 8) return;
+      if (typeof node === "string") {
+        const s = node.trim();
+        if (s.length >= 2 && !/^(?:c_|r_|rc_|SW_|[0-9a-f]{16,})/i.test(s) && !/^https?:\/\/lh\d+\./i.test(s)) {
+          out.push(s);
+        }
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length && i < 32; i++) collectStrs(node[i], out, d + 1, maxD);
+      }
+    }
+
+    let anyUpdated = false;
+    function scanTurns(node, depth = 0) {
+      if (!Array.isArray(node) || depth > 8) return;
+      if (
+        Array.isArray(node[0]) &&
+        typeof node[0][0] === "string" &&
+        typeof node[0][1] === "string" &&
+        /^c_[0-9a-f]{8,}$/i.test(node[0][0]) &&
+        /^r_[0-9a-f]{8,}$/i.test(node[0][1])
+      ) {
+        const cid = node[0][0].replace(/^c_/i, "").toLowerCase();
+        const turnId = node[0][1];
+        const tsMs = findTs(node);
+        if (tsMs > 0) {
+          const uTexts = [];
+          const mTexts = [];
+          if (Array.isArray(node[2])) collectStrs(node[2], uTexts, 0, 5);
+          if (Array.isArray(node[3])) collectStrs(node[3], mTexts, 0, 6);
+          const uKey = uTexts.length > 0 ? normalizeTsTextKey("user", uTexts[0]) : "";
+          const bestModel = mTexts.length > 0 ? mTexts.sort((a, b) => b.length - a.length)[0] : "";
+          const mKey = bestModel ? normalizeTsTextKey("model", bestModel) : "";
+          if (upsertConvTimestampEntry(cid, { turnId, textKey: uKey, tsMs, source: "server" })) anyUpdated = true;
+          if (mKey && upsertConvTimestampEntry(cid, { turnId, textKey: mKey, tsMs, source: "server" })) anyUpdated = true;
+        }
+        return;
+      }
+      for (let i = 0; i < node.length && i < 400; i++) {
+        if (Array.isArray(node[i])) scanTurns(node[i], depth + 1);
+      }
+    }
+
+    for (const data of payloads) scanTurns(data, 0);
+    if (anyUpdated) scheduleRenderMessageTimestamps(80);
+  }
+
+  function extractDomTurnId(el) {
+    let cur = el;
+    for (let i = 0; i < 4 && cur; i++) {
+      for (const attr of ["data-turn-id", "data-response-id", "data-message-id", "id"]) {
+        const val = cur.getAttribute?.(attr) || "";
+        const m = val.match(/(r_[0-9a-f]{8,})/i);
+        if (m) return m[1];
+      }
+      cur = cur.parentElement;
+    }
+    return "";
+  }
+
+  function extractDomCleanTurnText(el) {
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll(".gg-msg-ts, style, script, button, mat-icon, .mat-icon").forEach((n) => n.remove());
+    return (clone.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function renderMessageTimestampsInDom() {
+    const convId = extractConversationId(location.href);
+    if (!convId) return;
+    ensureMessageTimestampStyles();
+
+    const root = findConversationMainRoot();
+    if (!root) return;
+
+    const rawNodes = Array.from(root.querySelectorAll("user-query, model-response"));
+    const turnNodes = rawNodes.filter((el) => {
+      if (el.closest(bodyExcludedAncestorSel)) return false;
+      const parentTurn = el.parentElement?.closest("user-query, model-response");
+      return !parentTurn || !root.contains(parentTurn);
+    });
+
+    if (convId !== msgTsHydratedConvId) {
+      msgTsHydratedConvId = convId;
+      msgTsHydratedAt = Date.now();
+      msgTsHydratedDomCount = turnNodes.length;
+    } else if (msgTsHydratedDomCount === 0 && turnNodes.length > 0 && Date.now() - msgTsHydratedAt < 4000) {
+      msgTsHydratedDomCount = turnNodes.length;
+    }
+
+    const rec = msgTsStore[convId] || { byTurnId: {}, byTextKey: {} };
+    const allowLiveStamp = Date.now() - msgTsHydratedAt > 4000 && turnNodes.length > msgTsHydratedDomCount;
+    const resolvedList = [];
+
+    for (let idx = 0; idx < turnNodes.length; idx++) {
+      const el = turnNodes[idx];
+      const role = el.tagName.toLowerCase() === "user-query" ? "user" : "model";
+      const turnId = extractDomTurnId(el);
+      const cleanText = extractDomCleanTurnText(el);
+      const textKey = normalizeTsTextKey(role, cleanText);
+
+      let tsMs = (turnId && rec.byTurnId?.[turnId]) || (textKey && rec.byTextKey?.[textKey]) || 0;
+      if (!tsMs && allowLiveStamp && idx >= msgTsHydratedDomCount && cleanText.length >= 2) {
+        tsMs = Date.now();
+        upsertConvTimestampEntry(convId, { turnId, textKey, tsMs, source: "live" });
+      }
+      resolvedList.push({ el, role, tsMs });
+    }
+
+    if (turnNodes.length > msgTsHydratedDomCount && Date.now() - msgTsHydratedAt > 4000) {
+      msgTsHydratedDomCount = turnNodes.length;
+    }
+
+    // Sibling fallback: if user-query has server timestamp and immediately following model-response lacks one (or vice versa)
+    for (let i = 0; i < resolvedList.length; i++) {
+      const cur = resolvedList[i];
+      if (!cur.tsMs) {
+        const prev = i > 0 ? resolvedList[i - 1] : null;
+        const next = i + 1 < resolvedList.length ? resolvedList[i + 1] : null;
+        if (cur.role === "model" && prev?.role === "user" && prev.tsMs) {
+          cur.tsMs = prev.tsMs;
+        } else if (cur.role === "user" && next?.role === "model" && next.tsMs) {
+          cur.tsMs = next.tsMs;
+        }
+      }
+    }
+
+    for (const { el, role, tsMs } of resolvedList) {
+      const existing = el.querySelector(":scope > .gg-msg-ts");
+      if (!tsMs) continue;
+      const { label, full } = formatMessageTimestampDisplay(tsMs);
+      if (!label) continue;
+      if (existing) {
+        if (existing.dataset.ggTs !== String(tsMs)) {
+          existing.dataset.ggTs = String(tsMs);
+          existing.textContent = label;
+          existing.title = full;
+        }
+      } else {
+        const badge = document.createElement("div");
+        badge.className = `gg-msg-ts is-${role}`;
+        badge.dataset.ggTs = String(tsMs);
+        badge.textContent = label;
+        badge.title = full;
+        el.appendChild(badge);
+      }
+    }
+  }
+
+  function scheduleRenderMessageTimestamps(delayMs = 240) {
+    clearTimeout(msgTsRenderTimer);
+    msgTsRenderTimer = setTimeout(() => {
+      try {
+        renderMessageTimestampsInDom();
+      } catch {}
+    }, delayMs);
+  }
+
   let lastRpcForwardAt = 0;
   function onPageBridgeRpcMessage(event) {
     if (event.source !== window || event.origin !== location.origin) return;
     const data = event.data;
     if (!data || data.source !== "gemini-permissions:rpc-observer" || data.type !== "rpc-response") return;
     if (typeof data.text !== "string" || data.text.length < 32) return;
+    try { ingestTurnTimestampsFromRpc(data.text); } catch {}
     const now = Date.now();
     if (now - lastRpcForwardAt < 150) return;
     lastRpcForwardAt = now;
@@ -2811,6 +3149,7 @@
 
 
   function scheduleResourceScan(delayMs = 800) {
+    scheduleRenderMessageTimestamps(Math.min(delayMs, 350));
     if (resourceScanTimer !== undefined) return;
     resourceScanTimer = setTimeout(() => {
       resourceScanTimer = undefined;
@@ -2922,6 +3261,10 @@
       sidebarScanDebounceTimer = undefined;
       clearTimeout(resourceScanTimer);
       resourceScanTimer = undefined;
+      clearTimeout(msgTsRenderTimer);
+      msgTsRenderTimer = undefined;
+      clearTimeout(msgTsPersistTimer);
+      msgTsPersistTimer = undefined;
       clearInterval(dashboardExtractTimer);
       try { sidebarObserver?.disconnect(); } catch {}
       try { sidebarBootObserver?.disconnect(); } catch {}
@@ -2953,4 +3296,5 @@
   ensureConversationContentObserver();
   scheduleSidebarCatalogScan(150);
   scheduleResourceScan(600);
+  void loadMessageTimestampStore();
 })();
