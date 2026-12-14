@@ -99,7 +99,7 @@ async function hydrateFromIdbBackup() {
     }
 
     const sidebarItems = conversations
-      .filter((c) => c?.id && c?.title)
+      .filter((c) => c?.id && c?.title && !c?.deletedAt)
       .map((c, idx) => ({
         id: c.id,
         url: c.url,
@@ -115,6 +115,10 @@ async function hydrateFromIdbBackup() {
 
     for (const c of conversations) {
       if (!c?.id) continue;
+      if (c.deletedAt) {
+        engine.markConversationsDeleted([c.id], c.deletedAt);
+        continue;
+      }
       const convTurns = turnsByConv.get(c.id) || [];
       if (convTurns.length > 0 || c.resources || c.lastUserPreview) {
         engine.upsertConversationSnapshot({
@@ -163,6 +167,14 @@ function applyIngestEvent(evt) {
   if (type === "taxonomy_sync" && payload?.conversationId) {
     engine.upsertTaxonomy(payload.conversationId, payload.taxonomy);
     return true;
+  }
+  if (type === "conversation_deleted" && Array.isArray(payload?.conversationIds)) {
+    const res = engine.markConversationsDeleted(payload.conversationIds, payload.deletedAt || evt.createdAt);
+    return res.deleted > 0;
+  }
+  if (type === "conversation_restored" && Array.isArray(payload?.conversationIds)) {
+    const res = engine.restoreDeletedConversations(payload.conversationIds);
+    return res.restored > 0;
   }
   return false;
 }
@@ -245,6 +257,11 @@ function seedLegacyStorageData(payload) {
   for (const [cid, tax] of Object.entries(taxonomy)) {
     if (!cid || !tax) continue;
     engine.upsertTaxonomy(cid, tax);
+  }
+  const deletedMap = payload.deletedConversations || {};
+  const deletedIds = Object.keys(deletedMap).filter(Boolean);
+  if (deletedIds.length > 0) {
+    engine.markConversationsDeleted(deletedIds);
   }
   return { seeded };
 }

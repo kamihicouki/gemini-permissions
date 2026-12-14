@@ -6217,3 +6217,162 @@ body {
   font-size: 12.5px;
   min-height: 31px;
 }
+
+/* ==================== v4.11.0: Conversation Archive & Delete Sync UI ==================== */
+.g-watch-top-bar {
+  gap: 4px;
+}
+
+.g-obj-icon-btn {
+  width: 28px;
+}
+
+.g-row-hover-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.g-conv-pill:hover .g-row-hover-actions,
+.g-conv-pill:focus-within .g-row-hover-actions {
+  display: inline-flex;
+}
+
+.g-row-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--g-muted);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.g-row-action-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.g-row-action-btn:hover {
+  background: color-mix(in srgb, var(--g-text) 10%, transparent);
+  color: var(--g-text);
+}
+
+.g-row-action-btn.is-danger:hover {
+  background: color-mix(in srgb, #ef4444 16%, transparent);
+  color: #ef4444;
+}
+
+.g-conv-pill.is-archived-row .g-dense-title {
+  opacity: 0.88;
+}
+
+.g-dock-quick-btn.is-icon-only {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  padding: 0;
+}
+
+.g-dock-quick-btn[aria-pressed="true"] {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: color-mix(in srgb, var(--g-accent) 45%, transparent);
+}
+
+.g-dock-manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.g-danger-mini-btn {
+  color: color-mix(in srgb, #ef4444 85%, var(--g-text));
+  border-color: color-mix(in srgb, #ef4444 28%, var(--g-border));
+}
+
+.g-danger-mini-btn:hover {
+  background: color-mix(in srgb, #ef4444 12%, transparent);
+  border-color: color-mix(in srgb, #ef4444 48%, var(--g-border));
+}
+
+.g-meta-head-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.g-filter-shelf-quiet-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+}
+
+.g-filter-shelf-archive-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--g-text) 6%, transparent);
+  color: var(--g-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.g-filter-shelf-archive-link:hover {
+  background: color-mix(in srgb, var(--g-accent) 14%, transparent);
+  color: var(--g-text);
+}
+
+.g-feedback-undo-btn {
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--g-accent) 40%, var(--g-border));
+  background: transparent;
+  color: var(--g-accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.g-feedback-undo-btn:hover {
+  background: color-mix(in srgb, var(--g-accent) 14%, transparent);
+}
+
+.g-archived-search-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--g-border);
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.g-archived-search-hint:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}

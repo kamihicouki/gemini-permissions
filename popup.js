@@ -76,8 +76,52 @@ const modeMenuState = {
   targetConv: null
 };
 
+let feedbackAutoClearTimer = null;
+
 function showText(element, text) {
-  if (element && element.textContent !== text) element.textContent = text;
+  if (element === autoFeedback && feedbackAutoClearTimer !== null) {
+    clearTimeout(feedbackAutoClearTimer);
+    feedbackAutoClearTimer = null;
+  }
+  if (element && (element.childElementCount > 0 || element.textContent !== text)) {
+    element.textContent = text;
+  }
+}
+
+function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
+  if (!autoFeedback) return;
+  if (feedbackAutoClearTimer !== null) {
+    clearTimeout(feedbackAutoClearTimer);
+    feedbackAutoClearTimer = null;
+  }
+  const nodes = [document.createTextNode(text)];
+  if (typeof onUndo === "function") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "g-feedback-undo-btn";
+    btn.textContent = "元に戻す";
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      if (feedbackAutoClearTimer !== null) {
+        clearTimeout(feedbackAutoClearTimer);
+        feedbackAutoClearTimer = null;
+      }
+      autoFeedback.textContent = "";
+      try {
+        await onUndo();
+      } catch (err) {
+        showText(autoFeedback, err?.message || "元に戻せませんでした。");
+      }
+    });
+    nodes.push(btn);
+  }
+  autoFeedback.replaceChildren(...nodes);
+  if (autoHideMs > 0) {
+    feedbackAutoClearTimer = setTimeout(() => {
+      feedbackAutoClearTimer = null;
+      if (autoFeedback) autoFeedback.textContent = "";
+    }, autoHideMs);
+  }
 }
 
 showText(devVersionLabel, "v" + manifestVersion);
@@ -1183,6 +1227,7 @@ const watchFilterClearBtn = document.querySelector("#watch-filter-clear");
 const taskMetaPopover = document.querySelector("#task-meta-popover");
 const taskMetaTitleEl = document.querySelector("#task-meta-title");
 const taskMetaPinBtn = document.querySelector("#task-meta-pin");
+const taskMetaArchiveBtn = document.querySelector("#task-meta-archive");
 const taskMetaStatusEl = document.querySelector("#task-meta-status");
 const taskMetaCatBtns = Array.from(document.querySelectorAll("[data-meta-cat]"));
 const taskMetaTagsList = document.querySelector("#task-meta-tags-list");
@@ -1200,6 +1245,8 @@ const taskMetaState = {
 const panelWatchEl = document.querySelector("#panel-watch");
 const watchAutofollowToggle = document.querySelector("#watch-autofollow-toggle");
 const watchTurboFilterToggle = document.querySelector("#watch-turbo-filter-toggle");
+const watchArchiveFilterToggle = document.querySelector("#watch-archive-filter-toggle");
+const watchArchiveBtnDot = document.querySelector("#watch-archive-btn-dot");
 const watchDensityToggle = document.querySelector("#watch-density-toggle");
 const watchProjectPillsEl = document.querySelector("#watch-project-pills");
 const watchSubtagBarEl = document.querySelector("#watch-subtag-bar");
@@ -1217,6 +1264,9 @@ const dockBarTags = document.querySelector("#dock-bar-tags");
 const dockSheetTitle = document.querySelector("#dock-sheet-title");
 const dockSheetTurboBtn = document.querySelector("#dock-sheet-turbo");
 const dockSheetPinBtn = document.querySelector("#dock-sheet-pin");
+const dockSheetArchiveBtn = document.querySelector("#dock-sheet-archive");
+const dockMetaArchiveBtn = document.querySelector("#dock-meta-archive-btn");
+const dockMetaRemoveBtn = document.querySelector("#dock-meta-remove-btn");
 const dockSheetCloseBtn = document.querySelector("#dock-sheet-close");
 const dockNewProjectBtn = document.querySelector("#dock-new-project-btn");
 const dockProjectChips = document.querySelector("#dock-project-chips");
@@ -1679,6 +1729,10 @@ function renderTaskMetaPopoverContent(conv) {
   if (taskMetaPinBtn) {
     taskMetaPinBtn.textContent = conv.pinned ? "📌 ピン留め中" : "📌 ピン留め";
   }
+  taskMetaArchiveBtn?.setAttribute("aria-pressed", String(conv.archived === true));
+  if (taskMetaArchiveBtn) {
+    taskMetaArchiveBtn.textContent = conv.archived ? "アーカイブ解除" : "アーカイブ";
+  }
   if (taskMetaProjectsEl) {
     const projects = Array.isArray(uiState.lastPayload?.projects) ? uiState.lastPayload.projects : [];
     const projBtns = [];
@@ -1880,9 +1934,14 @@ function openTaskMetaPopover(anchorEl, conv) {
   taskMetaPopover.style.top = `${Math.round(top)}px`;
 }
 
-function sortConversations(list, sortBy) {
+function sortConversations(list, sortBy, archiveView = false) {
   const copy = [...list];
   copy.sort((a, b) => {
+    if (archiveView && sortBy === "sidebar") {
+      const aArch = a.archivedAt || 0;
+      const bArch = b.archivedAt || 0;
+      if (bArch !== aArch) return bArch - aArch;
+    }
     if (sortBy === "sidebar") {
       const aHas = Number.isInteger(a.sidebarIndex);
       const bHas = Number.isInteger(b.sidebarIndex);
@@ -2149,8 +2208,37 @@ function extractMatchSnippet(sourceText, tokens, maxLen = 96) {
   return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
 }
 
-function matchConversationQuery(conv, tokens) {
-  if (!tokens.length) return null;
+function detectQueryArchiveDirective(rawQuery) {
+  const q = String(rawQuery || "").trim();
+  if (!q) return null;
+  if (/(?:^|\s)-(?:is|has):archived?(?:\s|$)|(?:^|\s)archived?:(?:false|0|no|off)(?:\s|$)/i.test(q)) {
+    return false;
+  }
+  if (/(?:^|\s)(?:is|has):archived?(?:\s|$)|(?:^|\s)archived?:(?:true|1|yes|on)(?:\s|$)/i.test(q)) {
+    return true;
+  }
+  return null;
+}
+
+function matchConversationQuery(conv, rawTokens) {
+  const tokens = [];
+  for (const rawTok of rawTokens || []) {
+    const low = String(rawTok || "").toLowerCase();
+    if (/^-?(?:is|has):archived?$/.test(low) || /^archived?:(?:true|false|1|0|yes|no|on|off)$/.test(low)) {
+      if (low.startsWith("-") || /(?:false|0|no|off)$/.test(low)) {
+        if (conv.archived) return null;
+      } else if (!conv.archived) {
+        return null;
+      }
+      continue;
+    }
+    tokens.push(rawTok);
+  }
+  if (!tokens.length) {
+    return (rawTokens && rawTokens.length > 0)
+      ? { tokens: [], matchedInTitle: false, matchedInBody: false, sourceLabel: "", snippet: "" }
+      : null;
+  }
   const titleNorm = normalizeSearchText(conv.title);
   const bodyNorm = normalizeSearchText(conv.bodyText);
   const tagsRaw = (conv.tags || []).map((tag) => `#${tag}`).join(" ");
@@ -2205,10 +2293,11 @@ function matchConversationQuery(conv, tokens) {
 }
 
 function buildMergedConversations(payload) {
-  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [], projects = [] } = payload;
+  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [], projects = [], deletedConversations = {} } = payload;
+  const deletedSet = new Set(Object.keys(deletedConversations || {}));
   const projectMap = new Map((Array.isArray(projects) ? projects : []).map((p) => [p.id, p]));
-  const openMap = new Map(openTabs.map((t) => [t.id, t]));
-  const sidebarList = Array.isArray(sidebarCatalog) ? sidebarCatalog : [];
+  const openMap = new Map(openTabs.filter((t) => t?.id && !deletedSet.has(t.id)).map((t) => [t.id, t]));
+  const sidebarList = (Array.isArray(sidebarCatalog) ? sidebarCatalog : []).filter((e) => e?.id && !deletedSet.has(e.id));
   const sidebarMap = new Map();
   for (let i = 0; i < sidebarList.length; i++) {
     const entry = sidebarList[i];
@@ -2266,8 +2355,12 @@ function buildMergedConversations(payload) {
     const nativePinned = sidebarEntry?.nativePinned === true;
     const localPinned = tax.pinned === true;
     const effectivePinned = inOfficialSidebar ? nativePinned : (localPinned || nativePinned);
+    const archived = tax.archived === true;
+    const archivedAt = archived && Number.isFinite(tax.archivedAt) ? tax.archivedAt : 0;
     return {
       ...base,
+      archived,
+      archivedAt,
       pinned: effectivePinned,
       localPinned,
       nativePinned,
@@ -2297,6 +2390,7 @@ function buildMergedConversations(payload) {
   const seen = new Set();
   const merged = [];
   for (const target of config.targets ?? []) {
+    if (!target?.id || deletedSet.has(target.id)) continue;
     seen.add(target.id);
     const open = openMap.get(target.id);
     const mode = target.mode || (target.watching === true ? "turbo" : "review");
@@ -2316,7 +2410,7 @@ function buildMergedConversations(payload) {
     }));
   }
   for (const open of openTabs) {
-    if (seen.has(open.id)) continue;
+    if (!open?.id || seen.has(open.id) || deletedSet.has(open.id)) continue;
     seen.add(open.id);
     merged.push(decorate({
       id: open.id,
@@ -2352,7 +2446,35 @@ function buildMergedConversations(payload) {
       recentHistory: recentMap.get(entry.id) ?? []
     }));
   }
+  for (const [cid, tax] of Object.entries(taskTaxonomy || {})) {
+    if (!cid || seen.has(cid) || deletedSet.has(cid) || tax?.archived !== true) continue;
+    seen.add(cid);
+    const titleFallback = tax.archivedTitle || `会話 ${cid.slice(0, 8)}`;
+    const urlFallback = tax.archivedUrl || `https://gemini.google.com/app/${cid}`;
+    merged.push(decorate({
+      id: cid,
+      url: urlFallback,
+      title: titleFallback,
+      mode: "review",
+      watching: false,
+      openInTab: false,
+      tabId: null,
+      grouped: false,
+      autoDiscardable: true,
+      addedAt: tax.archivedAt || 0,
+      fromArchivedTaxonomy: true,
+      approvedCount: countMap.get(cid) ?? 0,
+      recentHistory: recentMap.get(cid) ?? []
+    }));
+  }
   return merged;
+}
+
+function getScopedConversationsForPayload(payload) {
+  if (!payload) return [];
+  const merged = buildMergedConversations(payload);
+  const showArchived = payload.watchViewPrefs?.showArchived === true;
+  return merged.filter((c) => Boolean(c.archived) === showArchived);
 }
 
 function formatShortTime(ts) {
@@ -2465,8 +2587,75 @@ const M3_SVG_ICONS = {
   drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   host: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
   tag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>',
-  tabClosed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" stroke-dasharray="3 2"/><path d="M9 12h6"/></svg>'
+  tabClosed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" stroke-dasharray="3 2"/><path d="M9 12h6"/></svg>',
+  archive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>',
+  unarchive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M12 17v-6"/><polyline points="9.5 13.5 12 11 14.5 13.5"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>'
 };
+
+function truncateForFeedback(title, max = 22) {
+  const s = String(title || "会話").trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+async function toggleConversationArchive(conv, desiredArchived) {
+  if (!conv?.id) return;
+  hideRichTooltip();
+  if (desiredArchived && projectUiState.selectedDetailConvId === conv.id && !uiState.lastPayload?.watchViewPrefs?.showArchived) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  if (!desiredArchived && projectUiState.selectedDetailConvId === conv.id && uiState.lastPayload?.watchViewPrefs?.showArchived) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  const nextPayload = await autoApprovalAction("set-conversation-archived", {
+    id: conv.id,
+    title: conv.title || "",
+    url: conv.url || "",
+    archived: desiredArchived
+  });
+  listInteractionState.lastTaskListRenderSig = "";
+  renderAutoApproval(nextPayload);
+  const shortTitle = truncateForFeedback(conv.title);
+  showUndoableFeedback(
+    desiredArchived ? `「${shortTitle}」をアーカイブしました` : `「${shortTitle}」を通常一覧に戻しました`,
+    async () => {
+      const reverted = await autoApprovalAction("set-conversation-archived", {
+        id: conv.id,
+        title: conv.title || "",
+        url: conv.url || "",
+        archived: !desiredArchived
+      });
+      listInteractionState.lastTaskListRenderSig = "";
+      renderAutoApproval(reverted);
+    }
+  );
+}
+
+async function removeConversationFromList(conv) {
+  if (!conv?.id) return;
+  hideRichTooltip();
+  if (projectUiState.selectedDetailConvId === conv.id) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  const snapshot = {
+    id: conv.id,
+    title: conv.title || "",
+    url: conv.url || "",
+    wasArchived: conv.archived === true
+  };
+  const nextPayload = await autoApprovalAction("remove-conversation-entry", { id: conv.id });
+  listInteractionState.lastTaskListRenderSig = "";
+  renderAutoApproval(nextPayload);
+  const shortTitle = truncateForFeedback(snapshot.title);
+  showUndoableFeedback(
+    `「${shortTitle}」を一覧から除外しました`,
+    async () => {
+      const restored = await autoApprovalAction("restore-deleted-conversation", snapshot);
+      listInteractionState.lastTaskListRenderSig = "";
+      renderAutoApproval(restored);
+    }
+  );
+}
 
 function createM3MetaIcon(kind, cls, tipTitle, tipSub = "", asButton = false) {
   const el = document.createElement(asButton ? "button" : "span");
@@ -2484,6 +2673,7 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
 
   const pill = document.createElement("div");
   pill.className = "g-conv-pill is-dense-row is-pure-row" +
+    (conv.archived ? " is-archived-row" : "") +
     (isWatchingStack ? " is-watching" : "") +
     (isWatchingStack && masterPaused ? " is-paused" : "");
   pill.dataset.convId = conv.id;
@@ -2559,7 +2749,42 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     btn.append(turboBadge);
   }
 
-  mainRow.append(btn);
+  const hoverActions = document.createElement("div");
+  hoverActions.className = "g-row-hover-actions";
+
+  const archBtn = document.createElement("button");
+  archBtn.type = "button";
+  archBtn.className = "g-row-action-btn";
+  archBtn.innerHTML = conv.archived ? M3_SVG_ICONS.unarchive : M3_SVG_ICONS.archive;
+  archBtn.setAttribute("aria-label", conv.archived ? "アーカイブを解除" : "アーカイブ");
+  archBtn.dataset.tipTitle = conv.archived ? "アーカイブ解除" : "アーカイブ";
+  archBtn.dataset.tipSub = conv.archived ? "通常のタスク一覧へ戻します" : "通常一覧から隠してアーカイブへ移動";
+  archBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    void toggleConversationArchive(conv, !conv.archived).catch((err) => {
+      showText(autoFeedback, err?.message || "アーカイブ操作に失敗しました。");
+    });
+  });
+  hoverActions.append(archBtn);
+
+  if (conv.archived || !conv.inOfficialSidebar) {
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "g-row-action-btn is-danger";
+    rmBtn.innerHTML = M3_SVG_ICONS.trash;
+    rmBtn.setAttribute("aria-label", "一覧から除外");
+    rmBtn.dataset.tipTitle = "一覧から除外";
+    rmBtn.dataset.tipSub = "拡張サイドバーからこの項目を消去します";
+    rmBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void removeConversationFromList(conv).catch((err) => {
+        showText(autoFeedback, err?.message || "一覧からの除外に失敗しました。");
+      });
+    });
+    hoverActions.append(rmBtn);
+  }
+
+  mainRow.append(btn, hoverActions);
   pill.append(mainRow);
 
   // v4.5.0: No hover detail card on tasks; clicking selects task & updates lower square panel
@@ -2964,6 +3189,7 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
     prefs.sortBy || "",
     prefs.selectedProjectId || "all",
     prefs.turboOnly ? "1" : "0",
+    prefs.showArchived ? "A" : "N",
     prefs.compactDensity ? "1" : "0",
     prefs.fontScale || "normal",
     prefs.wrapTitles ? "1" : "0",
@@ -2993,6 +3219,8 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
         c.watching ? "1" : "0",
         c.openInTab ? "1" : "0",
         c.tabId ?? "",
+        c.archived ? "1" : "0",
+        c.archivedAt || 0,
         c.pinned ? "1" : "0",
         c.nativePinned ? "1" : "0",
         c.nativeStatus || "",
@@ -3031,8 +3259,10 @@ function renderAutoApproval(payload) {
   const { config, history = [], activeTab = null } = payload;
   const masterPaused = config.masterPaused === true;
   const merged = buildMergedConversations(payload);
-  const watchingList = merged.filter((c) => c.watching);
-  const offList = merged.filter((c) => !c.watching);
+  const activeMerged = merged.filter((c) => !c.archived);
+  const archivedMerged = merged.filter((c) => c.archived);
+  const watchingList = activeMerged.filter((c) => c.watching);
+  const offList = activeMerged.filter((c) => !c.watching);
 
   renderMasterPauseButton(masterPaused);
   showText(tabWatchBadge, masterPaused ? "停止" : String(watchingList.length));
@@ -3160,6 +3390,7 @@ function renderAutoApproval(payload) {
     fontScale: "normal",
     wrapTitles: false,
     turboOnly: false,
+    showArchived: false,
     collapsedGroups: []
   };
 
@@ -3229,6 +3460,29 @@ function renderAutoApproval(payload) {
     watchTurboFilterToggle.classList.toggle("is-active", turboOn);
     watchTurboFilterToggle.setAttribute("aria-pressed", String(turboOn));
   }
+  const queryDirectiveArchived = detectQueryArchiveDirective(uiState.watchFilterQuery || "");
+  const effectiveShowArchived = queryDirectiveArchived !== null
+    ? queryDirectiveArchived
+    : (prefs.showArchived === true);
+  const scopedConvs = effectiveShowArchived ? archivedMerged : activeMerged;
+  if (watchArchiveFilterToggle) {
+    const archViewOn = prefs.showArchived === true;
+    watchArchiveFilterToggle.classList.toggle("is-active", archViewOn);
+    watchArchiveFilterToggle.setAttribute("aria-pressed", String(archViewOn));
+    watchArchiveFilterToggle.dataset.tipTitle = archViewOn
+      ? "アーカイブ表示中（クリックで通常一覧へ）"
+      : `アーカイブ済みを表示 (${archivedMerged.length}件)`;
+    watchArchiveFilterToggle.dataset.tipSub = archViewOn
+      ? "通常のタスク一覧に戻ります"
+      : "アーカイブした会話一覧に切り替えます";
+  }
+  if (watchArchiveBtnDot) {
+    watchArchiveBtnDot.hidden = archivedMerged.length === 0 || prefs.showArchived === true;
+    watchArchiveBtnDot.style.background = "var(--g-muted)";
+  }
+  if (projectUiState.selectedDetailConvId && !merged.some((c) => c.id === projectUiState.selectedDetailConvId)) {
+    projectUiState.selectedDetailConvId = "";
+  }
   if (watchDensityToggle) {
     const denseOn = activeFontScale === "compact";
     watchDensityToggle.classList.toggle("is-active", denseOn);
@@ -3239,7 +3493,7 @@ function renderAutoApproval(payload) {
   if (watchProjectPillsEl) {
     const projectCounts = new Map();
     let inboxCount = 0;
-    for (const conv of merged) {
+    for (const conv of scopedConvs) {
       if (conv.projectId && projectMap.has(conv.projectId)) {
         projectCounts.set(conv.projectId, (projectCounts.get(conv.projectId) ?? 0) + 1);
       } else {
@@ -3257,7 +3511,7 @@ function renderAutoApproval(payload) {
     allLbl.textContent = "すべて";
     const allCnt = document.createElement("span");
     allCnt.className = "g-proj-pill-count";
-    allCnt.textContent = String(merged.length);
+    allCnt.textContent = String(scopedConvs.length);
     allPill.append(allLbl, allCnt);
     allPill.addEventListener("click", () => {
       void autoApprovalAction("update-watch-view-prefs", {
@@ -3327,7 +3581,7 @@ function renderAutoApproval(payload) {
 
   // 自動プロジェクト提案バー
   if (watchAutoassignBarEl) {
-    const suggestionResult = computeAutoAssignSuggestionsClient(merged, projects);
+    const suggestionResult = computeAutoAssignSuggestionsClient(activeMerged, projects);
     projectUiState.currentSuggestions = suggestionResult.matches;
     const sugSig = suggestionResult.matches.map((m) => `${m.id}:${m.projectId}`).join(",");
     if (suggestionResult.totalCount > 0 && sugSig !== projectUiState.dismissedAutoAssignSig) {
@@ -3340,9 +3594,9 @@ function renderAutoApproval(payload) {
     }
   }
 
-  // プロジェクト & Turbo 絞り込み
-  const projectFilteredConvs = merged.filter((c) => {
-    if (prefs.turboOnly && !c.watching) return false;
+  // アーカイブスコープ & プロジェクト & Turbo 絞り込み
+  const projectFilteredConvs = scopedConvs.filter((c) => {
+    if (!effectiveShowArchived && prefs.turboOnly && !c.watching) return false;
     if (effectiveProjectId === "inbox") return !c.projectId;
     if (effectiveProjectId !== "all") return c.projectId === effectiveProjectId;
     return true;
@@ -3378,7 +3632,7 @@ function renderAutoApproval(payload) {
       const allBtn = document.createElement("button");
       allBtn.type = "button";
       allBtn.className = "g-chip-btn" + (activeFilterTag === "all" ? " is-active" : "");
-      allBtn.textContent = `すべて (${merged.length})`;
+      allBtn.textContent = `すべて (${scopedConvs.length})`;
       allBtn.addEventListener("click", () => {
         void autoApprovalAction("update-watch-view-prefs", { prefs: { filterTag: "all" } }).then(renderAutoApproval);
       });
@@ -3471,17 +3725,37 @@ function renderAutoApproval(payload) {
     if (filteredConvs.length === 0) {
       const empty = document.createElement("div");
       empty.className = "g-empty-box";
+      const matchingArchivedCount = (!effectiveShowArchived && queryTokens.length > 0)
+        ? archivedMerged.filter((c) => Boolean(useSqliteHits ? sqliteUiState.searchHits.get(c.id) : matchConversationQuery(c, queryTokens))).length
+        : 0;
       if (queryTokens.length > 0) {
-        empty.textContent = `「${queryRaw.trim()}」に一致するタスクはありません（タブ外の未閲覧会話は一度開くと本文が検索対象になります）`;
+        empty.textContent = effectiveShowArchived
+          ? `アーカイブ済みに「${queryRaw.trim()}」と一致する会話はありません`
+          : `「${queryRaw.trim()}」に一致するタスクはありません（タブ外の未閲覧会話は一度開くと本文が検索対象になります）`;
+      } else if (effectiveShowArchived) {
+        empty.textContent = "アーカイブ済みの会話はありません（タスク行の右端アイコンまたは下段パネルから整理できます）";
       } else {
         empty.textContent = activeFilterTag === "all"
-          ? "監視対象の会話はまだありません"
+          ? "表示できる会話はありません"
           : `#${activeFilterTag} に一致する会話はありません`;
       }
-      const emptySig = `EMPTY:${effectiveProjectId}:${prefs.turboOnly ? "1" : "0"}:${activeFilterTag}:${queryRaw.trim()}`;
+      const emptyNodes = [empty];
+      if (matchingArchivedCount > 0) {
+        const archHintBtn = document.createElement("button");
+        archHintBtn.type = "button";
+        archHintBtn.className = "g-archived-search-hint";
+        archHintBtn.textContent = `アーカイブ済みに ${matchingArchivedCount}件の一致があります — 表示`;
+        archHintBtn.addEventListener("click", () => {
+          void autoApprovalAction("update-watch-view-prefs", {
+            prefs: { showArchived: true }
+          }).then(renderAutoApproval);
+        });
+        emptyNodes.push(archHintBtn);
+      }
+      const emptySig = `EMPTY:${effectiveShowArchived ? "A" : "N"}:${matchingArchivedCount}:${effectiveProjectId}:${prefs.turboOnly ? "1" : "0"}:${activeFilterTag}:${queryRaw.trim()}`;
       if (listInteractionState.lastTaskListRenderSig !== emptySig) {
         listInteractionState.lastTaskListRenderSig = emptySig;
-        watchGroupedContainer.replaceChildren(empty);
+        watchGroupedContainer.replaceChildren(...emptyNodes);
         if (richTooltipAnchor && !richTooltipAnchor.isConnected) hideRichTooltip();
       }
     } else {
@@ -3489,12 +3763,12 @@ function renderAutoApproval(payload) {
       if (prefs.groupBy === "none" && prefs.sortBy === "sidebar") {
         sections.push({
           key: "all",
-          label: "すべてのタスク（本家順）",
-          items: sortConversations(filteredConvs, "sidebar")
+          label: effectiveShowArchived ? "アーカイブ済み" : "すべてのタスク（本家順）",
+          items: sortConversations(filteredConvs, "sidebar", effectiveShowArchived)
         });
       } else {
-        const pinnedItems = sortConversations(filteredConvs.filter((c) => c.pinned), prefs.sortBy);
-        const normalItems = sortConversations(filteredConvs.filter((c) => !c.pinned), prefs.sortBy);
+        const pinnedItems = sortConversations(filteredConvs.filter((c) => c.pinned), prefs.sortBy, effectiveShowArchived);
+        const normalItems = sortConversations(filteredConvs.filter((c) => !c.pinned), prefs.sortBy, effectiveShowArchived);
         if (pinnedItems.length > 0) {
           sections.push({ key: "pinned", label: "📌 ピン留め", items: pinnedItems });
         }
@@ -3585,12 +3859,15 @@ function renderAutoApproval(payload) {
     }
   }
 
-  // v4.4.0: オブジェクトアイコン状態・アクティブフィルタチップ・モーダル・ホバーカード同期
-  renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeFilterTag, prefs);
-  syncOpenObjectModalsAndHoverCard(merged, projects, effectiveProjectId, activeFilterTag, masterPaused);
+  // v4.4.0 / v4.11.0: オブジェクトアイコン状態・アクティブフィルタチップ・モーダル・ホバーカード同期
+  renderObjectBarAndFilters(scopedConvs, projects, effectiveProjectId, activeFilterTag, prefs, archivedMerged.length, effectiveShowArchived);
+  syncOpenObjectModalsAndHoverCard(scopedConvs, merged, projects, effectiveProjectId, activeFilterTag, masterPaused);
 
   // v4.3.0: 下部「表示中タスク属性ドック」を最新状態へ同期
-  renderActiveTaskDock(activeConvObj, projects, masterPaused, merged);
+  const dockFallbackConv = effectiveShowArchived
+    ? (activeConvObj?.archived ? activeConvObj : (scopedConvs[0] || null))
+    : (activeConvObj && !activeConvObj.archived ? activeConvObj : (scopedConvs[0] || activeConvObj));
+  renderActiveTaskDock(dockFallbackConv, projects, masterPaused, merged);
 
   // 各監視カード内へ最新ログ＋ミニタイムライン展開を統合したため、下部の単発カードは非表示
   if (latestJumpBtn) latestJumpBtn.hidden = true;
@@ -5601,6 +5878,7 @@ function computeRelatedTasks(targetConv, merged) {
   const results = [];
   for (const conv of merged) {
     if (!conv || conv.id === targetConv.id) continue;
+    if (conv.archived && !targetConv.archived) continue;
     const sameProject = Boolean(targetConv.projectId && conv.projectId === targetConv.projectId);
     const convTags = new Set([
       ...(Array.isArray(conv.customTags) ? conv.customTags : []),
@@ -5850,6 +6128,16 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
     dockSheetPinBtn.setAttribute("aria-pressed", String(targetConv.pinned === true));
     dockSheetPinBtn.textContent = targetConv.pinned ? "📌 ピン中" : "📌 ピン";
   }
+  if (dockSheetArchiveBtn) {
+    const isArch = targetConv.archived === true;
+    dockSheetArchiveBtn.setAttribute("aria-pressed", String(isArch));
+    dockSheetArchiveBtn.innerHTML = isArch ? M3_SVG_ICONS.unarchive : M3_SVG_ICONS.archive;
+    dockSheetArchiveBtn.dataset.tipTitle = isArch ? "アーカイブを解除" : "会話をアーカイブ";
+    dockSheetArchiveBtn.dataset.tipSub = isArch ? "通常のタスク一覧へ戻します" : "通常一覧から隠してアーカイブへ移動";
+  }
+  if (dockMetaArchiveBtn) {
+    dockMetaArchiveBtn.textContent = targetConv.archived ? "アーカイブを解除" : "アーカイブに移動";
+  }
 
   if (dockProjectChips) {
     const nodes = [];
@@ -5988,7 +6276,15 @@ watchAutofollowToggle?.addEventListener("click", () => {
 watchTurboFilterToggle?.addEventListener("click", () => {
   const current = uiState.lastPayload?.watchViewPrefs?.turboOnly === true;
   void autoApprovalAction("update-watch-view-prefs", {
-    prefs: { turboOnly: !current }
+    prefs: { turboOnly: !current, showArchived: !current ? false : uiState.lastPayload?.watchViewPrefs?.showArchived === true }
+  }).then(renderAutoApproval);
+});
+
+watchArchiveFilterToggle?.addEventListener("click", () => {
+  const current = uiState.lastPayload?.watchViewPrefs?.showArchived === true;
+  projectUiState.selectedDetailConvId = "";
+  void autoApprovalAction("update-watch-view-prefs", {
+    prefs: { showArchived: !current }
   }).then(renderAutoApproval);
 });
 
@@ -6072,6 +6368,47 @@ dockSheetPinBtn?.addEventListener("click", async () => {
       pinned: !conv.pinned
     });
     renderAutoApproval(res);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+dockSheetArchiveBtn?.addEventListener("click", async () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv) return;
+  try {
+    await toggleConversationArchive(conv, !conv.archived);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+dockMetaArchiveBtn?.addEventListener("click", async () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv) return;
+  try {
+    await toggleConversationArchive(conv, !conv.archived);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+dockMetaRemoveBtn?.addEventListener("click", async () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv) return;
+  try {
+    await removeConversationFromList(conv);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+taskMetaArchiveBtn?.addEventListener("click", async () => {
+  const conv = taskMetaState.targetConv;
+  if (!conv) return;
+  closeTaskMetaPopover();
+  try {
+    await toggleConversationArchive(conv, !conv.archived);
   } catch (error) {
     showText(autoFeedback, error.message);
   }
@@ -6193,6 +6530,7 @@ const taskHoverCardEl = document.querySelector("#task-hover-card");
 const hoverCardTitleEl = document.querySelector("#hover-card-title");
 const hoverCardTurboBtn = document.querySelector("#hover-card-turbo");
 const hoverCardPinBtn = document.querySelector("#hover-card-pin");
+const hoverCardArchiveBtn = document.querySelector("#hover-card-archive");
 const hoverCardStatusRow = document.querySelector("#hover-card-status-row");
 const hoverCardNewProjectBtn = document.querySelector("#hover-card-new-project");
 const hoverCardProjectsEl = document.querySelector("#hover-card-projects");
@@ -6213,7 +6551,7 @@ const hoverCardState = {
   pointerInside: false
 };
 
-function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeFilterTag, prefs) {
+function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeFilterTag, prefs, archivedCount = 0, effectiveShowArchived = false) {
   const projectMap = new Map(projects.map((p) => [p.id, p]));
   const selectedProj = effectiveProjectId !== "all" && effectiveProjectId !== "inbox"
     ? projectMap.get(effectiveProjectId) || null
@@ -6288,7 +6626,32 @@ function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeF
     chips.push(chip);
   }
 
-  if (prefs.turboOnly) {
+  if (effectiveShowArchived) {
+    const chip = document.createElement("span");
+    chip.className = "g-active-filter-chip";
+    const lbl = document.createElement("span");
+    lbl.textContent = `アーカイブ済み (${archivedCount})`;
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "g-active-filter-x";
+    xBtn.textContent = "×";
+    xBtn.setAttribute("aria-label", "通常一覧へ戻る");
+    xBtn.addEventListener("click", () => {
+      projectUiState.selectedDetailConvId = "";
+      if (prefs.showArchived) {
+        void autoApprovalAction("update-watch-view-prefs", {
+          prefs: { showArchived: false }
+        }).then(renderAutoApproval);
+      } else if (watchFilterQueryInput) {
+        watchFilterQueryInput.value = (watchFilterQueryInput.value || "")
+          .replace(/(?:^|\s)(?:is|has):archived?(?=\s|$)|(?:^|\s)archived?:(?:true|1|yes|on)(?=\s|$)/gi, " ")
+          .trim();
+        watchFilterQueryInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    chip.append(lbl, xBtn);
+    chips.push(chip);
+  } else if (prefs.turboOnly) {
     const chip = document.createElement("span");
     chip.className = "g-active-filter-chip";
     const lbl = document.createElement("span");
@@ -6313,8 +6676,9 @@ function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeF
     clearBtn.className = "g-filter-reset-btn";
     clearBtn.textContent = "クリア";
     clearBtn.addEventListener("click", () => {
+      projectUiState.selectedDetailConvId = "";
       void autoApprovalAction("update-watch-view-prefs", {
-        prefs: { selectedProjectId: "all", filterTag: "all", turboOnly: false }
+        prefs: { selectedProjectId: "all", filterTag: "all", turboOnly: false, showArchived: false }
       }).then(renderAutoApproval);
     });
     chips.push(clearBtn);
@@ -6322,10 +6686,27 @@ function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeF
   watchActiveFiltersEl.hidden = false;
   watchActiveFiltersEl.classList.toggle("is-empty", chips.length === 0);
   if (chips.length === 0) {
+    const wrap = document.createElement("div");
+    wrap.className = "g-filter-shelf-quiet-wrap";
     const quiet = document.createElement("span");
     quiet.className = "g-filter-shelf-quiet";
     quiet.textContent = `すべてのタスク · ${merged.length}件`;
-    watchActiveFiltersEl.replaceChildren(quiet);
+    wrap.append(quiet);
+    if (archivedCount > 0) {
+      const archLink = document.createElement("button");
+      archLink.type = "button";
+      archLink.className = "g-filter-shelf-archive-link";
+      archLink.textContent = `アーカイブ ${archivedCount}`;
+      archLink.title = "アーカイブ済みの会話を表示";
+      archLink.addEventListener("click", () => {
+        projectUiState.selectedDetailConvId = "";
+        void autoApprovalAction("update-watch-view-prefs", {
+          prefs: { showArchived: true }
+        }).then(renderAutoApproval);
+      });
+      wrap.append(archLink);
+    }
+    watchActiveFiltersEl.replaceChildren(wrap);
   } else {
     watchActiveFiltersEl.replaceChildren(...chips);
   }
@@ -6426,7 +6807,7 @@ function openProjectsListModal() {
   if (!projectsListModalBackdrop || !uiState.lastPayload) return;
   closeTaskHoverCardImmediate();
   closeTagsListModal();
-  const merged = buildMergedConversations(uiState.lastPayload);
+  const merged = getScopedConversationsForPayload(uiState.lastPayload);
   const projects = Array.isArray(uiState.lastPayload.projects) ? uiState.lastPayload.projects : [];
   const effectiveProjectId = uiState.lastPayload.watchViewPrefs?.selectedProjectId || "all";
   renderProjectsListModal(merged, projects, effectiveProjectId);
@@ -6514,7 +6895,7 @@ function openTagsListModal() {
   closeTaskHoverCardImmediate();
   closeProjectsListModal();
   if (tagsModalSearchInput) tagsModalSearchInput.value = "";
-  const merged = buildMergedConversations(uiState.lastPayload);
+  const merged = getScopedConversationsForPayload(uiState.lastPayload);
   const activeFilterTag = uiState.lastPayload.watchViewPrefs?.filterTag || "all";
   renderTagsListModal(merged, activeFilterTag);
   tagsListModalBackdrop.hidden = false;
@@ -6537,6 +6918,11 @@ function renderTaskHoverCardContent(conv, projects, masterPaused) {
   if (hoverCardPinBtn) {
     hoverCardPinBtn.setAttribute("aria-pressed", String(conv.pinned === true));
     hoverCardPinBtn.textContent = conv.pinned ? "📌 ピン中" : "📌";
+  }
+  if (hoverCardArchiveBtn) {
+    hoverCardArchiveBtn.setAttribute("aria-pressed", String(conv.archived === true));
+    hoverCardArchiveBtn.innerHTML = conv.archived ? M3_SVG_ICONS.unarchive : M3_SVG_ICONS.archive;
+    hoverCardArchiveBtn.title = conv.archived ? "アーカイブ解除" : "アーカイブ";
   }
 
   if (hoverCardStatusRow) {
@@ -6741,15 +7127,15 @@ function closeTaskHoverCardImmediate() {
   if (taskHoverCardEl) taskHoverCardEl.hidden = true;
 }
 
-function syncOpenObjectModalsAndHoverCard(merged, projects, effectiveProjectId, activeFilterTag, masterPaused) {
+function syncOpenObjectModalsAndHoverCard(scopedConvs, allMerged, projects, effectiveProjectId, activeFilterTag, masterPaused) {
   if (projectsListModalBackdrop && !projectsListModalBackdrop.hidden) {
-    renderProjectsListModal(merged, projects, effectiveProjectId);
+    renderProjectsListModal(scopedConvs, projects, effectiveProjectId);
   }
   if (tagsListModalBackdrop && !tagsListModalBackdrop.hidden) {
-    renderTagsListModal(merged, activeFilterTag);
+    renderTagsListModal(scopedConvs, activeFilterTag);
   }
   if (hoverCardState.open && hoverCardState.convId) {
-    const updated = merged.find((c) => c.id === hoverCardState.convId);
+    const updated = allMerged.find((c) => c.id === hoverCardState.convId);
     if (updated) {
       renderTaskHoverCardContent(updated, projects, masterPaused);
     } else {
@@ -6805,7 +7191,7 @@ tagsListModalBackdrop?.addEventListener("click", (event) => {
 });
 tagsModalSearchInput?.addEventListener("input", () => {
   if (!uiState.lastPayload) return;
-  const merged = buildMergedConversations(uiState.lastPayload);
+  const merged = getScopedConversationsForPayload(uiState.lastPayload);
   const activeFilterTag = uiState.lastPayload.watchViewPrefs?.filterTag || "all";
   renderTagsListModal(merged, activeFilterTag);
 });
@@ -6852,6 +7238,19 @@ hoverCardPinBtn?.addEventListener("click", async () => {
       pinned: !conv.pinned
     });
     renderAutoApproval(res);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+hoverCardArchiveBtn?.addEventListener("click", async () => {
+  if (!hoverCardState.convId || !uiState.lastPayload) return;
+  const merged = buildMergedConversations(uiState.lastPayload);
+  const conv = merged.find((c) => c.id === hoverCardState.convId);
+  if (!conv) return;
+  closeTaskHoverCardImmediate();
+  try {
+    await toggleConversationArchive(conv, !conv.archived);
   } catch (error) {
     showText(autoFeedback, error.message);
   }

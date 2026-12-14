@@ -107,6 +107,7 @@ export function parseSearchQuery(rawQuery) {
       roles: [],
       has: [],
       pinned: null, // true | false | null
+      archived: null, // true | false | null
       statuses: [],
       tags: [],
       hosts: [],
@@ -180,6 +181,11 @@ export function parseSearchQuery(rawQuery) {
             parsed.hasFilters = true;
             continue;
           }
+          if (valLower === "archived" || valLower === "archive") {
+            parsed.filters.archived = true;
+            parsed.hasFilters = true;
+            continue;
+          }
           if (VALID_HAS.has(valLower)) {
             parsed.filters.has.push(valLower);
             parsed.hasFilters = true;
@@ -199,6 +205,18 @@ export function parseSearchQuery(rawQuery) {
           }
           if (valLower === "false" || valLower === "0" || valLower === "no" || valLower === "off") {
             parsed.filters.pinned = false;
+            parsed.hasFilters = true;
+            continue;
+          }
+        }
+        if (key === "archived" || key === "archive") {
+          if (valLower === "true" || valLower === "1" || valLower === "yes" || valLower === "on") {
+            parsed.filters.archived = true;
+            parsed.hasFilters = true;
+            continue;
+          }
+          if (valLower === "false" || valLower === "0" || valLower === "no" || valLower === "off") {
+            parsed.filters.archived = false;
             parsed.hasFilters = true;
             continue;
           }
@@ -239,6 +257,17 @@ export function parseSearchQuery(rawQuery) {
         }
         if (key === "cat" || key === "category") {
           parsed.filters.categories.push(valLower);
+          parsed.hasFilters = true;
+          continue;
+        }
+      } else {
+        if ((key === "is" || key === "has") && (valLower === "archived" || valLower === "archive")) {
+          parsed.filters.archived = false;
+          parsed.hasFilters = true;
+          continue;
+        }
+        if ((key === "is" || key === "has") && (valLower === "pinned" || valLower === "pin")) {
+          parsed.filters.pinned = false;
           parsed.hasFilters = true;
           continue;
         }
