@@ -1390,7 +1390,7 @@ function defaultQuotaState() {
 const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
 const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "mode", "tag", "status", "none"]);
 const validSortByModes = new Set(["sidebar", "recent", "count", "title"]);
-const watchViewPrefsSchemaVersion = 3;
+const watchViewPrefsSchemaVersion = 4;
 
 function defaultWatchViewPrefs() {
   return {
@@ -1399,7 +1399,7 @@ function defaultWatchViewPrefs() {
     sortBy: "sidebar",
     filterTag: "all",
     selectedProjectId: "all",
-    autoFollowProject: true,
+    autoFollowProject: false,
     compactDensity: false,
     turboOnly: false,
     collapsedGroups: []
@@ -1417,13 +1417,15 @@ function normalizeWatchViewPrefs(raw) {
     ? "none"
     : (validGroupByModes.has(raw.groupBy) ? raw.groupBy : base.groupBy);
   const rawProj = typeof raw.selectedProjectId === "string" ? raw.selectedProjectId.trim().slice(0, 48) : "all";
+  const migratedAutoFollow = ver < 4 ? false : raw.autoFollowProject === true;
+  const migratedSelectedProjectId = ver < 4 ? "all" : (rawProj || "all");
   return {
     prefsVersion: watchViewPrefsSchemaVersion,
     groupBy: migratedGroupBy,
     sortBy: migratedSortBy,
     filterTag: typeof raw.filterTag === "string" && raw.filterTag.trim() ? raw.filterTag.trim() : "all",
-    selectedProjectId: rawProj || "all",
-    autoFollowProject: raw.autoFollowProject !== false,
+    selectedProjectId: migratedSelectedProjectId,
+    autoFollowProject: migratedAutoFollow,
     compactDensity: raw.compactDensity === true,
     turboOnly: raw.turboOnly === true,
     collapsedGroups: Array.isArray(raw.collapsedGroups)
