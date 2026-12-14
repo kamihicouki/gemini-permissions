@@ -3049,6 +3049,20 @@ function renderAutoApproval(payload) {
     const singleTabOn = config.singleTabFocusMode !== false;
     singleTabFocusCheckbox.setAttribute("aria-checked", String(singleTabOn));
   }
+  const activeStrategy = config.watchStrategy === "multi-tab" ? "multi-tab" : "patrol";
+  document.querySelectorAll("[data-watch-strategy]").forEach((btn) => {
+    const selected = btn.dataset.watchStrategy === activeStrategy;
+    btn.classList.toggle("is-selected", selected);
+    btn.setAttribute("aria-checked", String(selected));
+  });
+  const patrolHibernateSwitch = document.querySelector("#patrol-auto-hibernate");
+  const patrolHibernateRow = document.querySelector("#patrol-hibernate-row");
+  if (patrolHibernateSwitch) {
+    patrolHibernateSwitch.setAttribute("aria-checked", String(config.patrolAutoHibernate === true));
+  }
+  if (patrolHibernateRow) {
+    patrolHibernateRow.hidden = activeStrategy !== "patrol";
+  }
   const desktopAppUrl = typeof config.desktopAppUrl === "string" && config.desktopAppUrl.trim()
     ? config.desktopAppUrl.trim()
     : "gemini://";
@@ -3061,9 +3075,21 @@ function renderAutoApproval(payload) {
     openDesktopAppBtn.dataset.tipTitle = "Gemini Desktop App を開く";
     openDesktopAppBtn.dataset.tipSub = `起動先: ${resolvedDesktopUrl}`;
   }
+  const patrolStatus = payload.patrolStatus || null;
+  const computeNeedsBgOpen = () => {
+    if (watchingList.length === 0 || masterPaused) return false;
+    if (activeStrategy === "multi-tab") {
+      return watchingList.some((c) => !c.openInTab);
+    }
+    const nonActiveWatched = watchingList.filter((c) => !activeTab || c.id !== activeTab.id);
+    if (nonActiveWatched.length === 0) return false;
+    if (patrolStatus?.patrolTabOpen || patrolStatus?.hibernated) return false;
+    return (patrolStatus?.attentionCount || 0) > 0 || (patrolStatus?.hotCount || 0) > 0;
+  };
+  const needsBgOpen = computeNeedsBgOpen();
   if (openMissingBtn) {
-    const hasMissing = watchingList.some((c) => !c.openInTab);
-    openMissingBtn.hidden = !hasMissing;
+    openMissingBtn.hidden = !needsBgOpen;
+    openMissingBtn.textContent = activeStrategy === "patrol" ? "巡回タブを起動" : "裏で開く";
   }
 
   // 最上部「現在開いている会話」行（同じく4モードピルで操作可能）
@@ -3096,13 +3122,29 @@ function renderAutoApproval(payload) {
   // 互換カウント＆未オープン監視タブ行
   showText(activeCountEl, String(watchingList.length));
   if (offCountEl) showText(offCountEl, String(offList.length));
-  const hasMissingWatching = watchingList.some((c) => !c.openInTab);
+  const hasMissingWatching = needsBgOpen;
   if (watchMissingRowEl) {
     watchMissingRowEl.hidden = !hasMissingWatching;
   }
   const topBgOpenBtn = document.querySelector("#watch-bg-open-icon-btn");
   if (topBgOpenBtn) {
     topBgOpenBtn.hidden = !hasMissingWatching;
+    topBgOpenBtn.dataset.tipTitle = activeStrategy === "patrol"
+      ? "巡回ワーカータブを起動"
+      : "未オープンの監視中タスクを裏で開く";
+  }
+  const usageStripSub = document.querySelector("#usage-strip-sub");
+  if (usageStripSub) {
+    if (activeStrategy === "patrol") {
+      const pState = patrolStatus?.hibernated
+        ? "休眠中 (🚩で自動復帰)"
+        : (patrolStatus?.patrolTabOpen ? "巡回ワーカー稼働中 (裏1タブ)" : "シグナル待機中 (裏0タブ)");
+      usageStripSub.textContent = `省メモリ巡回 · ${pState}`;
+      usageStripSub.hidden = false;
+    } else {
+      usageStripSub.textContent = "従来方式 · 1タスク1タブ常駐";
+      usageStripSub.hidden = false;
+    }
   }
 
   // v4.3.0: 案C プロジェクトピル・自動追従・超高密度・下部属性ドック
@@ -3713,6 +3755,29 @@ if (desktopAppUrlSaveBtn && desktopAppUrlInput) {
     }
   });
 }
+
+document.querySelectorAll("[data-watch-strategy]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const strategy = btn.dataset.watchStrategy === "multi-tab" ? "multi-tab" : "patrol";
+    try {
+      const nextPayload = await autoApprovalAction("set-watch-strategy", { strategy });
+      renderAutoApproval(nextPayload);
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    }
+  });
+});
+
+document.querySelector("#patrol-auto-hibernate")?.addEventListener("click", async (event) => {
+  const sw = event.currentTarget;
+  const currentlyOn = sw.getAttribute("aria-checked") === "true";
+  try {
+    const nextPayload = await autoApprovalAction("set-patrol-auto-hibernate", { enabled: !currentlyOn });
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
 
 if (openMissingBtn) {
   openMissingBtn.addEventListener("click", async () => {
