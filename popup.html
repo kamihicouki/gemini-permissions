@@ -16,14 +16,14 @@
             <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
           </svg>
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label" class="g-sr-only">v4.10.0</span>
+          <span id="dev-version-label" class="g-sr-only">v4.11.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
         </button>
         <h1 class="g-sr-only">Gemini Gravity</h1>
 
-        <!-- v4.10.0: コンパクト1行セグメント切替（タスク / 状態 / 履歴） -->
+        <!-- v4.11.0: コンパクト1行セグメント切替（タスク / 状態 / 履歴） -->
         <div class="g-seg-tabs g-seg-tabs-3 is-compact-seg" role="tablist" aria-label="表示切替">
           <button id="tab-watch" type="button" role="tab" aria-selected="true" class="g-seg-tab is-active">
             <span data-i18n="tabWatch">タスク</span>
@@ -79,7 +79,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.10.0</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.11.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -124,7 +124,7 @@
       <p id="gd-toast" class="gd-toast" role="status" hidden></p>
     </section>
 
-    <!-- ==================== 1. タスクタブ（v4.10.0: 上下正方形2分割 リキッドサーフェス） ==================== -->
+    <!-- ==================== 1. タスクタブ（v4.11.0: 上下正方形2分割 リキッドサーフェス） ==================== -->
     <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="g-tab-panel is-v45-split">
       <!-- 未登録の会話を開いている時だけ表示するクイック追加カード -->
       <div id="auto-approval-add-card" class="g-add-card" hidden>
@@ -160,6 +160,15 @@
 
             <button id="watch-turbo-filter-toggle" type="button" class="g-obj-icon-btn" aria-pressed="false" data-tip-title="Turbo 監視中のみ表示" data-tip-sub="自動承認が有効なタスクだけに絞り込みます">⚡</button>
 
+            <button id="watch-archive-filter-toggle" type="button" class="g-obj-icon-btn" aria-pressed="false" aria-label="アーカイブ済みを表示" data-tip-title="アーカイブ済みを表示" data-tip-sub="アーカイブした会話一覧と通常一覧を切り替え">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="5" rx="1"/>
+                <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/>
+                <path d="M10 13h4"/>
+              </svg>
+              <span id="watch-archive-btn-dot" class="g-obj-active-dot" hidden></span>
+            </button>
+
             <button id="watch-view-pill" type="button" class="g-obj-icon-btn" aria-expanded="false" aria-controls="watch-view-popover" data-tip-title="表示・並び替え・同期" data-tip-sub="並び順・自動追従・超高密度・手動追加を開きます">
               <span id="watch-view-pill-label" hidden></span>
               <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
@@ -179,6 +188,7 @@
             <button type="button" class="g-op-chip" data-insert-op="has:code ">has:code</button>
             <button type="button" class="g-op-chip" data-insert-op="role:user ">role:user</button>
             <button type="button" class="g-op-chip" data-insert-op="pin:true ">pin:true</button>
+            <button type="button" class="g-op-chip" data-insert-op="is:archived ">is:archived</button>
             <button type="button" class="g-op-chip" data-insert-op="repo:">repo:</button>
             <button type="button" class="g-op-chip" data-insert-op="lang:">lang:</button>
           </div>
@@ -208,6 +218,13 @@
             <div class="g-dock-sheet-quick">
               <button id="dock-sheet-turbo" type="button" class="g-dock-quick-btn" aria-pressed="false">⚡ Turbo</button>
               <button id="dock-sheet-pin" type="button" class="g-dock-quick-btn" aria-pressed="false">📌 ピン</button>
+              <button id="dock-sheet-archive" type="button" class="g-dock-quick-btn is-icon-only" aria-pressed="false" aria-label="会話をアーカイブ" data-tip-title="会話をアーカイブ" data-tip-sub="通常一覧から隠してアーカイブへ移動">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="4" width="20" height="5" rx="1"/>
+                  <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/>
+                  <path d="M10 13h4"/>
+                </svg>
+              </button>
               <button id="dock-sheet-close" type="button" class="g-dock-close-btn" aria-label="閉じる" hidden>▼</button>
             </div>
           </div>
@@ -248,6 +265,14 @@
               <div id="dock-deep-section" class="g-dock-section" hidden>
                 <div class="g-usage-box-title">会話サマリー</div>
                 <div id="dock-deep-body" class="g-meta-deep-body"></div>
+              </div>
+
+              <div id="dock-manage-section" class="g-dock-section">
+                <div class="g-usage-box-title">会話の整理</div>
+                <div class="g-dock-manage-actions">
+                  <button id="dock-meta-archive-btn" type="button" class="g-mini-btn">アーカイブに移動</button>
+                  <button id="dock-meta-remove-btn" type="button" class="g-mini-btn g-danger-mini-btn" data-tip-title="拡張の一覧から除外" data-tip-sub="削除済みの会話の残骸などをサイドバー一覧から消去します">一覧から除外</button>
+                </div>
               </div>
             </div>
 
@@ -757,7 +782,10 @@
   <div id="task-meta-popover" class="g-meta-popover" role="dialog" aria-label="タスク分類とタグ編集" hidden>
     <div class="g-meta-pop-head">
       <span id="task-meta-title" class="g-meta-pop-title"></span>
-      <button id="task-meta-pin" type="button" class="g-meta-pin-btn" aria-pressed="false">📌 ピン留め</button>
+      <div class="g-meta-head-btns">
+        <button id="task-meta-pin" type="button" class="g-meta-pin-btn" aria-pressed="false">📌 ピン留め</button>
+        <button id="task-meta-archive" type="button" class="g-meta-pin-btn" aria-pressed="false">アーカイブ</button>
+      </div>
     </div>
     <p id="task-meta-status" class="g-meta-status" role="status" hidden></p>
 
@@ -846,6 +874,13 @@
       <div class="g-hover-card-actions">
         <button id="hover-card-turbo" type="button" class="g-dock-quick-btn" aria-pressed="false">⚡ Turbo</button>
         <button id="hover-card-pin" type="button" class="g-dock-quick-btn" aria-pressed="false">📌</button>
+        <button id="hover-card-archive" type="button" class="g-dock-quick-btn is-icon-only" aria-pressed="false" aria-label="アーカイブ">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="5" rx="1"/>
+            <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/>
+            <path d="M10 13h4"/>
+          </svg>
+        </button>
       </div>
     </div>
     <div id="hover-card-status-row" class="g-hover-card-status-row" hidden></div>

@@ -11,7 +11,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.10.0');
+  assert.equal(manifest.version, '4.11.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -420,4 +420,40 @@ test("v4.10.0: 3-tier MAIN-world SPA navigation bridge, bare-ID extraction, and 
   assert.equal(currentPathname, "/u/1/app/patrol_task_04");
 
   spaBridge.dispose();
+});
+
+test("v4.11.0: conversation delete sync, tombstone guard, and conversation archive UI/RPC integration", () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const content = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+  const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  assert.equal(manifest.version, "4.11.0");
+  assert.equal(pkg.version, "4.11.0");
+
+  // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
+  assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
+  assert.ok(content.includes('type: "conversation-deleted"'), "content.js must send conversation-deleted event");
+  assert.ok(content.includes('type === "verify-deleted-redirect"'), "content.js must support verify-deleted-redirect handshake");
+  assert.ok(content.includes("exhaustiveScan: reachedEnd"), "crawlFullOfficialSidebar must report exhaustiveScan when reaching end");
+
+  // 2) background.js maintains tombstones, app-level sender acceptance, and archive RPCs
+  assert.ok(bg.includes('const deletedConversationsKey = "geminiDeletedConversations"'), "background.js must store deleted tombstones");
+  assert.ok(bg.includes('"conversation-deleted"') && bg.includes("markConversationsDeleted"), "background.js must handle conversation-deleted at app level");
+  assert.ok(bg.includes('message.type === "set-conversation-archived"'), "background.js must implement set-conversation-archived");
+  assert.ok(bg.includes('message.type === "remove-conversation-entry"'), "background.js must implement remove-conversation-entry");
+  assert.ok(bg.includes('message.type === "restore-deleted-conversation"'), "background.js must implement restore-deleted-conversation");
+  assert.ok(bg.includes("showArchived: false"), "watchViewPrefs must default showArchived to false");
+
+  // 3) popup.html / popup.css / popup.js expose Archive view toggle, row hover actions, lower dock controls, and Undo
+  assert.ok(html.includes('id="watch-archive-filter-toggle"'), "popup.html must include top toolbar archive toggle");
+  assert.ok(html.includes('id="dock-sheet-archive"'), "popup.html must include lower dock quick archive button");
+  assert.ok(html.includes('id="dock-meta-archive-btn"') && html.includes('id="dock-meta-remove-btn"'), "popup.html must include meta archive & remove buttons");
+  assert.ok(html.includes('data-insert-op="is:archived "'), "popup.html must include is:archived search operator chip");
+  assert.ok(css.includes(".g-row-hover-actions") && css.includes(".g-feedback-undo-btn"), "popup.css must style hover actions and Undo button");
+  assert.ok(popup.includes("toggleConversationArchive") && popup.includes("removeConversationFromList"), "popup.js must implement archive & remove workflows");
+  assert.ok(popup.includes("showUndoableFeedback"), "popup.js must provide 1-click Undo feedback");
 });

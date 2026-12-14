@@ -126,6 +126,8 @@ export class GeminiSqliteEngine {
       CREATE TABLE IF NOT EXISTS conversation_taxonomy (
         conv_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
         pinned INTEGER NOT NULL DEFAULT 0,
+        archived INTEGER NOT NULL DEFAULT 0,
+        archived_at INTEGER,
         category TEXT NOT NULL DEFAULT 'auto',
         tags TEXT NOT NULL DEFAULT '[]',
         updated_at INTEGER NOT NULL DEFAULT 0
@@ -151,6 +153,16 @@ export class GeminiSqliteEngine {
         tokenize = 'unicode61 remove_diacritics 2'
       );
     `);
+
+    const taxCols = new Set(
+      this.db.selectObjects("PRAGMA table_info(conversation_taxonomy)").map((r) => r.name)
+    );
+    if (!taxCols.has("archived")) {
+      this.db.exec("ALTER TABLE conversation_taxonomy ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!taxCols.has("archived_at")) {
+      this.db.exec("ALTER TABLE conversation_taxonomy ADD COLUMN archived_at INTEGER;");
+    }
 
     const now = Date.now();
     this.db.exec({
@@ -210,16 +222,18 @@ export class GeminiSqliteEngine {
    */
   _reindexConversationHeader(convId) {
     const conv = this.db.selectObject(
-      "SELECT id, title FROM conversations WHERE id = ?",
+      "SELECT id, title, deleted_at FROM conversations WHERE id = ?",
       [convId]
     );
     if (!conv) return;
     const headerKey = `${convId}:header`;
-    const title = conv.title || "";
-    const meta = this._buildConversationMetaText(convId);
 
     this.db.exec({ sql: "DELETE FROM search_fts_tri WHERE turn_key = ?", bind: [headerKey] });
     this.db.exec({ sql: "DELETE FROM search_fts_tok WHERE turn_key = ?", bind: [headerKey] });
+    if (conv.deleted_at !== null && conv.deleted_at !== undefined) return;
+
+    const title = conv.title || "";
+    const meta = this._buildConversationMetaText(convId);
 
     if (title || meta) {
       this.db.exec({
@@ -286,9 +300,12 @@ export class GeminiSqliteEngine {
         const isActiveDom = item.isActiveDom === true ? 1 : 0;
 
         const prev = this.db.selectObject(
-          "SELECT title, url, sidebar_index, in_official_list, native_pinned, native_status, is_active_dom FROM conversations WHERE id = ?",
+          "SELECT title, url, sidebar_index, in_official_list, native_pinned, native_status, is_active_dom, deleted_at FROM conversations WHERE id = ?",
           [id]
         );
+        if (prev && prev.deleted_at !== null && prev.deleted_at !== undefined && item.forceRestore !== true) {
+          continue;
+        }
 
         if (!prev) {
           this.db.exec({
@@ -578,23 +595,91 @@ export class GeminiSqliteEngine {
     if (!cid || !taxonomy) return;
     const now = Date.now();
     const pinned = taxonomy.pinned === true ? 1 : 0;
+    const archived = taxonomy.archived === true ? 1 : 0;
+    const archivedAt = archived ? (Number.isFinite(taxonomy.archivedAt) ? taxonomy.archivedAt : now) : null;
+    const archivedTitle = cleanString(taxonomy.archivedTitle || "", 200);
+    const archivedUrl = cleanString(taxonomy.archivedUrl || `https://gemini.google.com/app/${cid}`, 320);
     const category = cleanString(taxonomy.category || "auto", 32);
     const tags = JSON.stringify(uniqueStrings(taxonomy.tags || [], 12, 32));
     this.db.transaction(() => {
-      const exists = this.db.selectObject("SELECT id FROM conversations WHERE id = ?", [cid]);
+      const exists = this.db.selectObject("SELECT id, title FROM conversations WHERE id = ?", [cid]);
       if (!exists) {
         this.db.exec({
-          sql: "INSERT INTO conversations(id, url, title, first_seen_at, last_synced_at) VALUES (?, ?, '', ?, ?)",
-          bind: [cid, `https://gemini.google.com/app/${cid}`, now, now]
+          sql: "INSERT INTO conversations(id, url, title, first_seen_at, last_synced_at) VALUES (?, ?, ?, ?, ?)",
+          bind: [cid, archivedUrl, archivedTitle, now, now]
+        });
+      } else if (!exists.title && archivedTitle) {
+        this.db.exec({
+          sql: "UPDATE conversations SET title = ? WHERE id = ?",
+          bind: [archivedTitle, cid]
         });
       }
       this.db.exec({
-        sql: `INSERT OR REPLACE INTO conversation_taxonomy(conv_id, pinned, category, tags, updated_at)
-          VALUES (?, ?, ?, ?, ?)`,
-        bind: [cid, pinned, category, tags, now]
+        sql: `INSERT OR REPLACE INTO conversation_taxonomy(conv_id, pinned, archived, archived_at, category, tags, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        bind: [cid, pinned, archived, archivedAt, category, tags, now]
       });
       this._reindexConversationHeader(cid);
     });
+  }
+
+  markConversationsDeleted(convIds, deletedAt = Date.now()) {
+    if (!Array.isArray(convIds) || convIds.length === 0) return { deleted: 0 };
+    const ts = Number.isFinite(deletedAt) ? deletedAt : Date.now();
+    let deleted = 0;
+    this.db.transaction(() => {
+      for (const rawId of convIds) {
+        const cid = cleanString(rawId, 128);
+        if (!cid) continue;
+        const exists = this.db.selectObject("SELECT id, deleted_at FROM conversations WHERE id = ?", [cid]);
+        if (!exists) {
+          this.db.exec({
+            sql: `INSERT INTO conversations(id, url, title, in_official_list, first_seen_at, last_synced_at, deleted_at)
+                  VALUES (?, ?, '', 0, ?, ?, ?)`,
+            bind: [cid, `https://gemini.google.com/app/${cid}`, ts, ts, ts]
+          });
+        } else {
+          this.db.exec({
+            sql: `UPDATE conversations
+                  SET deleted_at = ?, in_official_list = 0, sidebar_index = NULL, native_status = '', is_active_dom = 0
+                  WHERE id = ?`,
+            bind: [ts, cid]
+          });
+        }
+        this.db.exec({ sql: "DELETE FROM search_fts_tri WHERE conv_id = ?", bind: [cid] });
+        this.db.exec({ sql: "DELETE FROM search_fts_tok WHERE conv_id = ?", bind: [cid] });
+        deleted += 1;
+      }
+    });
+    return { deleted };
+  }
+
+  restoreDeletedConversations(convIds) {
+    if (!Array.isArray(convIds) || convIds.length === 0) return { restored: 0 };
+    let restored = 0;
+    this.db.transaction(() => {
+      for (const rawId of convIds) {
+        const cid = cleanString(rawId, 128);
+        if (!cid) continue;
+        const conv = this.db.selectObject("SELECT id, title FROM conversations WHERE id = ?", [cid]);
+        if (!conv) continue;
+        this.db.exec({
+          sql: "UPDATE conversations SET deleted_at = NULL WHERE id = ?",
+          bind: [cid]
+        });
+        const meta = this._buildConversationMetaText(cid);
+        this._reindexConversationHeader(cid);
+        const turns = this.db.selectObjects(
+          "SELECT turn_key, role, content FROM turns WHERE conv_id = ? ORDER BY turn_index ASC",
+          [cid]
+        );
+        for (const t of turns) {
+          this._reindexTurn(cid, conv.title || "", meta, t);
+        }
+        restored += 1;
+      }
+    });
+    return { restored };
   }
 
   /**
@@ -604,7 +689,7 @@ export class GeminiSqliteEngine {
     this.db.transaction(() => {
       this.db.exec("DELETE FROM search_fts_tri;");
       this.db.exec("DELETE FROM search_fts_tok;");
-      const convs = this.db.selectObjects("SELECT id, title FROM conversations");
+      const convs = this.db.selectObjects("SELECT id, title FROM conversations WHERE deleted_at IS NULL");
       for (const c of convs) {
         const meta = this._buildConversationMetaText(c.id);
         this._reindexConversationHeader(c.id);
@@ -644,6 +729,12 @@ export class GeminiSqliteEngine {
       whereClauses.push("(c.native_pinned = 1 OR COALESCE(tx.pinned, 0) = 1)");
     } else if (f.pinned === false) {
       whereClauses.push("(c.native_pinned = 0 AND COALESCE(tx.pinned, 0) = 0)");
+    }
+
+    if (f.archived === true) {
+      whereClauses.push("COALESCE(tx.archived, 0) = 1");
+    } else if (f.archived === false) {
+      whereClauses.push("COALESCE(tx.archived, 0) = 0");
     }
 
     for (const status of f.statuses) {
@@ -1119,9 +1210,17 @@ export class GeminiSqliteEngine {
         for (const tx of srcTax) {
           if (!tx?.conv_id) continue;
           this.db.exec({
-            sql: `INSERT OR REPLACE INTO conversation_taxonomy(conv_id, pinned, category, tags, updated_at)
-              VALUES (?, ?, ?, ?, ?)`,
-            bind: [tx.conv_id, tx.pinned ? 1 : 0, tx.category || "auto", tx.tags || "[]", tx.updated_at || 0]
+            sql: `INSERT OR REPLACE INTO conversation_taxonomy(conv_id, pinned, archived, archived_at, category, tags, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            bind: [
+              tx.conv_id,
+              tx.pinned ? 1 : 0,
+              tx.archived ? 1 : 0,
+              tx.archived_at ?? null,
+              tx.category || "auto",
+              tx.tags || "[]",
+              tx.updated_at || 0
+            ]
           });
         }
       });

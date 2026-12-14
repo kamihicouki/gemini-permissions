@@ -83,7 +83,14 @@ export async function enqueueIngestEvent(type, payload) {
   const now = Date.now();
 
   const stores = [STORE_QUEUE];
-  if (type === "conversation_snapshot" || type === "sidebar_sync" || type === "resources_sync" || type === "taxonomy_sync") {
+  if (
+    type === "conversation_snapshot" ||
+    type === "sidebar_sync" ||
+    type === "resources_sync" ||
+    type === "taxonomy_sync" ||
+    type === "conversation_deleted" ||
+    type === "conversation_restored"
+  ) {
     stores.push(STORE_CONVS);
   }
   if (type === "conversation_snapshot" && Array.isArray(payload?.turns)) {
@@ -166,9 +173,39 @@ export async function enqueueIngestEvent(type, payload) {
     }
   } else if (type === "taxonomy_sync" && payload?.conversationId) {
     const convStore = tx.objectStore(STORE_CONVS);
-    const prev = await reqPromise(convStore.get(payload.conversationId));
-    if (prev) {
-      convStore.put({ ...prev, taxonomy: payload.taxonomy, updatedAt: now });
+    const cid = payload.conversationId;
+    const prev = await reqPromise(convStore.get(cid));
+    const tax = payload.taxonomy || {};
+    convStore.put({
+      ...(prev || { id: cid, url: tax.archivedUrl || `https://gemini.google.com/app/${cid}` }),
+      title: prev?.title || tax.archivedTitle || "",
+      taxonomy: tax,
+      updatedAt: now
+    });
+  } else if (type === "conversation_deleted" && Array.isArray(payload?.conversationIds)) {
+    const convStore = tx.objectStore(STORE_CONVS);
+    const deletedAt = Number.isFinite(payload.deletedAt) ? payload.deletedAt : now;
+    for (const cid of payload.conversationIds) {
+      if (!cid) continue;
+      const prev = await reqPromise(convStore.get(cid));
+      convStore.put({
+        ...(prev || { id: cid, url: `https://gemini.google.com/app/${cid}`, title: "" }),
+        inOfficialList: false,
+        sidebarIndex: null,
+        nativeStatus: "",
+        isActiveDom: false,
+        deletedAt,
+        updatedAt: now
+      });
+    }
+  } else if (type === "conversation_restored" && Array.isArray(payload?.conversationIds)) {
+    const convStore = tx.objectStore(STORE_CONVS);
+    for (const cid of payload.conversationIds) {
+      if (!cid) continue;
+      const prev = await reqPromise(convStore.get(cid));
+      if (prev) {
+        convStore.put({ ...prev, deletedAt: null, updatedAt: now });
+      }
     }
   }
 

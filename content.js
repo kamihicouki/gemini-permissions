@@ -162,6 +162,30 @@
   function onUrlChanged() {
     lastObservedHref = location.href;
     lastStatus = undefined;
+    const now = Date.now();
+    const nowCid = extractConversationId(location.href);
+    if (nowCid) {
+      activeConvEntryWatch = { cid: nowCid, enteredAt: now };
+      scheduleNotFoundCheckForConversation(nowCid);
+    } else if (
+      isRootGeminiAppLocation() &&
+      activeConvEntryWatch.cid &&
+      (now - activeConvEntryWatch.enteredAt < 7500) &&
+      (now - lastUserNewChatClickAt > 4000) &&
+      !isPatrolWorkerTab
+    ) {
+      const bouncedCid = activeConvEntryWatch.cid;
+      setTimeout(() => {
+        if (reportedDeletedConvIds.has(bouncedCid)) return;
+        if (!isRootGeminiAppLocation()) return;
+        if (Date.now() - lastUserNewChatClickAt <= 4000) return;
+        const sb = extractSidebarConversations();
+        const absentFromLoadedSidebar = sb.length > 0 && !sb.some((x) => x.id === bouncedCid);
+        if (absentFromLoadedSidebar || hasDeletedOrNotFoundBanner()) {
+          reportConversationDeletedToBackground(bouncedCid, "not-found-redirect");
+        }
+      }, 380);
+    }
     syncObserver(true);
     scheduleReport();
     scheduleResourceScan(400);
@@ -802,13 +826,22 @@
 
 
 
-  // ==================== 会話削除モーダル カウントダウン自動確定 & ショートカット (v2.9.0) ====================
-  const deleteModalTitlePattern = /(チャットを削除しますか|会話を削除しますか|タスクを削除しますか|delete chat|delete conversation)/i;
+  // ==================== 会話削除モーダル カウントダウン自動確定 & ショートカット & 削除同期 (v4.11.0) ====================
+  const deleteModalTitlePattern = /(チャットを削除|会話を削除|タスクを削除|このチャットを削除|アクティビティ.*削除|delete\s+(?:this\s+)?(?:chat|conversation|activity)|chat\s+will\s+be\s+deleted)/i;
   const deleteBtnLabelPattern = /^(?:削除|削除する|delete)$/i;
   const cancelBtnLabelPattern = /^(?:キャンセル|cancel)$/i;
+  const notFoundBannerPattern = /(このチャットは削除されました|会話が見つかりません|チャットを読み込めませんでした|会話の読み込みに失敗|couldn['’]t\s+load\s+(?:this\s+)?chat|conversation\s+not\s+found|(?:this\s+)?chat\s+(?:was|has\s+been)\s+deleted)/i;
+  const newChatActionPattern = /(?:新しいチャット|チャットを新規作成|新規チャット|new\s+chat)/i;
   const handledDeleteModals = new WeakSet();
   const cancelledDeleteModals = new WeakSet();
   let activeDeleteCountdown = null;
+  let lastActionMenuTarget = { cid: "", source: "", at: 0 };
+  let lastUserNewChatClickAt = 0;
+  let activeConvEntryWatch = {
+    cid: extractConversationId(location.href),
+    enteredAt: Date.now()
+  };
+  const reportedDeletedConvIds = new Set();
 
   function getDeleteAssistConfig() {
     const da = autoApprovalConfig?.deleteAssist;
@@ -856,13 +889,200 @@
       if (!deleteModalTitlePattern.test(text)) continue;
 
       const buttons = Array.from(dialog.querySelectorAll("button")).filter((btn) => isAvailable(btn));
-      const deleteBtn = buttons.find((btn) => deleteBtnLabelPattern.test(visibleActionText(btn)));
-      const cancelBtn = buttons.find((btn) => cancelBtnLabelPattern.test(visibleActionText(btn)));
+      const cancelBtn = buttons.find((btn) =>
+        cancelBtnLabelPattern.test(visibleActionText(btn)) ||
+        /cancel|close/i.test(btn.getAttribute("data-test-id") || "")
+      );
+      const deleteBtn = buttons.find((btn) =>
+        btn !== cancelBtn && (
+          deleteBtnLabelPattern.test(visibleActionText(btn)) ||
+          /confirm|delete/i.test(btn.getAttribute("data-test-id") || "")
+        )
+      );
       if (deleteBtn && cancelBtn && deleteBtn !== cancelBtn) {
         return { dialog, deleteBtn, cancelBtn };
       }
     }
     return null;
+  }
+
+  function isRootGeminiAppLocation() {
+    return /^(?:\/u\/\d+)?\/app\/?$/.test(location.pathname) && !extractConversationId(location.href);
+  }
+
+  function hasDeletedOrNotFoundBanner() {
+    const nodes = document.querySelectorAll(
+      "mat-snack-bar-container, simple-snack-bar, .mdc-snackbar, [role='alert'], [role='status']"
+    );
+    for (const node of nodes) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (!node.checkVisibility?.({ visibilityProperty: true, opacityProperty: false })) continue;
+      const text = (node.textContent || "").replace(/\s+/g, " ").trim();
+      if (text && notFoundBannerPattern.test(text)) return true;
+    }
+    return false;
+  }
+
+  function reportConversationDeletedToBackground(rawCid, reason = "gemini-delete") {
+    const cid = extractConversationId(rawCid) || (typeof rawCid === "string" && /^[A-Za-z0-9_-]{4,128}$/.test(rawCid.trim()) ? rawCid.trim() : "");
+    if (!cid) return;
+    reportedDeletedConvIds.add(cid);
+    knownSidebarCache.delete(cid);
+    lastSidebarCatalogFp = "";
+    if (activeConvEntryWatch.cid === cid) {
+      activeConvEntryWatch = { cid: "", enteredAt: 0 };
+    }
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "conversation-deleted",
+      id: cid,
+      url: location.href,
+      reason
+    }).catch(() => {});
+    scheduleSidebarCatalogScan(90);
+  }
+
+  function armPendingConversationDeletion(hintCid = "") {
+    const activeCidBefore = extractConversationId(location.href);
+    const menuCid = (Date.now() - lastActionMenuTarget.at < 60_000) ? lastActionMenuTarget.cid : "";
+    const primaryCid = hintCid || menuCid || activeCidBefore;
+    const sidebarBefore = extractSidebarConversations();
+    const sidebarIdsBefore = new Set(sidebarBefore.map((x) => x.id));
+    let settled = false;
+
+    const verifyStep = () => {
+      if (settled) return;
+      const nowSidebar = extractSidebarConversations();
+      const nowIds = new Set(nowSidebar.map((x) => x.id));
+      const nowActiveCid = extractConversationId(location.href);
+      const modalOpen = Boolean(findDeleteConfirmModal());
+
+      let confirmedCid = "";
+      if (primaryCid) {
+        const vanishedFromSidebar = sidebarIdsBefore.has(primaryCid) && !nowIds.has(primaryCid);
+        const redirectedFromActive = activeCidBefore === primaryCid && nowActiveCid !== primaryCid;
+        const absentAfterModalClose = !modalOpen && !nowIds.has(primaryCid) && nowActiveCid !== primaryCid;
+        if (vanishedFromSidebar || redirectedFromActive || absentAfterModalClose) {
+          confirmedCid = primaryCid;
+        }
+      }
+      if (!confirmedCid && sidebarIdsBefore.size > 0 && nowSidebar.length > 0) {
+        const vanished = Array.from(sidebarIdsBefore).filter((id) => !nowIds.has(id));
+        if (vanished.length === 1) {
+          confirmedCid = vanished[0];
+        }
+      }
+
+      if (confirmedCid) {
+        settled = true;
+        reportConversationDeletedToBackground(confirmedCid, "gemini-delete-confirmed");
+      }
+    };
+
+    for (const delay of [90, 240, 520, 1000, 1800, 2900]) {
+      setTimeout(verifyStep, delay);
+    }
+  }
+
+  function extractRowCidFromSidebarElement(targetEl) {
+    if (!(targetEl instanceof Element)) return "";
+    const navRoot = targetEl.closest(sidebarNavSelector);
+    if (!navRoot) return "";
+    const directAnchor = targetEl.closest("a[href*='/app/']");
+    if (directAnchor && navRoot.contains(directAnchor)) {
+      try {
+        return extractConversationId(new URL(directAnchor.getAttribute("href") || directAnchor.href || "", location.origin).href);
+      } catch {}
+    }
+    let cur = targetEl;
+    for (let depth = 0; depth < 6 && cur && cur !== navRoot && cur !== document.body; depth++) {
+      const links = cur.querySelectorAll("a[href*='/app/']");
+      const ids = new Set();
+      for (const link of links) {
+        try {
+          const id = extractConversationId(new URL(link.getAttribute("href") || link.href || "", location.origin).href);
+          if (id) ids.add(id);
+        } catch {}
+        if (ids.size > 1) break;
+      }
+      if (ids.size === 1) return Array.from(ids)[0];
+      cur = cur.parentElement;
+    }
+    return "";
+  }
+
+  function isNewChatElement(targetEl) {
+    if (!(targetEl instanceof Element)) return false;
+    const actionable = targetEl.closest("a, button, [role='button'], [role='menuitem']");
+    if (!actionable) return false;
+    const href = actionable.getAttribute("href") || "";
+    if (href) {
+      try {
+        const u = new URL(href, location.origin);
+        if (u.origin === location.origin && /^(?:\/u\/\d+)?\/app\/?$/.test(u.pathname)) {
+          return true;
+        }
+      } catch {}
+    }
+    const testId = (actionable.getAttribute("data-test-id") || "").toLowerCase();
+    if (testId.includes("new-chat") || testId.includes("new-conversation")) return true;
+    const label = `${actionable.getAttribute("aria-label") || ""} ${actionable.getAttribute("title") || ""} ${visibleActionText(actionable)}`.trim();
+    return newChatActionPattern.test(label);
+  }
+
+  function onDocumentPointerDownForDeleteSync(event) {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (isNewChatElement(target)) {
+      lastUserNewChatClickAt = Date.now();
+    }
+    const sidebarRowCid = extractRowCidFromSidebarElement(target);
+    if (sidebarRowCid) {
+      const inRowButton = target.closest("button, [role='button']");
+      if (inRowButton && !inRowButton.matches("a[href*='/app/']")) {
+        lastActionMenuTarget = { cid: sidebarRowCid, source: "sidebar-row", at: Date.now() };
+      }
+      return;
+    }
+    if (!target.closest(sidebarNavSelector) && !target.closest("[role='dialog'], [role='alertdialog'], mat-dialog-container")) {
+      const btn = target.closest("button, [role='button']");
+      const activeCid = extractConversationId(location.href);
+      if (btn && activeCid) {
+        const aria = `${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""} ${btn.getAttribute("data-test-id") || ""}`.toLowerCase();
+        const hasPopup = btn.getAttribute("aria-haspopup");
+        if (hasPopup || /(?:menu|more|actions|options|conversation|chat|その他|メニュー|オプション|操作)/.test(aria)) {
+          lastActionMenuTarget = { cid: activeCid, source: "header-menu", at: Date.now() };
+        }
+      }
+    }
+  }
+
+  function onDocumentClickForDeleteSync(event) {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (isNewChatElement(target)) {
+      lastUserNewChatClickAt = Date.now();
+    }
+    const modal = findDeleteConfirmModal();
+    if (modal && modal.deleteBtn.contains(target)) {
+      armPendingConversationDeletion();
+    }
+  }
+
+  function scheduleNotFoundCheckForConversation(cid) {
+    if (!cid) return;
+    for (const delay of [1300, 2900]) {
+      setTimeout(() => {
+        if (reportedDeletedConvIds.has(cid)) return;
+        const curCid = extractConversationId(location.href);
+        if (curCid && curCid !== cid) return;
+        if (!hasDeletedOrNotFoundBanner()) return;
+        const sb = extractSidebarConversations();
+        if (!sb.some((x) => x.id === cid)) {
+          reportConversationDeletedToBackground(cid, "not-found-banner");
+        }
+      }, delay);
+    }
   }
 
   function injectCountdownBadge(dialog, deleteBtn, initialSec) {
@@ -944,6 +1164,7 @@
       const currentDa = getDeleteAssistConfig();
       clearActiveDeleteCountdown("");
       if (!currentDa.autoConfirmEnabled) return;
+      armPendingConversationDeletion();
       triggerRealisticApprovalClick(deleteBtn);
     }, totalSec * 1000);
 
@@ -997,6 +1218,7 @@
         event.stopImmediatePropagation();
         cancelledDeleteModals.add(targetModal.dialog);
         clearActiveDeleteCountdown("");
+        armPendingConversationDeletion();
         triggerRealisticApprovalClick(targetModal.deleteBtn);
         return;
       }
@@ -2264,16 +2486,25 @@
     const isScrolledDown = Boolean(scrollEl && scrollEl.scrollTop > 40);
     const partialScan = isScrolledDown;
 
+    const liveIdSet = new Set(items.map((x) => x.id));
+    for (const liveId of liveIdSet) {
+      reportedDeletedConvIds.delete(liveId);
+    }
     // Maintain cumulative session cache so scrolling down preserves top items while discovering older ones
     if (!isScrolledDown) {
       knownSidebarCache.clear();
+    } else {
+      for (const delId of reportedDeletedConvIds) {
+        knownSidebarCache.delete(delId);
+      }
     }
     for (const item of items) {
       knownSidebarCache.set(item.id, item);
     }
-    const mergedItems = isScrolledDown
+    const mergedItems = (isScrolledDown
       ? Array.from(knownSidebarCache.values()).map((x, idx) => ({ ...x, sidebarIndex: idx }))
-      : items;
+      : items
+    ).map((x) => ({ ...x, inLiveDom: liveIdSet.has(x.id) }));
 
     const fp = `${partialScan ? "P" : "F"}|` + mergedItems
       .map((x) => `${x.sidebarIndex}:${x.id}:${x.nativePinned ? 1 : 0}:${x.nativeStatus}:${x.isActiveDom ? 1 : 0}:${x.title}`)
@@ -2324,6 +2555,7 @@
       }
     };
 
+    let reachedEnd = false;
     try {
       harvest();
       let stagnantRounds = 0;
@@ -2354,6 +2586,17 @@
         }
       }
     } finally {
+      try {
+        const remainingMoreBtn = Array.from(navRoot.querySelectorAll("button, [role='button']")).some((b) => {
+          const txt = (b.textContent || b.getAttribute("aria-label") || "").trim();
+          return /^(?:さらに表示|もっと見る|show\s+more|load\s+more)$/i.test(txt) && isElementVisibleForOverlay(b);
+        });
+        reachedEnd = !remainingMoreBtn && (
+          !scrollEl ||
+          scrollEl.scrollHeight <= scrollEl.clientHeight + 28 ||
+          scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 28
+        );
+      } catch {}
       if (scrollEl) {
         try { scrollEl.scrollTop = originalScrollTop; } catch {}
       }
@@ -2363,7 +2606,7 @@
       }
     }
 
-    const items = Array.from(collected.values()).map((item, idx) => ({ ...item, sidebarIndex: idx }));
+    const items = Array.from(collected.values()).map((item, idx) => ({ ...item, sidebarIndex: idx, inLiveDom: true }));
     if (items.length > 0) {
       lastSidebarCatalogFp = "";
       await chrome.runtime.sendMessage({
@@ -2371,11 +2614,12 @@
         type: "sidebar-conversations",
         url: location.href,
         partialScan: false,
+        exhaustiveScan: reachedEnd,
         observedAt: Date.now(),
         items
       }).catch(() => {});
     }
-    return { ok: true, count: items.length, items };
+    return { ok: true, count: items.length, exhaustiveScan: reachedEnd, items };
   }
 
 
@@ -2890,6 +3134,8 @@
   }
 
   document.addEventListener("click", handleOfficialSidebarClick, true);
+  document.addEventListener("pointerdown", onDocumentPointerDownForDeleteSync, true);
+  document.addEventListener("click", onDocumentClickForDeleteSync, true);
 
   function sleepMs(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -3413,6 +3659,11 @@
       return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "human-spa-navigate") {
+      const targetCid = normalizeConversationId(message.id || message.url || "");
+      if (targetCid) {
+        activeConvEntryWatch = { cid: targetCid, enteredAt: Date.now() };
+        scheduleNotFoundCheckForConversation(targetCid);
+      }
       void performInPageSpaNavigation({
         targetId: message.id || "",
         targetUrl: message.url || "",
@@ -3424,6 +3675,36 @@
       }).catch((err) => {
         respond({ ok: false, reason: err?.message || "human-spa-error" });
       });
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "verify-deleted-redirect") {
+      const targetCid = normalizeConversationId(message.id || "");
+      void (async () => {
+        let sb = extractSidebarConversations();
+        if (sb.length === 0) {
+          for (let i = 0; i < 6 && sb.length === 0; i++) {
+            await sleepMs(140);
+            sb = extractSidebarConversations();
+          }
+        }
+        const isRootApp = isRootGeminiAppLocation();
+        const userClickedNewChat = (Date.now() - lastUserNewChatClickAt) <= 4500;
+        const inSidebar = Boolean(targetCid && sb.some((x) => x.id === targetCid));
+        const hasBanner = hasDeletedOrNotFoundBanner();
+        if (targetCid && isRootApp && !userClickedNewChat && ((sb.length > 0 && !inSidebar) || hasBanner)) {
+          reportedDeletedConvIds.add(targetCid);
+          knownSidebarCache.delete(targetCid);
+          lastSidebarCatalogFp = "";
+        }
+        return {
+          ok: true,
+          isRootApp,
+          userClickedNewChat,
+          sidebarLoaded: sb.length > 0,
+          inSidebar,
+          hasNotFoundBanner: hasBanner
+        };
+      })().then(respond, () => respond({ ok: false }));
       return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "patrol-prepare-hibernate") {
@@ -3484,6 +3765,8 @@
       pendingSpaNavRequests.clear();
       window.removeEventListener("message", onPageBridgeRpcMessage);
       document.removeEventListener("click", handleOfficialSidebarClick, true);
+      document.removeEventListener("pointerdown", onDocumentPointerDownForDeleteSync, true);
+      document.removeEventListener("click", onDocumentClickForDeleteSync, true);
       clearActiveDeleteCountdown("");
       window.removeEventListener("popstate", onUrlChanged);
       window.removeEventListener("keydown", onGlobalKeyDown, true);
@@ -3507,6 +3790,9 @@
     .then((config) => { if (autoApprovalRevision === 0 && config) setAutoApprovalConfig(config, true); }).catch(() => {});
   ensureSidebarObserver();
   ensureConversationContentObserver();
+  if (activeConvEntryWatch.cid) {
+    scheduleNotFoundCheckForConversation(activeConvEntryWatch.cid);
+  }
   scheduleSidebarCatalogScan(150);
   scheduleResourceScan(600);
   void loadMessageTimestampStore();

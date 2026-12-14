@@ -280,3 +280,67 @@ test("extractBatchexecuteData passively extracts sidebar items and conversation 
   assert.equal(extracted.conversationTurns[0].turns[0].timestampMs, 1765400123456);
   assert.equal(extracted.conversationTurns[0].turns[1].timestampMs, 1765400123456);
 });
+
+test("v4.11.0: parseSearchQuery supports is:archived, -is:archived, archived:true, archived:false", () => {
+  assert.equal(parseSearchQuery("is:archived hermes").filters.archived, true);
+  assert.equal(parseSearchQuery("archived:true").filters.archived, true);
+  assert.equal(parseSearchQuery("-is:archived").filters.archived, false);
+  assert.equal(parseSearchQuery("archived:false").filters.archived, false);
+});
+
+test("v4.11.0: GeminiSqliteEngine handles markConversationsDeleted, restoreDeletedConversations, and archived taxonomy filter", async () => {
+  const engine = await createTestEngine();
+  try {
+    engine.upsertSidebarSnapshot([
+      { id: "c_live_01", url: appUrl("c_live_01"), title: "現役タスク Alpha", sidebarIndex: 0, nativePinned: false, nativeStatus: "" },
+      { id: "c_arch_02", url: appUrl("c_arch_02"), title: "完了アーカイブ Beta", sidebarIndex: 1, nativePinned: false, nativeStatus: "" },
+      { id: "c_del_03", url: appUrl("c_del_03"), title: "削除対象タスク Gamma", sidebarIndex: 2, nativePinned: false, nativeStatus: "" }
+    ]);
+    engine.upsertConversationSnapshot({
+      conversationId: "c_del_03",
+      title: "削除対象タスク Gamma",
+      turns: [{ turnIndex: 0, role: "user", text: "この会話は削除後に検索から消えるべきユニーク文字列 ZZZDEL999" }]
+    });
+    engine.upsertTaxonomy("c_arch_02", {
+      pinned: false,
+      archived: true,
+      archivedAt: 1765500000000,
+      archivedTitle: "完了アーカイブ Beta",
+      archivedUrl: appUrl("c_arch_02"),
+      category: "dev",
+      tags: ["done"]
+    });
+
+    // Archive operator filters work
+    const onlyArch = engine.search("is:archived");
+    assert.equal(onlyArch.results.length, 1);
+    assert.equal(onlyArch.results[0].convId, "c_arch_02");
+
+    const nonArch = engine.search("-is:archived");
+    assert.equal(nonArch.results.some((r) => r.convId === "c_arch_02"), false);
+    assert.equal(nonArch.results.some((r) => r.convId === "c_live_01"), true);
+
+    // Before delete, Gamma is searchable via FTS5
+    assert.equal(engine.search("ZZZDEL999").results.length, 1);
+
+    // Mark deleted: FTS5 purged, excluded from stats & summaries, and blocked from passive sidebar resurrection
+    const delRes = engine.markConversationsDeleted(["c_del_03"], 1765500100000);
+    assert.equal(delRes.deleted, 1);
+    assert.equal(engine.search("ZZZDEL999").results.length, 0);
+    assert.equal(engine.search("Gamma").results.length, 0);
+    assert.equal(engine.getStats().conversationsCount, 2);
+
+    // Passive partial scan must not resurrect a deleted tombstone
+    engine.upsertSidebarSnapshot([
+      { id: "c_del_03", url: appUrl("c_del_03"), title: "削除対象タスク Gamma", sidebarIndex: 0 }
+    ], { partialScan: true });
+    assert.equal(engine.search("Gamma").results.length, 0);
+
+    // Explicit Undo / restore brings conversation & FTS5 hits back
+    const restRes = engine.restoreDeletedConversations(["c_del_03"]);
+    assert.equal(restRes.restored, 1);
+    assert.equal(engine.search("ZZZDEL999").results.length, 1);
+  } finally {
+    engine.close();
+  }
+});
