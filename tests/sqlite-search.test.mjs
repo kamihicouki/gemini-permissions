@@ -254,7 +254,8 @@ test("extractBatchexecuteData passively extracts sidebar items and conversation 
         ["c_abcdef1234567890", "r_0011223344556677"],
         null,
         [[["公式サイドバーとのリアルタイム同期について教えて"]]],
-        [[["rc_8899aabbccddeeff", ["OPFS と SQLite FTS5 を組み合わせると高速に検索できます。"]]]]
+        [[["rc_8899aabbccddeeff", ["OPFS と SQLite FTS5 を組み合わせると高速に検索できます。"]]]],
+        [1765400123, 456000000]
       ]
     ]
   ]);
@@ -276,4 +277,6 @@ test("extractBatchexecuteData passively extracts sidebar items and conversation 
   assert.equal(extracted.conversationTurns[0].turns.length, 2);
   assert.equal(extracted.conversationTurns[0].turns[0].role, "user");
   assert.equal(extracted.conversationTurns[0].turns[1].role, "model");
+  assert.equal(extracted.conversationTurns[0].turns[0].timestampMs, 1765400123456);
+  assert.equal(extracted.conversationTurns[0].turns[1].timestampMs, 1765400123456);
 });

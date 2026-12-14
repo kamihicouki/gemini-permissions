@@ -451,6 +451,38 @@ export function extractBatchexecuteData(rawText) {
     }
   }
 
+  function extractTurnTimestampMs(turnNode) {
+    if (!Array.isArray(turnNode)) return 0;
+    let found = 0;
+    function scanTs(val, depth) {
+      if (found || depth > 2 || val === null || val === undefined) return;
+      if (Array.isArray(val)) {
+        if (
+          val.length >= 1 &&
+          val.length <= 2 &&
+          typeof val[0] === "number" &&
+          Number.isInteger(val[0]) &&
+          val[0] > 1_650_000_000 &&
+          val[0] < 2_500_000_000 &&
+          (val.length === 1 || (typeof val[1] === "number" && val[1] >= 0 && val[1] < 1_000_000_000))
+        ) {
+          const nanos = val.length === 2 ? Math.floor(val[1] / 1_000_000) : 0;
+          found = val[0] * 1000 + nanos;
+          return;
+        }
+        for (let i = 0; i < val.length && i < 24; i++) {
+          if (depth === 0 && (i === 0 || i === 2 || i === 3)) continue;
+          scanTs(val[i], depth + 1);
+          if (found) return;
+        }
+      } else if (typeof val === "number" && Number.isInteger(val) && val > 1_650_000_000 && val < 2_500_000_000) {
+        found = val * 1000;
+      }
+    }
+    scanTs(turnNode, 0);
+    return found;
+  }
+
   function scanForConversationTurns(node, depth = 0) {
     if (!Array.isArray(node) || depth > 8) return;
     // Heuristic for Gemini turn tuple containing ["c_<hex>", "r_<hex>"] followed by prompt/response arrays
@@ -463,6 +495,7 @@ export function extractBatchexecuteData(rawText) {
     ) {
       const cid = normalizeRpcConversationId(node[0][0]);
       const turnId = node[0][1];
+      const timestampMs = extractTurnTimestampMs(node);
       const userTexts = [];
       const modelTexts = [];
 
@@ -475,12 +508,16 @@ export function extractBatchexecuteData(rawText) {
 
       const bucket = turnsByConv.get(cid) || [];
       if (userTexts.length > 0) {
-        bucket.push({ role: "user", turnId: `${turnId}:u`, text: userTexts[0] });
+        const entry = { role: "user", turnId: `${turnId}:u`, text: userTexts[0] };
+        if (timestampMs > 0) entry.timestampMs = timestampMs;
+        bucket.push(entry);
       }
       if (modelTexts.length > 0) {
         const bestModel = modelTexts.sort((a, b) => b.length - a.length)[0];
         if (bestModel && bestModel.length >= 2) {
-          bucket.push({ role: "model", turnId: `${turnId}:m`, text: bestModel });
+          const entry = { role: "model", turnId: `${turnId}:m`, text: bestModel };
+          if (timestampMs > 0) entry.timestampMs = timestampMs;
+          bucket.push(entry);
         }
       }
       if (bucket.length > 0) turnsByConv.set(cid, bucket);
