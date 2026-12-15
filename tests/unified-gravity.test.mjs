@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.12.0');
+  assert.equal(manifest.version, '4.13.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.12.0");
-  assert.equal(pkg.version, "4.12.0");
+  assert.equal(manifest.version, "4.13.0");
+  assert.equal(pkg.version, "4.13.0");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -675,7 +675,7 @@ test("v4.12.0: display/sort modal matches projects/tags style & lower dock alway
   const popupChrome = {
     runtime: {
       id: "test-ext-id",
-      getManifest: () => ({ version: "4.12.0", permissions: [] }),
+      getManifest: () => ({ version: "4.13.0", permissions: [] }),
       onMessage: noopEvent,
       getURL: (p) => `chrome-extension://test/${p}`,
       lastError: null,
@@ -740,4 +740,60 @@ test("v4.12.0: display/sort modal matches projects/tags style & lower dock alway
     for (const id of timers) clearTimeout(id);
     timers.clear();
   }
+});
+
+test("v4.13.0: unified multi-select AND attribute filtering across desktop, repo, drive, host, tag, and category", () => {
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+
+  assert.match(bg, /validAttributeFilterTypes/);
+  assert.match(bg, /function normalizeActiveFilters\(/);
+  assert.match(bg, /activeFilters:\s*\[\]/);
+  assert.match(bg, /watchViewPrefsSchemaVersion\s*=\s*5/);
+
+  assert.match(html, /id="dock-category-pills"/);
+  assert.match(pop, /function matchesAttributeFilter\(/);
+  assert.match(pop, /async function toggleAttributeFilter\(/);
+  assert.match(pop, /activeAttrFilters\.every\(\(f\) => matchesAttributeFilter\(c, f\)\)/);
+  assert.match(pop, /g-meta-link-item is-split/);
+  assert.match(pop, /g-meta-tag-chip/);
+  assert.match(pop, /activeFilters:\s*\[\]/);
+  assert.match(css, /\.g-attr-filter-pill/);
+  assert.match(css, /\.g-meta-link-item\.is-split/);
+});
+
+test("v4.13.0: title-left pin button is always subtly visible with strict vertical title alignment", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+
+  assert.match(html, /id="dock-sheet-pin"[^>]*hidden/);
+  assert.match(html, /id="task-meta-pin"[^>]*hidden/);
+  assert.match(pop, /pinBtn\.className\s*=\s*"g-dense-pin-btn"/);
+  assert.match(pop, /mainRow\.append\(pinBtn, btn, hoverActions\)/);
+  assert.match(pop, /g-dense-proj-dot"\s*\+\s*\(conv\.project\s*\?\s*""\s*:\s*" is-empty"\)/);
+  assert.match(css, /\.g-dense-pin-btn\s*\{[\s\S]*?width:\s*20px;[\s\S]*?opacity:\s*0\.24;/);
+  assert.match(css, /\.g-dense-proj-dot\.is-empty\s*\{[\s\S]*?visibility:\s*hidden;/);
+});
+
+test("v4.13.0: notebook-added conversations are tracked and hidden from extension sidebar", () => {
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const content = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  assert.match(bg, /notebookConversationsKey\s*=\s*"geminiNotebookConversations"/);
+  assert.match(bg, /async function setConversationNotebookMembership\(/);
+  assert.match(bg, /message\.type === "notebook-membership"/);
+  assert.match(bg, /notebookConversations/);
+
+  assert.match(content, /moveToNotebookPattern/);
+  assert.match(content, /removeFromNotebookPattern/);
+  assert.match(content, /function reportNotebookMembershipToBackground\(/);
+  assert.match(content, /function scanNotebookContextInPage\(/);
+
+  assert.match(pop, /notebookConversations\s*=\s*\{\}/);
+  assert.match(pop, /const notebookSet = new Set\(Object\.keys\(notebookConversations \|\| \{\}\)\)/);
+  assert.match(pop, /isHiddenConv\(/);
 });

@@ -217,7 +217,7 @@
             </div>
             <div class="g-dock-sheet-quick">
               <button id="dock-sheet-turbo" type="button" class="g-dock-quick-btn" aria-pressed="false">⚡ Turbo</button>
-              <button id="dock-sheet-pin" type="button" class="g-dock-quick-btn" aria-pressed="false">📌 ピン</button>
+              <button id="dock-sheet-pin" type="button" class="g-dock-quick-btn" aria-pressed="false" hidden>📌 ピン</button>
               <button id="dock-sheet-archive" type="button" class="g-dock-quick-btn is-icon-only" aria-pressed="false" aria-label="会話をアーカイブ" data-tip-title="会話をアーカイブ" data-tip-sub="通常一覧から隠してアーカイブへ移動">
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="2" y="4" width="20" height="5" rx="1"/>
@@ -254,7 +254,12 @@
               </div>
 
               <div class="g-dock-section">
-                <div class="g-usage-box-title">タグ（クリックで削除 / 追加）</div>
+                <div class="g-usage-box-title">カテゴリ（クリックで絞り込み）</div>
+                <div id="dock-category-pills" class="g-meta-tags-list"></div>
+              </div>
+
+              <div class="g-dock-section">
+                <div class="g-usage-box-title">タグ（クリックで絞り込み · ×で削除）</div>
                 <div id="dock-tags-list" class="g-meta-tags-list"></div>
                 <form id="dock-tag-form" class="g-meta-tag-form">
                   <input id="dock-tag-input" type="text" placeholder="タグ名を追加（例: release）" maxlength="24">
@@ -753,7 +758,7 @@
     <div class="g-meta-pop-head">
       <span id="task-meta-title" class="g-meta-pop-title"></span>
       <div class="g-meta-head-btns">
-        <button id="task-meta-pin" type="button" class="g-meta-pin-btn" aria-pressed="false">📌 ピン留め</button>
+        <button id="task-meta-pin" type="button" class="g-meta-pin-btn" aria-pressed="false" hidden>📌 ピン留め</button>
         <button id="task-meta-archive" type="button" class="g-meta-pin-btn" aria-pressed="false">アーカイブ</button>
       </div>
     </div>
