@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { webcrypto } from 'node:crypto';
 globalThis.crypto ??= webcrypto;
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.11.0');
+  assert.equal(manifest.version, '4.11.1');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -431,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.11.0");
-  assert.equal(pkg.version, "4.11.0");
+  assert.equal(manifest.version, "4.11.1");
+  assert.equal(pkg.version, "4.11.1");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -456,4 +457,138 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   assert.ok(css.includes(".g-row-hover-actions") && css.includes(".g-feedback-undo-btn"), "popup.css must style hover actions and Undo button");
   assert.ok(popup.includes("toggleConversationArchive") && popup.includes("removeConversationFromList"), "popup.js must implement archive & remove workflows");
   assert.ok(popup.includes("showUndoableFeedback"), "popup.js must provide 1-click Undo feedback");
+});
+
+test("v4.11.1: popup.js boots cleanly without TDZ error and renders active/archived tasks", async () => {
+  const now = Date.now();
+  const mockPanelState = {
+    config: { enabled: true, paused: false, targets: [], watchStrategy: "patrol", patrolAutoHibernate: false },
+    patrolStatus: { strategy: "patrol", autoHibernate: false, patrolTabId: null, patrolTabOpen: false, hibernated: false, currentConvId: "", attentionCount: 0, hotCount: 0 },
+    history: [],
+    openTabs: [],
+    activeTab: null,
+    quotaConfig: {},
+    quotaState: {},
+    usageStats: { total: 0, today: 0, last7Days: 0, byAction: {} },
+    soundEnabled: false,
+    taskTaxonomy: {
+      "conv-arch-2": { archived: true, archivedAt: now - 1000, tags: [] }
+    },
+    watchViewPrefs: { showArchived: false },
+    conversationResources: {},
+    conversationBodies: {},
+    sidebarCatalog: [
+      { id: "conv-active-1", title: "Active Task 1", url: "https://gemini.google.com/app/conv-active-1", updatedAt: now },
+      { id: "conv-arch-2", title: "Archived Task 2", url: "https://gemini.google.com/app/conv-arch-2", updatedAt: now - 5000, archived: true, archivedAt: now - 1000 }
+    ],
+    projects: [],
+    deletedConversations: {}
+  };
+
+  const elMap = new Map();
+  const makeEl = (id = "") => ({
+    id, tagName: "DIV", className: "", textContent: "", innerHTML: "", value: "",
+    checked: false, disabled: false, hidden: false, open: false, dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    classList: {
+      _set: new Set(),
+      add(...c) { c.forEach((x) => this._set.add(x)); },
+      remove(...c) { c.forEach((x) => this._set.delete(x)); },
+      toggle(c, f) { if (f === undefined) { if (this._set.has(c)) this._set.delete(c); else this._set.add(c); } else if (f) this._set.add(c); else this._set.delete(c); },
+      contains(c) { return this._set.has(c); }
+    },
+    children: [],
+    get childElementCount() { return this.children.length; },
+    appendChild(c) { this.children.push(c); return c; },
+    append(...cs) { cs.forEach((c) => this.children.push(c)); },
+    replaceChildren(...cs) { this.children = cs; },
+    remove() {}, addEventListener() {}, removeEventListener() {}, setAttribute() {}, getAttribute() { return null; }, removeAttribute() {},
+    querySelector(sel) { return sel && sel.startsWith("#") ? getEl(sel.slice(1)) : makeEl("qs:" + sel); },
+    querySelectorAll() { return []; }, closest() { return null; },
+    getBoundingClientRect() { return { top: 0, left: 0, bottom: 100, right: 100, width: 100, height: 100 }; },
+    focus() {}, scrollIntoView() {}, showModal() {}, close() {},
+  });
+  const getEl = (id) => { if (!elMap.has(id)) elMap.set(id, makeEl(id)); return elMap.get(id); };
+  const document = {
+    getElementById: getEl,
+    querySelector(sel) { return sel && sel.startsWith("#") ? getEl(sel.slice(1)) : makeEl("qs:" + sel); },
+    querySelectorAll() { return []; },
+    createElement(tag) { const e = makeEl(tag); e.tagName = tag.toUpperCase(); return e; },
+    createElementNS(_ns, tag) { const e = makeEl(tag); e.tagName = tag.toUpperCase(); return e; },
+    createTextNode(t) { return { textContent: String(t) }; },
+    addEventListener() {}, body: makeEl("body"), documentElement: makeEl("html"), visibilityState: "visible", hidden: false,
+  };
+
+  const noopEvent = { addListener() {}, removeListener() {} };
+  const popupChrome = {
+    runtime: {
+      id: "test-ext-id",
+      getManifest: () => ({ version: "4.11.1", permissions: [] }),
+      onMessage: noopEvent,
+      getURL: (p) => `chrome-extension://test/${p}`,
+      lastError: null,
+      sendMessage: (msg, cb) => {
+        const res = msg?.source === "gemini-auto-approval-panel" && msg?.type === "status"
+          ? mockPanelState
+          : { ok: true };
+        const p = Promise.resolve(res);
+        if (cb) p.then(cb);
+        return p;
+      }
+    },
+    windows: { getCurrent: async () => ({ id: 1 }) },
+    storage: { local: { get: async () => ({}), set: async () => {}, onChanged: noopEvent }, onChanged: noopEvent },
+    tabs: { query: async () => [], onActivated: noopEvent, onUpdated: noopEvent, onRemoved: noopEvent },
+    sidePanel: { setPanelBehavior: async () => {} },
+    commands: { getAll: async () => [] },
+  };
+
+  const timers = new Set();
+  const trackedSetTimeout = (fn, ms, ...args) => {
+    const id = setTimeout(() => { timers.delete(id); fn(...args); }, ms);
+    if (typeof id?.unref === "function") id.unref();
+    timers.add(id);
+    return id;
+  };
+  const trackedClearTimeout = (id) => { timers.delete(id); clearTimeout(id); };
+
+  const windowObj = {
+    document, chrome: popupChrome, location: { search: "", href: "chrome-extension://test/popup.html" },
+    addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+    requestAnimationFrame: (fn) => trackedSetTimeout(fn, 0), cancelAnimationFrame: trackedClearTimeout,
+    setTimeout: trackedSetTimeout, clearTimeout: trackedClearTimeout, setInterval: () => 0, clearInterval: () => {},
+    navigator: { clipboard: { writeText: async () => {} } },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    URL, URLSearchParams, Intl, Date, Math, JSON, Array, Object, Map, Set, Promise, Error, RegExp, Number, String, Boolean, console,
+    CSS: { escape: (s) => String(s) }, Worker: class { postMessage() {} addEventListener() {} },
+    indexedDB: { open: () => ({}) }, fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+  };
+  windowObj.window = windowObj;
+  windowObj.self = windowObj;
+  windowObj.globalThis = windowObj;
+
+  try {
+    const popupCode = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+    assert.doesNotThrow(() => {
+      vm.runInNewContext(popupCode, windowObj, { filename: "popup.js" });
+    }, "popup.js top-level must execute without TDZ or ReferenceError");
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    const dumpText = (el) => {
+      if (!el) return "";
+      if (!el.children || el.children.length === 0) return el.textContent || "";
+      return [el.textContent, ...el.children.map(dumpText)].filter(Boolean).join(" ");
+    };
+
+    const renderedList = dumpText(elMap.get("watch-grouped-container"));
+    const filterShelf = dumpText(elMap.get("watch-active-filters"));
+    assert.ok(renderedList.includes("Active Task 1"), `expected Active Task 1 in rendered list, got: ${renderedList}`);
+    assert.ok(!renderedList.includes("Archived Task 2"), `expected Archived Task 2 hidden from active list, got: ${renderedList}`);
+    assert.ok(filterShelf.includes("1件"), `expected filter shelf to show 1件, got: ${filterShelf}`);
+    assert.ok((elMap.get("watch-archive-filter-toggle")?.dataset?.tipTitle || "").includes("1件"), "expected archive toggle tooltip to show 1 archived item");
+  } finally {
+    for (const id of timers) clearTimeout(id);
+    timers.clear();
+  }
 });
