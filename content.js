@@ -2088,20 +2088,55 @@
     return "model";
   }
 
+  function cleanExtractedConversationTitle(raw, maxLen = 160) {
+    if (typeof raw !== "string") return "";
+    let s = raw
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!s) return "";
+    s = s
+      .replace(/^(?:\(\d+\)|[•●])\s*/, "")
+      .replace(/\s*[-–—|·:]\s*(?:Google\s+Gemini|Gemini)\s*$/i, "")
+      .replace(/^(?:Google\s+Gemini|Gemini)\s*[-–—|·:]\s*/i, "")
+      .trim();
+    if (!s || s.length < 2) return "";
+    const lower = s.toLowerCase();
+    if (sidebarIgnoredTitles.has(lower)) return "";
+    if (/^(?:google\s+gemini|gemini|untitled(?:\s+chat)?)$/i.test(s)) return "";
+    if (/^会話\s+[A-Za-z0-9_-]{4,16}$/.test(s)) return "";
+    return s.slice(0, maxLen);
+  }
+
+  function extractCleanTextFromSidebarLink(link) {
+    if (!link) return "";
+    const titleNode = link.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
+    const candidates = [
+      titleNode?.textContent || "",
+      link.getAttribute("aria-label") || "",
+      link.textContent || ""
+    ];
+    for (const cand of candidates) {
+      const cleaned = cleanExtractedConversationTitle(cand, 160);
+      if (cleaned) return cleaned;
+    }
+    return "";
+  }
+
   function resolveCurrentConversationTitle(cid) {
     const link = findSidebarLinkById(cid);
     if (link) {
-      const titleNode = link.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
-      const txt = (titleNode?.textContent || link.getAttribute("aria-label") || link.textContent || "").replace(/\s+/g, " ").trim();
-      if (txt && txt.length >= 2 && !sidebarIgnoredTitles.has(txt.toLowerCase())) {
-        return txt.slice(0, 160);
-      }
+      const txt = extractCleanTextFromSidebarLink(link);
+      if (txt) return txt;
     }
-    const docTitle = String(document.title || "").replace(/\s*[-–|]\s*Google\s+Gemini\s*$/i, "").replace(/^\s*Gemini\s*[-–|]\s*/i, "").trim();
-    if (docTitle && !sidebarIgnoredTitles.has(docTitle.toLowerCase())) {
-      return docTitle.slice(0, 160);
+    const headerTitleNode = document.querySelector(
+      "[data-test-id='conversation-title'], .conversation-title-container [class*='title'], top-bar-actions [class*='conversation-title']"
+    );
+    if (headerTitleNode) {
+      const hdrTxt = cleanExtractedConversationTitle(headerTitleNode.textContent || "", 160);
+      if (hdrTxt) return hdrTxt;
     }
-    return "";
+    return cleanExtractedConversationTitle(String(document.title || ""), 160);
   }
 
   function extractStructuredConversation(root, cid) {
@@ -2312,7 +2347,19 @@
   let observedMainRoot = null;
   let sidebarScanDebounceTimer = undefined;
   const knownSidebarCache = new Map();
-  const sidebarIgnoredTitles = new Set(["gemini", "新しいチャット", "new chat", "チャットを新規作成", "マイアクティビティ", "設定", "ヘルプ"]);
+  const sidebarIgnoredTitles = new Set([
+    "gemini",
+    "google gemini",
+    "新しいチャット",
+    "new chat",
+    "チャットを新規作成",
+    "無題のチャット",
+    "無題の会話",
+    "untitled",
+    "マイアクティビティ",
+    "設定",
+    "ヘルプ"
+  ]);
   const sidebarNavSelector = "bard-sidenav, side-navigation-content, nav, [role='navigation']";
 
   function getSidebarRowContainer(a, knownCid = "") {
@@ -2434,11 +2481,8 @@
       try { absUrl = new URL(href, location.origin).href; } catch { continue; }
       const id = extractConversationId(absUrl);
       if (!id || seen.has(id)) continue;
-      const titleNode = a.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
-      const rawTitle = (titleNode?.textContent || a.getAttribute("aria-label") || a.textContent || "")
-        .replace(/\s+/g, " ")
-        .trim();
-      if (!rawTitle || rawTitle.length < 2 || sidebarIgnoredTitles.has(rawTitle.toLowerCase())) continue;
+      const rawTitle = extractCleanTextFromSidebarLink(a);
+      if (!rawTitle) continue;
       seen.add(id);
       const row = getSidebarRowContainer(a, id);
       const nativePinned = detectSidebarNativePin(a, row) || Boolean(row?.closest?.("[data-test-id*='pinned' i], [class*='pinned-conversations' i]"));
@@ -2510,7 +2554,7 @@
     }
     observedSidebarRoot = navRoot;
     sidebarObserver = new MutationObserver(() => {
-      scheduleSidebarCatalogScan(120);
+      scheduleSidebarCatalogScan(60);
     });
     try {
       sidebarObserver.observe(navRoot, {
@@ -2568,8 +2612,25 @@
         knownSidebarCache.delete(delId);
       }
     }
-    for (const item of items) {
-      knownSidebarCache.set(item.id, item);
+    if (!isScrolledDown) {
+      for (const item of items) {
+        knownSidebarCache.set(item.id, item);
+      }
+    } else {
+      // Keep items seen above the current scroll window, then append live visible items in fresh DOM order
+      const nextCache = new Map();
+      for (const [cid, prevItem] of knownSidebarCache.entries()) {
+        if (!liveIdSet.has(cid)) {
+          nextCache.set(cid, prevItem);
+        }
+      }
+      for (const item of items) {
+        nextCache.set(item.id, item);
+      }
+      knownSidebarCache.clear();
+      for (const [cid, val] of nextCache.entries()) {
+        knownSidebarCache.set(cid, val);
+      }
     }
     const mergedItems = (isScrolledDown
       ? Array.from(knownSidebarCache.values()).map((x, idx) => ({ ...x, sidebarIndex: idx }))
@@ -2586,6 +2647,7 @@
       type: "sidebar-conversations",
       url: location.href,
       partialScan,
+      fromActivePage: document.visibilityState === "visible",
       observedAt: Date.now(),
       items: mergedItems
     }).then((res) => {
@@ -3667,6 +3729,11 @@
         .then(respond, (error) => respond({ ok: false, syncedOfficial: false, reason: error?.message || "error" }));
       return true;
     }
+    if (message?.source === "gemini-auto-approval" && message.type === "scan-sidebar-now") {
+      try { scanAndReportSidebarConversations(true); } catch {}
+      respond({ ok: true, url: location.href, sidebarCount: knownSidebarCache.size });
+      return;
+    }
     if (message?.source === "gemini-auto-approval" && message.type === "force-sync-now") {
       let res = null;
       try { res = scanAndReportConversationResources(); } catch {}
@@ -3863,6 +3930,14 @@
   if (activeConvEntryWatch.cid) {
     scheduleNotFoundCheckForConversation(activeConvEntryWatch.cid);
   }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      scheduleSidebarCatalogScan(60);
+    }
+  });
+  window.addEventListener("focus", () => {
+    scheduleSidebarCatalogScan(60);
+  });
   scheduleSidebarCatalogScan(150);
   scheduleResourceScan(600);
   void loadMessageTimestampStore();

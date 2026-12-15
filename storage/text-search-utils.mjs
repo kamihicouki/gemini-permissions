@@ -367,9 +367,29 @@ function normalizeRpcConversationId(raw) {
   return "";
 }
 
+export function cleanConversationTitleString(raw, maxLen = 200) {
+  if (typeof raw !== "string") return "";
+  let s = raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "";
+  s = s
+    .replace(/^(?:\(\d+\)|[•●])\s*/, "")
+    .replace(/\s*[-–—|·:]\s*(?:Google\s+Gemini|Gemini)\s*$/i, "")
+    .replace(/^(?:Google\s+Gemini|Gemini)\s*[-–—|·:]\s*/i, "")
+    .trim();
+  if (!s) return "";
+  if (/^(?:Google\s+Gemini|Gemini|新しいチャット|new\s+chat|チャットを新規作成|無題のチャット|無題の会話|untitled(?:\s+chat)?|マイアクティビティ|設定|ヘルプ)$/i.test(s)) {
+    return "";
+  }
+  if (/^会話\s+[A-Za-z0-9_-]{4,16}$/.test(s)) return "";
+  return s.slice(0, maxLen);
+}
+
 function isLikelyConversationTitle(str) {
   if (typeof str !== "string") return false;
-  const s = str.replace(/\s+/g, " ").trim();
+  const s = cleanConversationTitleString(str, 180);
   if (s.length < 2 || s.length > 180) return false;
   if (/^https?:\/\//i.test(s)) return false;
   if (/^(?:c_|r_|rc_)[0-9a-f]{8,}$/i.test(s)) return false;
@@ -429,7 +449,7 @@ export function extractBatchexecuteData(rawText) {
     if (typeof node[0] === "string" && typeof node[1] === "string") {
       const cid = normalizeRpcConversationId(node[0]);
       if (cid && isLikelyConversationTitle(node[1])) {
-        const title = node[1].replace(/\s+/g, " ").trim().slice(0, 140);
+        const title = cleanConversationTitleString(node[1], 140);
         let updatedAt = 0;
         let nativePinned = false;
         for (let j = 2; j < Math.min(node.length, 14); j++) {

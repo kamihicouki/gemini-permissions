@@ -463,7 +463,7 @@ function createTaskRow(task, kind) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "task-title";
-  button.textContent = task.title.replace(/ - Google Gemini$/, "");
+  button.textContent = cleanDisplayConversationTitle(task.title) || task.title.replace(/\s*[-–—|]\s*Google\s+Gemini$/i, "").trim() || "Gemini";
   button.addEventListener("click", async () => {
     try {
       const tab = await chrome.tabs.update(task.id, { active: true });
@@ -600,7 +600,7 @@ function queueSidebarAwareAutoApprovalRefresh() {
   autoApprovalStorageRefreshTimer = setTimeout(() => {
     autoApprovalStorageRefreshTimer = null;
     void refreshAutoApproval();
-  }, 120);
+  }, 60);
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -2047,10 +2047,17 @@ function sortConversations(list, sortBy, archiveView = false) {
       if (bArch !== aArch) return bArch - aArch;
     }
     if (sortBy === "sidebar") {
+      const aLive = a.inOfficialSidebar && Number.isInteger(a.sidebarIndex);
+      const bLive = b.inOfficialSidebar && Number.isInteger(b.sidebarIndex);
+      if (aLive && bLive && a.sidebarIndex !== b.sidebarIndex) return a.sidebarIndex - b.sidebarIndex;
+      if (aLive !== bLive) return aLive ? -1 : 1;
       const aHas = Number.isInteger(a.sidebarIndex);
       const bHas = Number.isInteger(b.sidebarIndex);
       if (aHas && bHas && a.sidebarIndex !== b.sidebarIndex) return a.sidebarIndex - b.sidebarIndex;
       if (aHas !== bHas) return aHas ? -1 : 1;
+      const aSeen = a.sidebarSeenAt || 0;
+      const bSeen = b.sidebarSeenAt || 0;
+      if (bSeen !== aSeen) return bSeen - aSeen;
       if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
       if (Number(b.watching) !== Number(a.watching)) return Number(b.watching) - Number(a.watching);
       return a.title.localeCompare(b.title, "ja");
@@ -2411,6 +2418,34 @@ function matchConversationQuery(conv, rawTokens) {
   };
 }
 
+function cleanDisplayConversationTitle(raw) {
+  if (typeof raw !== "string") return "";
+  const normalized = raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normalized) return "";
+  const cleaned = normalized
+    .replace(/^(?:\(\d+\)|[•●])\s*/, "")
+    .replace(/\s*[-–—|·:]\s*(?:Google\s+Gemini|Gemini)\s*$/i, "")
+    .replace(/^(?:Google\s+Gemini|Gemini)\s*[-–—|·:]\s*/i, "")
+    .trim();
+  if (!cleaned) return "";
+  if (/^(?:Google\s+Gemini|Gemini|新しいチャット|new\s+chat|チャットを新規作成|無題のチャット|無題の会話|untitled(?:\s+chat)?)$/i.test(cleaned)) {
+    return "";
+  }
+  if (/^会話\s+[A-Za-z0-9_-]{4,16}$/.test(cleaned)) return "";
+  return cleaned;
+}
+
+function pickBestConversationTitle(id, ...candidates) {
+  for (const cand of candidates) {
+    const cleaned = cleanDisplayConversationTitle(cand);
+    if (cleaned) return cleaned;
+  }
+  return id ? `会話 ${String(id).slice(0, 8)}` : "会話";
+}
+
 function buildMergedConversations(payload) {
   const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [], projects = [], deletedConversations = {}, notebookConversations = {} } = payload;
   const deletedSet = new Set(Object.keys(deletedConversations || {}));
@@ -2457,21 +2492,32 @@ function buildMergedConversations(payload) {
 
   function decorate(base) {
     const tax = taskTaxonomy[base.id] ?? { pinned: false, category: "auto", tags: [], projectId: null };
+    const sidebarEntry = sidebarMap.get(base.id) || null;
+    const openEntry = openMap.get(base.id) || null;
+    const deepSummary = sqliteUiState.summaries[base.id] || null;
+    const resolvedTitle = pickBestConversationTitle(
+      base.id,
+      sidebarEntry?.inLatestScan ? sidebarEntry.title : "",
+      openEntry?.reliableTitle ? openEntry.title : "",
+      sidebarEntry?.title,
+      base.title,
+      openEntry?.title,
+      deepSummary?.title,
+      tax.archivedTitle
+    );
     const resolvedProject = tax.projectId && projectMap.has(tax.projectId) ? projectMap.get(tax.projectId) : null;
     const projectId = resolvedProject ? resolvedProject.id : null;
-    const autoCategory = inferAutoCategory(base.title, base.recentHistory);
+    const autoCategory = inferAutoCategory(resolvedTitle, base.recentHistory);
     const effectiveCategory = tax.category && tax.category !== "auto" ? tax.category : autoCategory;
     const customTags = Array.isArray(tax.tags) ? tax.tags : [];
-    const autoTags = inferAutoTags(base.title, base.recentHistory, effectiveCategory);
+    const autoTags = inferAutoTags(resolvedTitle, base.recentHistory, effectiveCategory);
     const mergedTags = customTags.length > 0 ? customTags : autoTags;
     const lastActivityAt = base.recentHistory[0]?.at ?? base.addedAt ?? 0;
     const convHist = allHistoryMap.get(base.id) ?? base.recentHistory;
-    const inferredRes = extractResourcesFromHistoryAndTitle(base.title, convHist);
+    const inferredRes = extractResourcesFromHistoryAndTitle(resolvedTitle, convHist);
     const resources = mergeConversationResourcesForUi(conversationResources[base.id], inferredRes);
     const bodyEntry = conversationBodies[base.id];
-    const deepSummary = sqliteUiState.summaries[base.id] || null;
     const commandTexts = searchHistoryMap.get(base.id) ?? convHist.map((h) => h.command || h.detail || "").filter(Boolean);
-    const sidebarEntry = sidebarMap.get(base.id) || null;
     const inOfficialSidebar = Boolean(sidebarEntry?.inLatestScan);
     const nativePinned = sidebarEntry?.nativePinned === true;
     const localPinned = tax.pinned === true;
@@ -2480,6 +2526,7 @@ function buildMergedConversations(payload) {
     const archivedAt = archived && Number.isFinite(tax.archivedAt) ? tax.archivedAt : 0;
     return {
       ...base,
+      title: resolvedTitle,
       archived,
       archivedAt,
       pinned: effectivePinned,
@@ -2488,6 +2535,7 @@ function buildMergedConversations(payload) {
       nativeStatus: sidebarEntry?.nativeStatus || "",
       isActiveDom: sidebarEntry?.isActiveDom === true,
       sidebarIndex: sidebarEntry && Number.isInteger(sidebarEntry.resolvedIndex) ? sidebarEntry.resolvedIndex : null,
+      sidebarSeenAt: sidebarEntry?.seenAt || 0,
       inOfficialSidebar,
       resources,
       deepSummary,

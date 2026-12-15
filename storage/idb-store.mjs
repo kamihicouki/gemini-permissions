@@ -1,6 +1,8 @@
 // IndexedDB persistent event queue & durable backup store for Gemini Gravity in Chrome.
 // Works identically in MV3 Service Worker, Side Panel (popup.js), and Dedicated Web Worker.
 
+import { cleanConversationTitleString } from "./text-search-utils.mjs";
+
 const DB_NAME = "gemini_gravity_store_v1";
 const DB_VERSION = 1;
 const STORE_QUEUE = "ingest_queue";
@@ -113,7 +115,7 @@ export async function enqueueIngestEvent(type, payload) {
       ...(prev || {}),
       id: cid,
       url: payload.url || prev?.url || `https://gemini.google.com/app/${cid}`,
-      title: payload.title || prev?.title || "",
+      title: cleanConversationTitleString(payload.title, 200) || cleanConversationTitleString(prev?.title, 200) || "",
       turnCount: Number.isFinite(payload.turnCount) ? payload.turnCount : (prev?.turnCount || 0),
       charCount: Number.isFinite(payload.charCount) ? payload.charCount : (prev?.charCount || 0),
       codeLangs: Array.isArray(payload.codeLangs) ? payload.codeLangs : (prev?.codeLangs || []),
@@ -156,7 +158,7 @@ export async function enqueueIngestEvent(type, payload) {
         ...(prev || {}),
         id: item.id,
         url: item.url || prev?.url || `https://gemini.google.com/app/${item.id}`,
-        title: item.title || prev?.title || "",
+        title: cleanConversationTitleString(item.title, 200) || cleanConversationTitleString(prev?.title, 200) || "",
         sidebarIndex: Number.isInteger(item.sidebarIndex) ? item.sidebarIndex : (prev?.sidebarIndex ?? null),
         nativePinned: item.nativePinned === true,
         nativeStatus: item.nativeStatus || "",
@@ -178,7 +180,7 @@ export async function enqueueIngestEvent(type, payload) {
     const tax = payload.taxonomy || {};
     convStore.put({
       ...(prev || { id: cid, url: tax.archivedUrl || `https://gemini.google.com/app/${cid}` }),
-      title: prev?.title || tax.archivedTitle || "",
+      title: cleanConversationTitleString(prev?.title, 200) || cleanConversationTitleString(tax.archivedTitle, 200) || "",
       taxonomy: tax,
       updatedAt: now
     });
