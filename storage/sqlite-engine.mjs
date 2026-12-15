@@ -1031,9 +1031,9 @@ export class GeminiSqliteEngine {
   getConversationSummaryMap() {
     const rows = this.db.selectObjects(
       `SELECT id, turn_count, char_count, code_langs, attachments, has_canvas,
-              last_user_preview, last_model_preview, last_synced_at
+              last_user_preview, last_model_preview, first_seen_at, last_synced_at
        FROM conversations
-       WHERE deleted_at IS NULL AND (turn_count > 0 OR char_count > 0 OR last_user_preview != '')`
+       WHERE deleted_at IS NULL AND (turn_count > 0 OR char_count > 0 OR last_user_preview != '' OR first_seen_at > 0)`
     );
     const out = {};
     for (const r of rows) {
@@ -1045,6 +1045,7 @@ export class GeminiSqliteEngine {
         hasCanvas: r.has_canvas === 1,
         lastUserPreview: r.last_user_preview || "",
         lastModelPreview: r.last_model_preview || "",
+        firstSeenAt: r.first_seen_at || 0,
         updatedAt: r.last_synced_at || 0
       };
     }

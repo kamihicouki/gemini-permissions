@@ -2055,6 +2055,21 @@ function sortConversations(list, sortBy, archiveView = false) {
       if (Number(b.watching) !== Number(a.watching)) return Number(b.watching) - Number(a.watching);
       return a.title.localeCompare(b.title, "ja");
     }
+    if (sortBy === "created-desc" || sortBy === "created-asc") {
+      const aStart = Number.isFinite(a.startedAt) && a.startedAt > 0 ? a.startedAt : 0;
+      const bStart = Number.isFinite(b.startedAt) && b.startedAt > 0 ? b.startedAt : 0;
+      if (aStart !== bStart) {
+        if (aStart === 0) return 1;
+        if (bStart === 0) return -1;
+        return sortBy === "created-desc" ? (bStart - aStart) : (aStart - bStart);
+      }
+      const aHas = Number.isInteger(a.sidebarIndex);
+      const bHas = Number.isInteger(b.sidebarIndex);
+      if (aHas && bHas && a.sidebarIndex !== b.sidebarIndex) {
+        return sortBy === "created-desc" ? (a.sidebarIndex - b.sidebarIndex) : (b.sidebarIndex - a.sidebarIndex);
+      }
+      return a.title.localeCompare(b.title, "ja");
+    }
     if (sortBy === "count") {
       if (b.approvedCount !== a.approvedCount) return b.approvedCount - a.approvedCount;
       return b.lastActivityAt - a.lastActivityAt;
@@ -2489,6 +2504,18 @@ function buildMergedConversations(payload) {
       autoTags,
       tags: mergedTags,
       hasCustomTags: customTags.length > 0,
+      startedAt: (() => {
+        const candidates = [
+          deepSummary?.firstSeenAt,
+          sidebarEntry?.firstSeenAt,
+          sidebarEntry?.seenAt,
+          base.addedAt,
+          ...(Array.isArray(convHist) ? convHist.map((h) => h?.at) : []),
+          bodyEntry?.updatedAt,
+          deepSummary?.updatedAt
+        ].filter((ts) => Number.isFinite(ts) && ts > 0);
+        return candidates.length > 0 ? Math.min(...candidates) : 0;
+      })(),
       lastActivityAt
     };
   }
@@ -5156,6 +5183,8 @@ const viewGroupOptions = [
 const viewSortOptions = [
   { key: "sidebar", label: "本家順" },
   { key: "recent", label: "最新順" },
+  { key: "created-desc", label: "開始日時 ↓" },
+  { key: "created-asc", label: "開始日時 ↑" },
   { key: "count", label: "回数順" },
   { key: "title", label: "名前順" }
 ];
