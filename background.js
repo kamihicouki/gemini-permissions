@@ -2071,7 +2071,7 @@ function normalizeTaskTaxonomyEntry(raw) {
     archivedAt,
     archivedTitle,
     archivedUrl,
-    category: validTaskCategories.has(raw.category) ? raw.category : "auto",
+    category: (typeof raw.category === "string" && raw.category.trim()) ? (validTaskCategories.has(raw.category.trim()) ? raw.category.trim() : raw.category.trim().slice(0, 24)) : "auto",
     tags,
     projectId: normalizeProjectIdRef(raw.projectId)
   };

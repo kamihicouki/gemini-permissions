@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.13.0');
+  assert.equal(manifest.version, '4.14.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.13.0");
-  assert.equal(pkg.version, "4.13.0");
+  assert.equal(manifest.version, "4.14.0");
+  assert.equal(pkg.version, "4.14.0");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -675,7 +675,7 @@ test("v4.12.0: display/sort modal matches projects/tags style & lower dock alway
   const popupChrome = {
     runtime: {
       id: "test-ext-id",
-      getManifest: () => ({ version: "4.13.0", permissions: [] }),
+      getManifest: () => ({ version: "4.14.0", permissions: [] }),
       onMessage: noopEvent,
       getURL: (p) => `chrome-extension://test/${p}`,
       lastError: null,
@@ -796,4 +796,31 @@ test("v4.13.0: notebook-added conversations are tracked and hidden from extensio
   assert.match(pop, /notebookConversations\s*=\s*\{\}/);
   assert.match(pop, /const notebookSet = new Set\(Object\.keys\(notebookConversations \|\| \{\}\)\)/);
   assert.match(pop, /isHiddenConv\(/);
+});
+
+test("v4.14.0: lower dock defaults to 属性 tab, unifies icon headers/inline add, cleans 関連, and aligns upper/lower padding", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+
+  // Default tab is 属性 (meta)
+  assert.match(html, /id="dock-tab-btn-meta"[^>]*aria-selected="true"[^>]*class="g-subtab-btn is-active"/);
+  assert.match(html, /id="dock-pane-related"[^>]*hidden/);
+  assert.match(pop, /dockTab:\s*"meta"/);
+
+  // Attribute tab unified Filter + Add icon buttons & inline forms
+  assert.match(html, /id="dock-filter-project-btn"/);
+  assert.match(html, /id="dock-new-project-btn"[^>]*class="g-attr-icon-btn"/);
+  assert.match(html, /id="dock-filter-category-btn"/);
+  assert.match(html, /id="dock-new-category-btn"/);
+  assert.match(html, /id="dock-category-form"[^>]*hidden/);
+  assert.match(html, /id="dock-filter-tag-btn"/);
+  assert.match(html, /id="dock-new-tag-btn"/);
+  assert.match(html, /id="dock-tag-form"[^>]*hidden/);
+
+  // Related tab uses unified task row & relationship group headers
+  assert.match(pop, /is-related-unified/);
+  assert.match(pop, /g-related-group-head/);
+  assert.match(css, /\.g-attr-section-title\s*\{[\s\S]*?font-size:\s*13\.5px;/);
+  assert.match(css, /\.g-square-panel\.is-upper \.g-conv-item\s*\{[\s\S]*?padding:\s*0\s*!important;/);
 });
