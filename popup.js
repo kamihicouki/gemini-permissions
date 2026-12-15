@@ -77,11 +77,19 @@ const modeMenuState = {
 };
 
 let feedbackAutoClearTimer = null;
+let feedbackAutoClearTarget = null;
 
-function showText(element, text) {
-  if (element === autoFeedback && feedbackAutoClearTimer !== null) {
+function clearFeedbackAutoClearTimer() {
+  if (feedbackAutoClearTimer !== null) {
     clearTimeout(feedbackAutoClearTimer);
     feedbackAutoClearTimer = null;
+  }
+  feedbackAutoClearTarget = null;
+}
+
+function showText(element, text) {
+  if (feedbackAutoClearTimer !== null && element === feedbackAutoClearTarget) {
+    clearFeedbackAutoClearTimer();
   }
   if (element && (element.childElementCount > 0 || element.textContent !== text)) {
     element.textContent = text;
@@ -90,10 +98,7 @@ function showText(element, text) {
 
 function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
   if (!autoFeedback) return;
-  if (feedbackAutoClearTimer !== null) {
-    clearTimeout(feedbackAutoClearTimer);
-    feedbackAutoClearTimer = null;
-  }
+  clearFeedbackAutoClearTimer();
   const nodes = [document.createTextNode(text)];
   if (typeof onUndo === "function") {
     const btn = document.createElement("button");
@@ -102,10 +107,7 @@ function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
     btn.textContent = "元に戻す";
     btn.addEventListener("click", async () => {
       btn.disabled = true;
-      if (feedbackAutoClearTimer !== null) {
-        clearTimeout(feedbackAutoClearTimer);
-        feedbackAutoClearTimer = null;
-      }
+      clearFeedbackAutoClearTimer();
       autoFeedback.textContent = "";
       try {
         await onUndo();
@@ -117,8 +119,9 @@ function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
   }
   autoFeedback.replaceChildren(...nodes);
   if (autoHideMs > 0) {
+    feedbackAutoClearTarget = autoFeedback;
     feedbackAutoClearTimer = setTimeout(() => {
-      feedbackAutoClearTimer = null;
+      clearFeedbackAutoClearTimer();
       if (autoFeedback) autoFeedback.textContent = "";
     }, autoHideMs);
   }
