@@ -230,38 +230,69 @@
           </div>
 
           <div class="g-lower-subtabs" role="tablist" aria-label="タスク詳細タブ">
-            <button id="dock-tab-btn-related" type="button" role="tab" aria-selected="true" class="g-subtab-btn is-active" data-dock-tab="related">関連</button>
-            <button id="dock-tab-btn-meta" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="meta">属性</button>
+            <button id="dock-tab-btn-related" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="related">関連</button>
+            <button id="dock-tab-btn-meta" type="button" role="tab" aria-selected="true" class="g-subtab-btn is-active" data-dock-tab="meta">属性</button>
             <button id="dock-tab-btn-links" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="links">リンク</button>
             <button id="dock-tab-btn-usage" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="usage">使用状況</button>
           </div>
 
           <div class="g-lower-body">
-            <!-- Subtab 0: 関連タスク（開いている Gemini タスクの同プロジェクト・共通タグ・同リポジトリ） -->
-            <div id="dock-pane-related" class="g-dock-pane">
+            <!-- Subtab 0: 関連タスク（同プロジェクト・共通タグ・同リポジトリ） -->
+            <div id="dock-pane-related" class="g-dock-pane" hidden>
               <div id="dock-related-context" class="g-related-context" hidden></div>
               <div id="dock-related-list" class="g-related-list"></div>
             </div>
 
-            <!-- Subtab 1: 属性 -->
-            <div id="dock-pane-meta" class="g-dock-pane" hidden>
-              <div class="g-dock-section">
+            <!-- Subtab 1: 属性（デフォルト表示） -->
+            <div id="dock-pane-meta" class="g-dock-pane">
+              <div class="g-dock-section g-attr-section">
                 <div class="g-dock-section-head">
-                  <span class="g-usage-box-title">プロジェクト</span>
-                  <button id="dock-new-project-btn" type="button" class="g-dock-link-btn">＋ 新規</button>
+                  <span class="g-attr-section-title">プロジェクト</span>
+                  <div class="g-attr-section-actions">
+                    <button id="dock-filter-project-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このプロジェクトで上段を絞り込み" data-tip-title="このプロジェクトで上段を絞り込み" data-tip-sub="選択中タスクのプロジェクトで上段一覧を絞り込み・解除します">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    </button>
+                    <button id="dock-new-project-btn" type="button" class="g-attr-icon-btn" aria-label="新規プロジェクトを追加" data-tip-title="新規プロジェクトを追加" data-tip-sub="プロジェクト名とカラーを指定して作成します">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                  </div>
                 </div>
                 <div id="dock-project-chips" class="g-dock-chip-wrap"></div>
               </div>
 
-              <div class="g-dock-section">
-                <div class="g-usage-box-title">カテゴリ（クリックで絞り込み）</div>
+              <div class="g-dock-section g-attr-section">
+                <div class="g-dock-section-head">
+                  <span class="g-attr-section-title">カテゴリ</span>
+                  <div class="g-attr-section-actions">
+                    <button id="dock-filter-category-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このカテゴリで上段を絞り込み" data-tip-title="このカテゴリで上段を絞り込み" data-tip-sub="選択中タスクのカテゴリで上段一覧を絞り込み・解除します">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    </button>
+                    <button id="dock-new-category-btn" type="button" class="g-attr-icon-btn" aria-expanded="false" aria-label="新規カテゴリを追加" data-tip-title="新規カテゴリを追加" data-tip-sub="カスタムカテゴリを追加してこのタスクへ割り当てます">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                  </div>
+                </div>
                 <div id="dock-category-pills" class="g-meta-tags-list"></div>
+                <form id="dock-category-form" class="g-meta-tag-form g-inline-attr-form" hidden>
+                  <input id="dock-category-input" type="text" placeholder="カテゴリ名を追加（例: デザイン）" maxlength="24">
+                  <button type="submit" class="g-mini-btn">追加</button>
+                </form>
               </div>
 
-              <div class="g-dock-section">
-                <div class="g-usage-box-title">タグ（クリックで絞り込み · ×で削除）</div>
+              <div class="g-dock-section g-attr-section">
+                <div class="g-dock-section-head">
+                  <span class="g-attr-section-title">タグ</span>
+                  <div class="g-attr-section-actions">
+                    <button id="dock-filter-tag-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このタスクのタグで上段を絞り込み" data-tip-title="このタスクのタグで上段を絞り込み" data-tip-sub="付与済みタグをまとめて上段一覧の絞り込みへ適用・解除します">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    </button>
+                    <button id="dock-new-tag-btn" type="button" class="g-attr-icon-btn" aria-expanded="false" aria-label="新規タグを追加" data-tip-title="新規タグを追加" data-tip-sub="このタスクに新しいタグを追加します">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                  </div>
+                </div>
                 <div id="dock-tags-list" class="g-meta-tags-list"></div>
-                <form id="dock-tag-form" class="g-meta-tag-form">
+                <form id="dock-tag-form" class="g-meta-tag-form g-inline-attr-form" hidden>
                   <input id="dock-tag-input" type="text" placeholder="タグ名を追加（例: release）" maxlength="24">
                   <button type="submit" class="g-mini-btn">追加</button>
                 </form>
