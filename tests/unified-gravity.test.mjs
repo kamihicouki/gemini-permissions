@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.17.0');
+  assert.equal(manifest.version, '4.17.1');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.17.0");
-  assert.equal(pkg.version, "4.17.0");
+  assert.equal(manifest.version, "4.17.1");
+  assert.equal(pkg.version, "4.17.1");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -933,4 +933,39 @@ test("v4.17.0: prevents false-positive deletions, supports root/notebook members
   assert.match(css, /\.g-conv-item\s*\{[\s\S]*?display:\s*block\s*!important;/);
   assert.match(css, /\.g-dense-main-row > \.g-conv-btn\s*\{[\s\S]*?width:\s*0\s*!important;/);
   assert.match(css, /\.g-dense-status-cluster\s*\{[\s\S]*?flex-shrink:\s*0\s*!important;/);
+});
+
+test("v4.17.1: live official-sidebar tasks self-heal from stale tombstones/notebook/archive flags and track Side Panel windowId", async () => {
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const content = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  // 1) Auto-revival from stale geminiDeletedConversations, geminiNotebookConversations, and waking scheduled archived tasks
+  assert.match(bg, /RECENT_DELETE_TOMBSTONE_GRACE_MS\s*=\s*15_000/);
+  assert.match(bg, /RECENT_NOTEBOOK_MOVE_GRACE_MS\s*=\s*5_000/);
+  assert.match(bg, /RECENT_MANUAL_ARCHIVE_GRACE_MS\s*=\s*30_000/);
+  assert.match(bg, /revivedDeletedIds\.add\(id\)/);
+  assert.match(bg, /revivedNotebookIds\.add\(id\)/);
+  assert.match(bg, /revivedArchivedIds\.add\(id\)/);
+  assert.match(bg, /forceRestore:\s*revivedDeletedIds\.has\(id\)/);
+
+  // 2) Live rendered turns in conversation-deep-snapshot also self-heal stale tombstones
+  assert.match(bg, /if\s*\(message\.type === "conversation-deep-snapshot"\)[\s\S]*?clearDeletedConversationTombstones\(\[cid\]\)/);
+
+  // 3) Side Panel windowId is forwarded from popup.js -> autoApprovalPanelState so floating helper windows ("Control computer") cannot blank activeTab
+  assert.match(pop, /windowId:\s*Number\.isInteger\(currentWinId\)\s*\?\s*currentWinId\s*:\s*undefined/);
+  assert.match(pop, /autoApprovalAction\("sync-official-sidebar-now"\)/);
+  assert.match(bg, /chrome\.tabs\.query\(\{\s*active:\s*true,\s*windowId:\s*targetWindowId\s*\}\)/);
+  assert.match(bg, /isSuppressedByTombstone/);
+
+  // 4) False-positive deletion banner & notebook menu triggers eliminated in content.js
+  assert.ok(!content.includes("チャットを読み込めませんでした"), "transient load error must not trigger deletion tombstone");
+  assert.ok(!content.includes("couldn['’]t\\s+load"), "transient load error in English must not trigger deletion tombstone");
+  assert.match(content, /node\.closest\("main, \[role='main'\], chat-window, \.cdk-visually-hidden"\)/);
+  assert.match(content, /if\s*\(hasRemove && !hasMove && sb\.length > 0\)/);
+
+  // 5) Dedicated sidebar root resolution + non-anchor conversation node fallback + icon ligature stripping
+  assert.match(content, /function resolveSidebarNavRoot\(\)/);
+  assert.match(content, /function extractConversationIdFromSidebarNode\(node\)/);
+  assert.match(content, /function stripSidebarRowNoiseText\(el\)/);
 });
