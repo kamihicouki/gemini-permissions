@@ -1416,14 +1416,104 @@ function createProjectDotEl(color) {
   return dot;
 }
 
+const ATTRIBUTE_FILTER_ICONS = {
+  desktop: "💻",
+  repo: "📦",
+  drive: "📄",
+  host: "🖥",
+  tag: "#",
+  category: "🏷"
+};
+
+function getActiveAttributeFilters(prefs = uiState.lastPayload?.watchViewPrefs) {
+  return Array.isArray(prefs?.activeFilters) ? prefs.activeFilters : [];
+}
+
+function isAttributeFilterActive(type, value, prefs = uiState.lastPayload?.watchViewPrefs) {
+  const normType = String(type || "").trim().toLowerCase();
+  const normVal = String(value || "").trim().toLowerCase();
+  if (!normType || !normVal) return false;
+  return getActiveAttributeFilters(prefs).some(
+    (f) => String(f.type || "").toLowerCase() === normType && String(f.value || "").toLowerCase() === normVal
+  );
+}
+
+async function toggleAttributeFilter(type, value, label = "") {
+  const normType = String(type || "").trim().toLowerCase();
+  const normVal = String(value || "").trim();
+  if (!normType || !normVal) return;
+  const current = getActiveAttributeFilters();
+  const key = `${normType}:${normVal.toLowerCase()}`;
+  const exists = current.some((f) => `${String(f.type || "").toLowerCase()}:${String(f.value || "").toLowerCase()}` === key);
+  const next = exists
+    ? current.filter((f) => `${String(f.type || "").toLowerCase()}:${String(f.value || "").toLowerCase()}` !== key)
+    : [...current, { type: normType, value: normVal, label: String(label || normVal).trim() || normVal }].slice(0, 12);
+  try {
+    const nextPayload = await autoApprovalAction("update-watch-view-prefs", {
+      prefs: { activeFilters: next }
+    });
+    listInteractionState.lastTaskListRenderSig = "";
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    showText(autoFeedback, error?.message || "フィルタの更新に失敗しました。");
+  }
+}
+
+function matchesAttributeFilter(conv, filter) {
+  if (!conv || !filter?.type || !filter?.value) return true;
+  const type = String(filter.type).toLowerCase();
+  const target = String(filter.value).trim().toLowerCase();
+  if (!target) return true;
+  const res = conv.resources ?? { repos: [], drives: [], hosts: [], desktops: [] };
+  if (type === "desktop") {
+    return (res.desktops ?? []).some((d) => String(d?.label || "").trim().toLowerCase() === target);
+  }
+  if (type === "repo") {
+    return (res.repos ?? []).some((r) => {
+      const lbl = String(r?.label || "").trim().toLowerCase();
+      const shortName = String(r?.shortName || "").trim().toLowerCase();
+      return lbl === target || shortName === target;
+    });
+  }
+  if (type === "drive") {
+    return (res.drives ?? []).some((d) => {
+      const lbl = String(d?.label || "").trim().toLowerCase();
+      const url = String(d?.url || "").trim().toLowerCase();
+      return lbl === target || url === target;
+    });
+  }
+  if (type === "host") {
+    return (res.hosts ?? []).some((h) => {
+      const lbl = String(h?.label || "").trim().toLowerCase();
+      const detail = String(h?.detail || "").trim().toLowerCase();
+      return lbl === target || detail === target;
+    });
+  }
+  if (type === "tag") {
+    return (conv.tags ?? []).some((t) => String(t || "").trim().toLowerCase() === target);
+  }
+  if (type === "category") {
+    return String(conv.effectiveCategory || "").trim().toLowerCase() === target;
+  }
+  return true;
+}
+
+function formatAttributeFilterChipText(filter) {
+  const type = String(filter?.type || "").toLowerCase();
+  const lbl = String(filter?.label || filter?.value || "").trim();
+  if (type === "tag") return lbl.startsWith("#") ? lbl : `#${lbl}`;
+  const icon = ATTRIBUTE_FILTER_ICONS[type] || "🔎";
+  return `${icon} ${lbl}`;
+}
+
 function renderDetectedLinksInto(container, conv) {
   if (!container) return 0;
   const res = conv?.resources ?? { repos: [], drives: [], hosts: [], desktops: [] };
   const entries = [
-    ...(res.desktops ?? []).map((d) => ({ type: "desktop", kind: "desktop", label: `ローカル接続: ${d.label}`, url: "", copyText: d.label })),
-    ...(res.repos ?? []).map((r) => ({ type: "repo", kind: r.provider, label: r.label, url: r.url, copyText: r.url || r.label })),
-    ...(res.drives ?? []).map((d) => ({ type: "drive", kind: d.kind, label: d.label, url: d.url, copyText: d.url || d.label })),
-    ...(res.hosts ?? []).map((h) => ({ type: "host", kind: h.kind, label: `${h.kind}: ${h.label}`, url: "", copyText: h.detail || h.label }))
+    ...(res.desktops ?? []).map((d) => ({ type: "desktop", kind: "desktop", filterValue: d.label, filterLabel: d.label, label: `ローカル接続: ${d.label}`, url: "", copyText: d.label })),
+    ...(res.repos ?? []).map((r) => ({ type: "repo", kind: r.provider, filterValue: r.label, filterLabel: r.shortName || r.label, label: r.label, url: r.url, copyText: r.url || r.label })),
+    ...(res.drives ?? []).map((d) => ({ type: "drive", kind: d.kind, filterValue: d.label, filterLabel: d.label, label: d.label, url: d.url, copyText: d.url || d.label })),
+    ...(res.hosts ?? []).map((h) => ({ type: "host", kind: h.kind, filterValue: h.label, filterLabel: h.label, label: `${h.kind}: ${h.label}`, url: "", copyText: h.detail || h.label }))
   ];
   if (entries.length === 0) {
     const empty = document.createElement("span");
@@ -1433,41 +1523,54 @@ function renderDetectedLinksInto(container, conv) {
     return 0;
   }
   container.replaceChildren(...entries.map((entry) => {
+    const active = isAttributeFilterActive(entry.type, entry.filterValue);
+    const row = document.createElement("div");
+    row.className = "g-meta-link-item is-split" + (active ? " is-filter-active" : "");
+
+    const filterBtn = document.createElement("button");
+    filterBtn.type = "button";
+    filterBtn.className = "g-meta-link-filter-btn";
+    filterBtn.setAttribute("aria-pressed", String(active));
+    filterBtn.title = active
+      ? `「${entry.filterLabel}」の絞り込みを解除`
+      : `「${entry.filterLabel}」で上段一覧を絞り込み`;
+
     const icon = document.createElement("span");
     icon.className = "g-meta-link-icon";
     icon.textContent = resourceKindIcon(entry.type, entry.kind);
     const lbl = document.createElement("span");
     lbl.className = "g-meta-link-label";
     lbl.textContent = entry.label;
-    const left = document.createElement("span");
-    left.className = "g-meta-link-left";
-    left.append(icon, lbl);
-    const ext = document.createElement("span");
-    ext.className = "g-meta-link-ext";
+    filterBtn.append(icon, lbl);
+    filterBtn.addEventListener("click", () => {
+      void toggleAttributeFilter(entry.type, entry.filterValue, entry.filterLabel);
+    });
+
     if (entry.url) {
       const a = document.createElement("a");
-      a.className = "g-meta-link-item";
+      a.className = "g-meta-link-ext-btn";
       a.href = entry.url;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.title = entry.url;
-      ext.textContent = "↗";
-      a.append(left, ext);
-      return a;
+      a.textContent = "↗";
+      row.append(filterBtn, a);
+      return row;
     }
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "g-meta-link-item";
-    btn.title = "クリックでコピー";
-    ext.textContent = "コピー";
-    btn.addEventListener("click", () => {
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "g-meta-link-ext-btn";
+    copyBtn.title = "クリックでコピー";
+    copyBtn.textContent = "コピー";
+    copyBtn.addEventListener("click", () => {
       void navigator.clipboard?.writeText(entry.copyText).then(() => {
-        ext.textContent = "済 ✓";
-        setTimeout(() => { ext.textContent = "コピー"; }, 1200);
+        copyBtn.textContent = "済 ✓";
+        setTimeout(() => { copyBtn.textContent = "コピー"; }, 1200);
       }).catch(() => {});
     });
-    btn.append(left, ext);
-    return btn;
+    row.append(filterBtn, copyBtn);
+    return row;
   }));
   return entries.length;
 }
@@ -2294,11 +2397,13 @@ function matchConversationQuery(conv, rawTokens) {
 }
 
 function buildMergedConversations(payload) {
-  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [], projects = [], deletedConversations = {} } = payload;
+  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [], projects = [], deletedConversations = {}, notebookConversations = {} } = payload;
   const deletedSet = new Set(Object.keys(deletedConversations || {}));
+  const notebookSet = new Set(Object.keys(notebookConversations || {}));
+  const isHiddenConv = (id) => deletedSet.has(id) || notebookSet.has(id);
   const projectMap = new Map((Array.isArray(projects) ? projects : []).map((p) => [p.id, p]));
-  const openMap = new Map(openTabs.filter((t) => t?.id && !deletedSet.has(t.id)).map((t) => [t.id, t]));
-  const sidebarList = (Array.isArray(sidebarCatalog) ? sidebarCatalog : []).filter((e) => e?.id && !deletedSet.has(e.id));
+  const openMap = new Map(openTabs.filter((t) => t?.id && !isHiddenConv(t.id)).map((t) => [t.id, t]));
+  const sidebarList = (Array.isArray(sidebarCatalog) ? sidebarCatalog : []).filter((e) => e?.id && !isHiddenConv(e.id));
   const sidebarMap = new Map();
   for (let i = 0; i < sidebarList.length; i++) {
     const entry = sidebarList[i];
@@ -2391,7 +2496,7 @@ function buildMergedConversations(payload) {
   const seen = new Set();
   const merged = [];
   for (const target of config.targets ?? []) {
-    if (!target?.id || deletedSet.has(target.id)) continue;
+    if (!target?.id || isHiddenConv(target.id)) continue;
     seen.add(target.id);
     const open = openMap.get(target.id);
     const mode = target.mode || (target.watching === true ? "turbo" : "review");
@@ -2411,7 +2516,7 @@ function buildMergedConversations(payload) {
     }));
   }
   for (const open of openTabs) {
-    if (!open?.id || seen.has(open.id) || deletedSet.has(open.id)) continue;
+    if (!open?.id || seen.has(open.id) || isHiddenConv(open.id)) continue;
     seen.add(open.id);
     merged.push(decorate({
       id: open.id,
@@ -2448,7 +2553,7 @@ function buildMergedConversations(payload) {
     }));
   }
   for (const [cid, tax] of Object.entries(taskTaxonomy || {})) {
-    if (!cid || seen.has(cid) || deletedSet.has(cid) || tax?.archived !== true) continue;
+    if (!cid || seen.has(cid) || isHiddenConv(cid) || tax?.archived !== true) continue;
     seen.add(cid);
     const titleFallback = tax.archivedTitle || `会話 ${cid.slice(0, 8)}`;
     const urlFallback = tax.archivedUrl || `https://gemini.google.com/app/${cid}`;
@@ -2684,6 +2789,33 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   const mainRow = document.createElement("div");
   mainRow.className = "g-dense-main-row";
 
+  const pinBtn = document.createElement("button");
+  pinBtn.type = "button";
+  pinBtn.className = "g-dense-pin-btn" + (conv.pinned ? " is-pinned" : "");
+  pinBtn.innerHTML = M3_SVG_ICONS.pin;
+  pinBtn.setAttribute("aria-pressed", String(Boolean(conv.pinned)));
+  pinBtn.setAttribute("aria-label", conv.pinned ? "ピン留めを解除" : "ピン留め");
+  pinBtn.title = conv.pinned ? "クリックでピン留めを解除" : "クリックでピン留め";
+  pinBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    if (pinBtn.disabled) return;
+    pinBtn.disabled = true;
+    pinBtn.classList.add("is-syncing");
+    try {
+      const res = await autoApprovalAction("toggle-conversation-pin", {
+        id: conv.id,
+        pinned: !conv.pinned
+      });
+      listInteractionState.lastTaskListRenderSig = "";
+      renderAutoApproval(res);
+    } catch (error) {
+      showText(autoFeedback, error?.message || "ピン留め操作に失敗しました。");
+    } finally {
+      pinBtn.disabled = false;
+      pinBtn.classList.remove("is-syncing");
+    }
+  });
+
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "g-conv-btn";
@@ -2691,18 +2823,13 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   if (typeof conv.tabId === "number") btn.dataset.tabId = String(conv.tabId);
   if (conv.url) btn.dataset.convUrl = conv.url;
 
-  if (selectedProjectId === "all" && conv.project) {
+  if (selectedProjectId === "all") {
     const dot = document.createElement("span");
-    dot.className = "g-dense-proj-dot";
-    dot.style.background = conv.project.color;
+    dot.className = "g-dense-proj-dot" + (conv.project ? "" : " is-empty");
+    if (conv.project) {
+      dot.style.background = conv.project.color;
+    }
     btn.append(dot);
-  }
-
-  if (conv.pinned) {
-    const pinIcon = document.createElement("span");
-    pinIcon.className = "g-dense-pin";
-    pinIcon.innerHTML = M3_SVG_ICONS.pin;
-    btn.append(pinIcon);
   }
 
   const titleEl = document.createElement("span");
@@ -2785,7 +2912,7 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     hoverActions.append(rmBtn);
   }
 
-  mainRow.append(btn, hoverActions);
+  mainRow.append(pinBtn, btn, hoverActions);
   pill.append(mainRow);
 
   // v4.5.0: No hover detail card on tasks; clicking selects task & updates lower square panel
@@ -3658,6 +3785,11 @@ function renderAutoApproval(payload) {
     ? projectFilteredConvs
     : projectFilteredConvs.filter((c) => c.tags.includes(activeFilterTag));
 
+  const activeAttrFilters = getActiveAttributeFilters(prefs);
+  const attrFilteredConvs = activeAttrFilters.length === 0
+    ? tagFilteredConvs
+    : tagFilteredConvs.filter((c) => activeAttrFilters.every((f) => matchesAttributeFilter(c, f)));
+
   const queryRaw = uiState.watchFilterQuery || "";
   const queryTrimmed = queryRaw.trim();
   const queryTokens = tokenizeSearchQuery(queryRaw);
@@ -3670,10 +3802,10 @@ function renderAutoApproval(payload) {
 
   let filteredConvs;
   if (!queryTrimmed) {
-    filteredConvs = tagFilteredConvs.map((c) => ({ ...c, searchMatch: null }));
+    filteredConvs = attrFilteredConvs.map((c) => ({ ...c, searchMatch: null }));
   } else if (useSqliteHits) {
     const highlightTokens = queryTokens.filter((tok) => !/^[a-z]+:/i.test(tok) && !tok.startsWith("-"));
-    filteredConvs = tagFilteredConvs
+    filteredConvs = attrFilteredConvs
       .map((c) => {
         const hit = sqliteUiState.searchHits.get(c.id);
         if (!hit) {
@@ -3699,7 +3831,7 @@ function renderAutoApproval(payload) {
       })
       .filter(Boolean);
   } else {
-    filteredConvs = tagFilteredConvs
+    filteredConvs = attrFilteredConvs
       .map((c) => {
         const match = matchConversationQuery(c, queryTokens);
         return match ? { ...c, searchMatch: match } : null;
@@ -3712,7 +3844,7 @@ function renderAutoApproval(payload) {
       const msHint = useSqliteHits && Number.isFinite(sqliteUiState.searchElapsedMs)
         ? ` · ${sqliteUiState.searchElapsedMs}ms`
         : "";
-      watchFilterCountEl.textContent = `${filteredConvs.length}/${tagFilteredConvs.length}${msHint}`;
+      watchFilterCountEl.textContent = `${filteredConvs.length}/${attrFilteredConvs.length}${msHint}`;
       watchFilterCountEl.hidden = false;
     } else {
       watchFilterCountEl.hidden = true;
@@ -3735,6 +3867,8 @@ function renderAutoApproval(payload) {
           : `「${queryRaw.trim()}」に一致するタスクはありません（タブ外の未閲覧会話は一度開くと本文が検索対象になります）`;
       } else if (effectiveShowArchived) {
         empty.textContent = "アーカイブ済みの会話はありません（タスク行の右端アイコンまたは下段パネルから整理できます）";
+      } else if (activeAttrFilters.length > 0) {
+        empty.textContent = `${activeAttrFilters.map(formatAttributeFilterChipText).join(" + ")} に一致する会話はありません`;
       } else {
         empty.textContent = activeFilterTag === "all"
           ? "表示できる会話はありません"
@@ -3753,7 +3887,7 @@ function renderAutoApproval(payload) {
         });
         emptyNodes.push(archHintBtn);
       }
-      const emptySig = `EMPTY:${effectiveShowArchived ? "A" : "N"}:${matchingArchivedCount}:${effectiveProjectId}:${prefs.turboOnly ? "1" : "0"}:${activeFilterTag}:${queryRaw.trim()}`;
+      const emptySig = `EMPTY:${effectiveShowArchived ? "A" : "N"}:${matchingArchivedCount}:${effectiveProjectId}:${prefs.turboOnly ? "1" : "0"}:${activeFilterTag}:${activeAttrFilters.map((f) => `${f.type}:${f.value}`).join(",")}:${queryRaw.trim()}`;
       if (listInteractionState.lastTaskListRenderSig !== emptySig) {
         listInteractionState.lastTaskListRenderSig = emptySig;
         watchGroupedContainer.replaceChildren(...emptyNodes);
@@ -6002,9 +6136,16 @@ function renderRelatedTasksIntoLowerDock(targetConv, merged, projects, masterPau
         left.append(pChip);
       }
       for (const tag of targetTags) {
-        const tChip = document.createElement("span");
-        tChip.className = "g-related-ctx-chip";
+        const active = isAttributeFilterActive("tag", tag);
+        const tChip = document.createElement("button");
+        tChip.type = "button";
+        tChip.className = "g-related-ctx-chip is-clickable" + (active ? " is-filter-active" : "");
         tChip.textContent = `#${tag}`;
+        tChip.setAttribute("aria-pressed", String(active));
+        tChip.title = active ? `#${tag} の絞り込みを解除` : `#${tag} で上段一覧を絞り込み`;
+        tChip.addEventListener("click", () => {
+          void toggleAttributeFilter("tag", tag, `#${tag}`);
+        });
         left.append(tChip);
       }
       contextEl.replaceChildren(left);
@@ -6242,15 +6383,45 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
     dockProjectChips.replaceChildren(...nodes);
   }
 
+  const dockCategoryPills = document.querySelector("#dock-category-pills");
+  if (dockCategoryPills) {
+    const effCat = targetConv.effectiveCategory || "other";
+    const catMeta = categoryMetaMap[effCat] || categoryMetaMap.other;
+    const catActive = isAttributeFilterActive("category", effCat);
+    const catBtn = document.createElement("button");
+    catBtn.type = "button";
+    catBtn.className = "g-attr-filter-pill" + (catActive ? " is-filter-active" : "");
+    catBtn.setAttribute("aria-pressed", String(catActive));
+    catBtn.textContent = `🏷 ${catMeta.label}`;
+    catBtn.title = catActive ? `カテゴリ「${catMeta.label}」の絞り込みを解除` : `カテゴリ「${catMeta.label}」で上段一覧を絞り込み`;
+    catBtn.addEventListener("click", () => {
+      void toggleAttributeFilter("category", effCat, catMeta.label);
+    });
+    dockCategoryPills.replaceChildren(catBtn);
+  }
+
   if (dockTagsList) {
     if (targetConv.customTags.length > 0) {
       dockTagsList.replaceChildren(...targetConv.customTags.map((tag) => {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "g-meta-tag-remove";
-        chip.textContent = `#${tag} ×`;
-        chip.title = "クリックでタグを削除";
-        chip.addEventListener("click", async () => {
+        const active = isAttributeFilterActive("tag", tag);
+        const wrap = document.createElement("span");
+        wrap.className = "g-meta-tag-chip" + (active ? " is-filter-active" : "");
+        const filterBtn = document.createElement("button");
+        filterBtn.type = "button";
+        filterBtn.className = "g-meta-tag-filter-btn";
+        filterBtn.setAttribute("aria-pressed", String(active));
+        filterBtn.textContent = `#${tag}`;
+        filterBtn.title = active ? `#${tag} の絞り込みを解除` : `#${tag} で上段一覧を絞り込み`;
+        filterBtn.addEventListener("click", () => {
+          void toggleAttributeFilter("tag", tag, `#${tag}`);
+        });
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "g-meta-tag-x-btn";
+        rmBtn.textContent = "×";
+        rmBtn.setAttribute("aria-label", `#${tag} を削除`);
+        rmBtn.title = "タグを削除";
+        rmBtn.addEventListener("click", async () => {
           const nextTags = targetConv.customTags.filter((t) => t !== tag);
           try {
             const nextPayload = await autoApprovalAction("update-task-taxonomy", {
@@ -6262,14 +6433,28 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
             showText(autoFeedback, error.message);
           }
         });
-        return chip;
+        wrap.append(filterBtn, rmBtn);
+        return wrap;
       }));
+    } else if (targetConv.autoTags.length > 0) {
+      const nodes = targetConv.autoTags.map((tag) => {
+        const active = isAttributeFilterActive("tag", tag);
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = "g-attr-filter-pill" + (active ? " is-filter-active" : "");
+        pill.setAttribute("aria-pressed", String(active));
+        pill.textContent = `#${tag}`;
+        pill.title = active ? `#${tag} の絞り込みを解除` : `#${tag} で上段一覧を絞り込み`;
+        pill.addEventListener("click", () => {
+          void toggleAttributeFilter("tag", tag, `#${tag}`);
+        });
+        return pill;
+      });
+      dockTagsList.replaceChildren(...nodes);
     } else {
       const hint = document.createElement("span");
       hint.className = "g-muted";
-      hint.textContent = targetConv.autoTags.length
-        ? `自動タグ: ${targetConv.autoTags.map((t) => "#" + t).join(" ")}`
-        : "手動タグはまだありません";
+      hint.textContent = "手動タグはまだありません";
       dockTagsList.replaceChildren(hint);
     }
   }
@@ -6728,6 +6913,24 @@ function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeF
     chips.push(chip);
   }
 
+  for (const attrFilter of getActiveAttributeFilters(prefs)) {
+    const chip = document.createElement("span");
+    chip.className = "g-active-filter-chip is-attr-filter";
+    const lbl = document.createElement("span");
+    lbl.className = "g-active-filter-label is-static";
+    lbl.textContent = formatAttributeFilterChipText(attrFilter);
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "g-active-filter-x";
+    xBtn.textContent = "×";
+    xBtn.setAttribute("aria-label", `${formatAttributeFilterChipText(attrFilter)} の絞り込みを解除`);
+    xBtn.addEventListener("click", () => {
+      void toggleAttributeFilter(attrFilter.type, attrFilter.value, attrFilter.label);
+    });
+    chip.append(lbl, xBtn);
+    chips.push(chip);
+  }
+
   if (chips.length >= 2) {
     const clearBtn = document.createElement("button");
     clearBtn.type = "button";
@@ -6736,7 +6939,7 @@ function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeF
     clearBtn.addEventListener("click", () => {
       projectUiState.selectedDetailConvId = "";
       void autoApprovalAction("update-watch-view-prefs", {
-        prefs: { selectedProjectId: "all", filterTag: "all", turboOnly: false, showArchived: false }
+        prefs: { selectedProjectId: "all", filterTag: "all", turboOnly: false, showArchived: false, activeFilters: [] }
       }).then(renderAutoApproval);
     });
     chips.push(clearBtn);

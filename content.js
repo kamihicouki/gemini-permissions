@@ -832,6 +832,59 @@
   const cancelBtnLabelPattern = /^(?:キャンセル|cancel)$/i;
   const notFoundBannerPattern = /(このチャットは削除されました|会話が見つかりません|チャットを読み込めませんでした|会話の読み込みに失敗|couldn['’]t\s+load\s+(?:this\s+)?chat|conversation\s+not\s+found|(?:this\s+)?chat\s+(?:was|has\s+been)\s+deleted)/i;
   const newChatActionPattern = /(?:新しいチャット|チャットを新規作成|新規チャット|new\s+chat)/i;
+  const moveToNotebookPattern = /(?:ノートブックに移動|ノートブックに追加|move\s+to\s+notebook|add\s+to\s+notebook)/i;
+  const removeFromNotebookPattern = /(?:ノートブックから削除|remove\s+from\s+notebook)/i;
+  const reportedNotebookState = new Map();
+
+  function reportNotebookMembershipToBackground(cidRaw, inNotebook, reason = "menu") {
+    const cid = extractConversationId(cidRaw || location.href);
+    if (!cid) return;
+    const prev = reportedNotebookState.get(cid);
+    if (prev === Boolean(inNotebook)) return;
+    reportedNotebookState.set(cid, Boolean(inNotebook));
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "notebook-membership",
+      id: cid,
+      url: location.href,
+      inNotebook: Boolean(inNotebook),
+      reason
+    }).catch(() => {
+      reportedNotebookState.delete(cid);
+    });
+  }
+
+  function scanNotebookContextInPage() {
+    const cid = extractConversationId(location.href);
+    if (!cid) return;
+    // 1. 開いているメニューに「ノートブックから削除 / Remove from notebook」が表示されていればノートブック所属確定
+    const menuItems = document.querySelectorAll("[role='menuitem'], .mat-mdc-menu-item, button.mat-mdc-menu-item");
+    for (const item of menuItems) {
+      const txt = (item.textContent || "").replace(/\s+/g, " ").trim();
+      if (txt && removeFromNotebookPattern.test(txt)) {
+        const targetCid = (Date.now() - lastActionMenuTarget.at < 60_000 && lastActionMenuTarget.cid) ? lastActionMenuTarget.cid : cid;
+        reportNotebookMembershipToBackground(targetCid, true, "menu-has-remove-from-notebook");
+        return;
+      }
+    }
+    // 2. 公式サイドバーに存在するなら通常会話（ノートブック外）として復帰
+    const sb = extractSidebarConversations();
+    if (sb.length > 0 && sb.some((x) => x.id === cid)) {
+      if (reportedNotebookState.get(cid) === true) {
+        reportNotebookMembershipToBackground(cid, false, "visible-in-official-sidebar");
+      }
+      return;
+    }
+    // 3. 公式サイドバーに存在せず、ヘッダーにノートブック戻る導線がある場合はノートブック内会話とみなす
+    if (sb.length > 0) {
+      const backBtn = document.querySelector(
+        "header a[href*='/notebook'], header button[aria-label*='ノートブック'], header button[aria-label*='notebook' i], [data-test-id*='notebook' i] button, button[aria-label*='戻る'][aria-label*='ノートブック']"
+      );
+      if (backBtn) {
+        reportNotebookMembershipToBackground(cid, true, "notebook-header");
+      }
+    }
+  }
   const handledDeleteModals = new WeakSet();
   const cancelledDeleteModals = new WeakSet();
   let activeDeleteCountdown = null;
@@ -1058,6 +1111,22 @@
   }
 
   function onDocumentClickForDeleteSync(event) {
+    const nbEl = event.target instanceof Element ? event.target.closest("[role='menuitem'], .mat-mdc-menu-item, button") : null;
+    if (nbEl) {
+      const nbTxt = (nbEl.textContent || nbEl.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+      if (nbTxt) {
+        const targetCid = (Date.now() - lastActionMenuTarget.at < 60_000 && lastActionMenuTarget.cid)
+          ? lastActionMenuTarget.cid
+          : extractConversationId(location.href);
+        if (targetCid) {
+          if (moveToNotebookPattern.test(nbTxt)) {
+            reportNotebookMembershipToBackground(targetCid, true, "click-move-to-notebook");
+          } else if (removeFromNotebookPattern.test(nbTxt)) {
+            reportNotebookMembershipToBackground(targetCid, false, "click-remove-from-notebook");
+          }
+        }
+      }
+    }
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (isNewChatElement(target)) {
@@ -2413,6 +2482,7 @@
     sidebarScanDebounceTimer = setTimeout(() => {
       sidebarScanDebounceTimer = undefined;
       try { scanAndReportSidebarConversations(); } catch {}
+    try { scanNotebookContextInPage(); } catch {}
     }, delayMs);
   }
 

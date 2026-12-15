@@ -74,6 +74,7 @@ const maxConversationBodies = 100;
 const sidebarCatalogKey = "geminiSidebarCatalog";
 const maxSidebarCatalogEntries = 500;
 const deletedConversationsKey = "geminiDeletedConversations";
+const notebookConversationsKey = "geminiNotebookConversations";
 const maxDeletedConversations = 500;
 const recentTabConversationIntents = new Map();
 const mainBridgeScriptId = "gemini-main-page-bridge";
@@ -1958,6 +1959,27 @@ const validSortByModes = new Set(["sidebar", "recent", "count", "title"]);
 const watchViewPrefsSchemaVersion = 5;
 const validFontScales = new Set(["compact", "normal", "large"]);
 
+const validAttributeFilterTypes = new Set(["desktop", "repo", "drive", "host", "tag", "category"]);
+
+function normalizeActiveFilters(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const type = typeof item.type === "string" ? item.type.trim().toLowerCase() : "";
+    const value = typeof item.value === "string" ? item.value.trim().slice(0, 120) : "";
+    if (!validAttributeFilterTypes.has(type) || !value) continue;
+    const key = `${type}:${value.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 120) : value;
+    out.push({ type, value, label });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
 function defaultWatchViewPrefs() {
   return {
     prefsVersion: watchViewPrefsSchemaVersion,
@@ -1971,6 +1993,7 @@ function defaultWatchViewPrefs() {
     wrapTitles: false,
     turboOnly: false,
     showArchived: false,
+    activeFilters: [],
     collapsedGroups: []
   };
 }
@@ -2004,6 +2027,7 @@ function normalizeWatchViewPrefs(raw) {
     wrapTitles: ver < 5 ? false : raw.wrapTitles === true,
     turboOnly: raw.turboOnly === true,
     showArchived: raw.showArchived === true,
+    activeFilters: normalizeActiveFilters(raw.activeFilters),
     collapsedGroups: Array.isArray(raw.collapsedGroups)
       ? Array.from(new Set(raw.collapsedGroups.filter((k) => typeof k === "string" && k.length <= 80))).slice(0, 60)
       : []
@@ -2264,6 +2288,48 @@ async function getDeletedConversations() {
     if (Number.isFinite(at) && at > 0) out[id] = at;
   }
   return out;
+}
+
+async function getNotebookConversations() {
+  const data = await chrome.storage.local.get(notebookConversationsKey);
+  const raw = data[notebookConversationsKey];
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [cid, ts] of Object.entries(raw)) {
+    const id = extractConversationId(cid);
+    if (!id) continue;
+    const at = Number(ts);
+    if (Number.isFinite(at) && at > 0) out[id] = at;
+  }
+  return out;
+}
+
+async function setConversationNotebookMembership(cidRaw, inNotebook, reason = "notebook-menu") {
+  const cid = extractConversationId(cidRaw);
+  if (!cid) return { ok: false };
+  return enqueueSidebarCatalogOp(async () => {
+    const data = await chrome.storage.local.get(notebookConversationsKey);
+    const raw = data[notebookConversationsKey];
+    const next = raw && typeof raw === "object" ? { ...raw } : {};
+    let changed = false;
+    if (inNotebook) {
+      if (!(cid in next)) {
+        next[cid] = Date.now();
+        changed = true;
+      }
+    } else if (cid in next) {
+      delete next[cid];
+      changed = true;
+    }
+    if (changed) {
+      const trimmed = Object.entries(next)
+        .sort((a, b) => Number(b[1] || 0) - Number(a[1] || 0))
+        .slice(0, 500);
+      await chrome.storage.local.set({ [notebookConversationsKey]: Object.fromEntries(trimmed) });
+      broadcastRealtimeSync(inNotebook ? "notebook_added" : "notebook_removed", { conversationId: cid, reason });
+    }
+    return { ok: true, id: cid, inNotebook: Boolean(inNotebook), changed };
+  });
 }
 
 async function clearDeletedConversationTombstones(cids) {
@@ -2995,7 +3061,7 @@ function computeUsageStats(history, config) {
 
 async function autoApprovalPanelState(options = {}) {
   const includeBodies = options.includeBodies !== false;
-  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog, projects, deletedConversations] = await Promise.all([
+  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog, projects, deletedConversations, notebookConversations] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
@@ -3009,7 +3075,8 @@ async function autoApprovalPanelState(options = {}) {
     includeBodies ? getConversationBodies() : Promise.resolve({}),
     getSidebarCatalog(),
     getProjects(),
-    getDeletedConversations()
+    getDeletedConversations(),
+    getNotebookConversations()
   ]);
 
   const openByConv = new Map();
@@ -3100,7 +3167,8 @@ async function autoApprovalPanelState(options = {}) {
     conversationBodies,
     sidebarCatalog,
     projects,
-    deletedConversations
+    deletedConversations,
+    notebookConversations
   };
 }
 
@@ -3150,6 +3218,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           exhaustiveScan: message.exhaustiveScan === true,
           observedAt: message.observedAt
         });
+      }
+      if (message.type === "notebook-membership") {
+        const cid = extractConversationId(message.id || message.url || sender.tab?.url || "");
+        return await setConversationNotebookMembership(cid, message.inNotebook === true, message.reason || "content");
       }
       if (message.type === "conversation-deleted") {
         const cid = extractConversationId(message.id || "");
