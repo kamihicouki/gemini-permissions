@@ -3159,10 +3159,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         });
       }
       if (message.type === "sidebar-link-click") {
-        return await handleSidebarLinkClick({
+        const res = await handleSidebarLinkClick({
           id: message.id || "",
           url: message.url || ""
         }, sender.tab || null);
+        broadcastRealtimeSync("sidebar_link_click", {
+          conversationId: extractConversationId(message.id || message.url || "")
+        });
+        return res;
       }
       if (message.type === "human-left-conversation") {
         const leftCid = extractConversationId(message.id || "");
@@ -3723,7 +3727,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
 });
 
-chrome.tabs.onActivated.addListener(() => {
+chrome.tabs.onActivated.addListener((activeInfo) => {
+  broadcastRealtimeSync("tab_activated", { tabId: activeInfo?.tabId ?? null });
   if (Date.now() < suppressActivatedReconcileUntil) return;
   void (async () => {
     const config = await getAutoApprovalConfig();
@@ -3735,7 +3740,10 @@ chrome.tabs.onActivated.addListener(() => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const becameDiscarded = changeInfo.discarded === true;
+  const tabUrlNow = tab?.url || tab?.pendingUrl || "";
+  const geminiTitleChanged = Boolean(changeInfo.title) && isGeminiTaskUrl(tabUrlNow);
   const relevantChange = Boolean(changeInfo.url) ||
+    geminiTitleChanged ||
     changeInfo.status === "loading" ||
     changeInfo.status === "complete" ||
     becameDiscarded ||
@@ -3750,8 +3758,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     }
 
     const tabUrl = tab.url || tab.pendingUrl || "";
-    if (changeInfo.url && isGeminiOriginUrl(tabUrl)) {
-      broadcastRealtimeSync("tab_url_changed", { tabId });
+    if ((changeInfo.url || geminiTitleChanged) && isGeminiOriginUrl(tabUrl)) {
+      broadcastRealtimeSync(changeInfo.url ? "tab_url_changed" : "tab_title_changed", { tabId });
     }
     if (isGeminiAppUrl(tabUrl) && !isGeminiTaskUrl(tabUrl) && tabId !== patrolRuntime.patrolTabId) {
       const intent = recentTabConversationIntents.get(tabId);

@@ -5158,6 +5158,19 @@ body {
   padding-right: 2px;
 }
 
+.g-view-modal {
+  gap: 10px;
+}
+
+.g-view-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  max-height: 60vh;
+  padding-right: 2px;
+}
+
 .g-obj-row {
   display: flex;
   align-items: center;

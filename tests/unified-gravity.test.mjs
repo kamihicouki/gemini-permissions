@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.11.1');
+  assert.equal(manifest.version, '4.12.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.11.1");
-  assert.equal(pkg.version, "4.11.1");
+  assert.equal(manifest.version, "4.12.0");
+  assert.equal(pkg.version, "4.12.0");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -560,6 +560,7 @@ test("v4.11.1: popup.js boots cleanly without TDZ error and renders active/archi
     navigator: { clipboard: { writeText: async () => {} } },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     URL, URLSearchParams, Intl, Date, Math, JSON, Array, Object, Map, Set, Promise, Error, RegExp, Number, String, Boolean, console,
+    Option: class { constructor(t = "", v = "") { this.textContent = t; this.value = v; } },
     CSS: { escape: (s) => String(s) }, Worker: class { postMessage() {} addEventListener() {} },
     indexedDB: { open: () => ({}) }, fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
   };
@@ -587,6 +588,154 @@ test("v4.11.1: popup.js boots cleanly without TDZ error and renders active/archi
     assert.ok(!renderedList.includes("Archived Task 2"), `expected Archived Task 2 hidden from active list, got: ${renderedList}`);
     assert.ok(filterShelf.includes("1件"), `expected filter shelf to show 1件, got: ${filterShelf}`);
     assert.ok((elMap.get("watch-archive-filter-toggle")?.dataset?.tipTitle || "").includes("1件"), "expected archive toggle tooltip to show 1 archived item");
+  } finally {
+    for (const id of timers) clearTimeout(id);
+    timers.clear();
+  }
+});
+
+test("v4.12.0: display/sort modal matches projects/tags style & lower dock always syncs with activeTab", async () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const popupCode = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  // 1) Modal structure & styles match Projects/Tags
+  assert.ok(html.includes('id="watch-view-modal-backdrop" class="g-modal-backdrop" hidden'), "popup.html must wrap view settings in .g-modal-backdrop");
+  assert.ok(html.includes('id="watch-view-popover" class="g-obj-modal g-view-modal" role="dialog" aria-modal="true"'), "popup.html must use .g-obj-modal dialog");
+  assert.ok(html.includes('id="watch-view-modal-close"'), "popup.html must include modal close button");
+  assert.ok(css.includes(".g-view-modal-body"), "popup.css must style scrollable modal body");
+
+  // 2) Real-time official sidebar <-> extension sidebar broadcasts
+  assert.ok(bg.includes('broadcastRealtimeSync("sidebar_link_click"'), "background.js must broadcast sidebar_link_click");
+  assert.ok(bg.includes('broadcastRealtimeSync("tab_activated"'), "background.js must broadcast tab_activated");
+  assert.ok(bg.includes('"tab_title_changed"'), "background.js must broadcast tab_title_changed");
+
+  // 3) Execution verification: lower dock ALWAYS follows payload.activeTab even when upper list is filtered or another row was previously selected
+  const now = Date.now();
+  let currentPayload = {
+    config: { enabled: true, paused: false, targets: [], watchStrategy: "patrol", patrolAutoHibernate: false },
+    patrolStatus: { strategy: "patrol", autoHibernate: false, patrolTabId: null, patrolTabOpen: false, hibernated: false, currentConvId: "", attentionCount: 0, hotCount: 0 },
+    history: [],
+    openTabs: [
+      { id: "conv-active-live", title: "Cloudflare使用量監視", url: "https://gemini.google.com/app/conv-active-live", tabId: 42, active: true }
+    ],
+    activeTab: { id: "conv-active-live", title: "Cloudflare使用量監視", url: "https://gemini.google.com/app/conv-active-live", tabId: 42 },
+    quotaConfig: {},
+    quotaState: {},
+    usageStats: { total: 0, today: 0, last7Days: 0, byAction: {} },
+    soundEnabled: false,
+    taskTaxonomy: {},
+    watchViewPrefs: { showArchived: false, filterTag: "unrelated-tag" },
+    conversationResources: {},
+    conversationBodies: {},
+    sidebarCatalog: [
+      { id: "conv-other", title: "Skydive専用マシン", url: "https://gemini.google.com/app/conv-other", updatedAt: now },
+      { id: "conv-active-live", title: "Cloudflare使用量監視", url: "https://gemini.google.com/app/conv-active-live", updatedAt: now - 1000 }
+    ],
+    projects: [],
+    deletedConversations: {}
+  };
+
+  const elMap = new Map();
+  const makeEl = (id = "") => ({
+    id, tagName: "DIV", className: "", textContent: "", innerHTML: "", value: "",
+    checked: false, disabled: false, hidden: id.endsWith("-backdrop") || id === "watch-view-popover", open: false, dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    classList: {
+      _set: new Set(),
+      add(...c) { c.forEach((x) => this._set.add(x)); },
+      remove(...c) { c.forEach((x) => this._set.delete(x)); },
+      toggle(c, f) { if (f === undefined) { if (this._set.has(c)) this._set.delete(c); else this._set.add(c); } else if (f) this._set.add(c); else this._set.delete(c); },
+      contains(c) { return this._set.has(c); }
+    },
+    children: [],
+    get childElementCount() { return this.children.length; },
+    appendChild(c) { this.children.push(c); return c; },
+    append(...cs) { cs.forEach((c) => this.children.push(c)); },
+    replaceChildren(...cs) { this.children = cs; },
+    remove() {}, addEventListener() {}, removeEventListener() {}, setAttribute() {}, getAttribute() { return null; }, removeAttribute() {},
+    querySelector(sel) { return sel && sel.startsWith("#") ? getEl(sel.slice(1)) : makeEl("qs:" + sel); },
+    querySelectorAll() { return []; }, closest() { return null; },
+    getBoundingClientRect() { return { top: 0, left: 0, bottom: 100, right: 100, width: 100, height: 100 }; },
+    focus() {}, scrollIntoView() {}, showModal() {}, close() {},
+  });
+  const getEl = (id) => { if (!elMap.has(id)) elMap.set(id, makeEl(id)); return elMap.get(id); };
+  const document = {
+    getElementById: getEl,
+    querySelector(sel) { return sel && sel.startsWith("#") ? getEl(sel.slice(1)) : makeEl("qs:" + sel); },
+    querySelectorAll() { return []; },
+    createElement(tag) { const e = makeEl(tag); e.tagName = tag.toUpperCase(); return e; },
+    createElementNS(_ns, tag) { const e = makeEl(tag); e.tagName = tag.toUpperCase(); return e; },
+    createTextNode(t) { return { textContent: String(t) }; },
+    addEventListener() {}, body: makeEl("body"), documentElement: makeEl("html"), visibilityState: "visible", hidden: false,
+  };
+
+  const noopEvent = { addListener() {}, removeListener() {} };
+  const popupChrome = {
+    runtime: {
+      id: "test-ext-id",
+      getManifest: () => ({ version: "4.12.0", permissions: [] }),
+      onMessage: noopEvent,
+      getURL: (p) => `chrome-extension://test/${p}`,
+      lastError: null,
+      sendMessage: (msg, cb) => {
+        const res = msg?.source === "gemini-auto-approval-panel" && msg?.type === "status" ? currentPayload : { ok: true };
+        const p = Promise.resolve(res);
+        if (cb) p.then(cb);
+        return p;
+      }
+    },
+    windows: { getCurrent: async () => ({ id: 1 }) },
+    storage: { local: { get: async () => ({}), set: async () => {}, onChanged: noopEvent }, onChanged: noopEvent },
+    tabs: { query: async () => [], onActivated: noopEvent, onUpdated: noopEvent, onRemoved: noopEvent },
+    sidePanel: { setPanelBehavior: async () => {} },
+    commands: { getAll: async () => [] },
+  };
+
+  const timers = new Set();
+  const trackedSetTimeout = (fn, ms, ...args) => {
+    const id = setTimeout(() => { timers.delete(id); fn(...args); }, ms);
+    if (typeof id?.unref === "function") id.unref();
+    timers.add(id);
+    return id;
+  };
+  const trackedClearTimeout = (id) => { timers.delete(id); clearTimeout(id); };
+
+  const windowObj = {
+    document, chrome: popupChrome, location: { search: "", href: "chrome-extension://test/popup.html" },
+    addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+    requestAnimationFrame: (fn) => trackedSetTimeout(fn, 0), cancelAnimationFrame: trackedClearTimeout,
+    setTimeout: trackedSetTimeout, clearTimeout: trackedClearTimeout, setInterval: () => 0, clearInterval: () => {},
+    navigator: { clipboard: { writeText: async () => {} } },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    URL, URLSearchParams, Intl, Date, Math, JSON, Array, Object, Map, Set, Promise, Error, RegExp, Number, String, Boolean, console,
+    Option: class { constructor(t = "", v = "") { this.textContent = t; this.value = v; } },
+    CSS: { escape: (s) => String(s) }, Worker: class { postMessage() {} addEventListener() {} },
+    indexedDB: { open: () => ({}) }, fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+  };
+  windowObj.window = windowObj;
+  windowObj.self = windowObj;
+  windowObj.globalThis = windowObj;
+
+  try {
+    vm.runInNewContext(
+      popupCode + "\nwindow.__testHooks = { projectUiState, renderAutoApproval, openWatchViewModal, closeWatchViewModal };",
+      windowObj,
+      { filename: "popup.js" }
+    );
+    await new Promise((r) => setTimeout(r, 150));
+
+    // Simulate stale previous click on "conv-other", then re-render with activeTab = "conv-active-live"
+    windowObj.__testHooks.projectUiState.selectedDetailConvId = "conv-other";
+    windowObj.__testHooks.renderAutoApproval(currentPayload);
+    assert.equal(elMap.get("dock-sheet-title")?.textContent, "Cloudflare使用量監視", "lower dock must always sync with activeTab even when upper filter is empty and another row was previously selected");
+
+    // Verify modal open/close toggles backdrop hidden state
+    windowObj.__testHooks.openWatchViewModal();
+    assert.equal(elMap.get("watch-view-modal-backdrop")?.hidden, false, "openWatchViewModal must show backdrop");
+    windowObj.__testHooks.closeWatchViewModal();
+    assert.equal(elMap.get("watch-view-modal-backdrop")?.hidden, true, "closeWatchViewModal must hide backdrop");
   } finally {
     for (const id of timers) clearTimeout(id);
     timers.clear();

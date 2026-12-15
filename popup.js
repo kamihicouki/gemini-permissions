@@ -1120,10 +1120,6 @@ function createModePillButton(conv, masterPaused) {
 
 document.addEventListener("click", () => {
   closeFloatingModeMenuImmediate();
-  if (watchViewPopover && !watchViewPopover.hidden) {
-    watchViewPopover.hidden = true;
-    watchViewPillBtn?.setAttribute("aria-expanded", "false");
-  }
 });
 
 modeMenuEl?.addEventListener("click", (event) => {
@@ -1211,6 +1207,8 @@ function setUiTab(tab) {
 const watchGroupBySelect = document.querySelector("#watch-group-by");
 const watchViewPillBtn = document.querySelector("#watch-view-pill");
 const watchViewPillLabel = document.querySelector("#watch-view-pill-label");
+const watchViewModalBackdrop = document.querySelector("#watch-view-modal-backdrop");
+const watchViewModalCloseBtn = document.querySelector("#watch-view-modal-close");
 const watchViewPopover = document.querySelector("#watch-view-popover");
 const watchViewGroupChips = document.querySelector("#watch-view-group-chips");
 const watchViewSortChips = document.querySelector("#watch-view-sort-chips");
@@ -3866,10 +3864,30 @@ function renderAutoApproval(payload) {
   renderObjectBarAndFilters(scopedConvs, projects, effectiveProjectId, activeFilterTag, prefs, archivedMerged.length, effectiveShowArchived);
   syncOpenObjectModalsAndHoverCard(scopedConvs, merged, projects, effectiveProjectId, activeFilterTag, masterPaused);
 
-  // v4.3.0: 下部「表示中タスク属性ドック」を最新状態へ同期
-  const dockFallbackConv = effectiveShowArchived
-    ? (activeConvObj?.archived ? activeConvObj : (scopedConvs[0] || null))
-    : (activeConvObj && !activeConvObj.archived ? activeConvObj : (scopedConvs[0] || activeConvObj));
+  // v4.12.0: 下部パネルは常に現在表示中のタスク・会話（activeTab）とデータ同期する
+  if (payload.activeTab?.id) {
+    projectUiState.selectedDetailConvId = payload.activeTab.id;
+  }
+  const dockFallbackConv = activeConvObj || (payload.activeTab?.id
+    ? {
+        id: payload.activeTab.id,
+        title: payload.activeTab.title || "会話",
+        url: payload.activeTab.url || `https://gemini.google.com/app/${payload.activeTab.id}`,
+        tabId: payload.activeTab.tabId ?? null,
+        open: true,
+        active: true,
+        watching: false,
+        permissionMode: "off",
+        tags: [],
+        customTags: [],
+        repos: [],
+        resources: [],
+        recentLogs: [],
+        allHistory: [],
+        archived: false,
+        archivedAt: 0
+      }
+    : (scopedConvs[0] || null));
   renderActiveTaskDock(dockFallbackConv, projects, masterPaused, merged);
 
   // 各監視カード内へ最新ログ＋ミニタイムライン展開を統合したため、下部の単発カードは非表示
@@ -3920,6 +3938,7 @@ tabDashboardBtn?.addEventListener("click", () => setUiTab("dashboard"));
 tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
 tabSettingsBtn?.addEventListener("click", () => setUiTab(uiState.activeTab === "settings" ? (uiState.prevNonSettingsTab || "watch") : "settings"));
 watchAddToggleBtn?.addEventListener("click", () => {
+  closeWatchViewModal();
   if (!manualForm) return;
   manualForm.hidden = !manualForm.hidden;
   if (!manualForm.hidden) manualUrlInput?.focus();
@@ -5022,8 +5041,7 @@ function renderWatchViewControls(prefs) {
       btn.textContent = opt.label;
       btn.addEventListener("click", async (event) => {
         event.stopPropagation();
-        if (watchViewPopover) watchViewPopover.hidden = true;
-        watchViewPillBtn?.setAttribute("aria-expanded", "false");
+        closeWatchViewModal();
         try {
           renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
             prefs: { groupBy: opt.key }
@@ -5044,8 +5062,7 @@ function renderWatchViewControls(prefs) {
       btn.textContent = opt.label;
       btn.addEventListener("click", async (event) => {
         event.stopPropagation();
-        if (watchViewPopover) watchViewPopover.hidden = true;
-        watchViewPillBtn?.setAttribute("aria-expanded", "false");
+        closeWatchViewModal();
         try {
           renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
             prefs: { sortBy: opt.key }
@@ -5059,16 +5076,35 @@ function renderWatchViewControls(prefs) {
   }
 }
 
+function openWatchViewModal() {
+  if (!watchViewModalBackdrop) return;
+  closeProjectsListModal();
+  closeTagsListModal();
+  closeProjectModal();
+  closeTaskHoverCardImmediate();
+  if (watchViewPopover) watchViewPopover.hidden = false;
+  watchViewModalBackdrop.hidden = false;
+  watchViewPillBtn?.setAttribute("aria-expanded", "true");
+}
+
+function closeWatchViewModal() {
+  if (watchViewModalBackdrop) watchViewModalBackdrop.hidden = true;
+  watchViewPillBtn?.setAttribute("aria-expanded", "false");
+}
+
 watchViewPillBtn?.addEventListener("click", (event) => {
   event.stopPropagation();
-  if (!watchViewPopover) return;
-  const nextOpen = watchViewPopover.hidden;
-  watchViewPopover.hidden = !nextOpen;
-  watchViewPillBtn.setAttribute("aria-expanded", String(nextOpen));
+  if (!watchViewModalBackdrop) return;
+  if (watchViewModalBackdrop.hidden) {
+    openWatchViewModal();
+  } else {
+    closeWatchViewModal();
+  }
 });
 
-watchViewPopover?.addEventListener("click", (event) => {
-  event.stopPropagation();
+watchViewModalCloseBtn?.addEventListener("click", closeWatchViewModal);
+watchViewModalBackdrop?.addEventListener("click", (event) => {
+  if (event.target === watchViewModalBackdrop) closeWatchViewModal();
 });
 
 historyFilterToggleBtn?.addEventListener("click", () => {
@@ -5841,16 +5877,35 @@ void (async () => {
 
 function getSelectedDetailConv(payload, fallbackActiveConv = null, preMerged = null) {
   const merged = Array.isArray(preMerged) ? preMerged : (payload ? buildMergedConversations(payload) : []);
+  const activeId = payload?.activeTab?.id;
+  if (activeId) {
+    const activeFound = merged.find((c) => c.id === activeId);
+    if (activeFound) return activeFound;
+    if (fallbackActiveConv && fallbackActiveConv.id === activeId) return fallbackActiveConv;
+    return {
+      id: activeId,
+      title: payload.activeTab.title || "会話",
+      url: payload.activeTab.url || `https://gemini.google.com/app/${activeId}`,
+      tabId: payload.activeTab.tabId ?? null,
+      open: true,
+      active: true,
+      watching: false,
+      permissionMode: "off",
+      tags: [],
+      customTags: [],
+      repos: [],
+      resources: [],
+      recentLogs: [],
+      allHistory: [],
+      archived: false,
+      archivedAt: 0
+    };
+  }
   if (projectUiState.selectedDetailConvId) {
     const found = merged.find((c) => c.id === projectUiState.selectedDetailConvId);
     if (found) return found;
   }
   if (fallbackActiveConv) return fallbackActiveConv;
-  const activeId = payload?.activeTab?.id;
-  if (activeId) {
-    const activeFound = merged.find((c) => c.id === activeId);
-    if (activeFound) return activeFound;
-  }
   return merged[0] || null;
 }
 
@@ -6810,6 +6865,7 @@ function openProjectsListModal() {
   if (!projectsListModalBackdrop || !uiState.lastPayload) return;
   closeTaskHoverCardImmediate();
   closeTagsListModal();
+  closeWatchViewModal();
   const merged = getScopedConversationsForPayload(uiState.lastPayload);
   const projects = Array.isArray(uiState.lastPayload.projects) ? uiState.lastPayload.projects : [];
   const effectiveProjectId = uiState.lastPayload.watchViewPrefs?.selectedProjectId || "all";
@@ -6897,6 +6953,7 @@ function openTagsListModal() {
   if (!tagsListModalBackdrop || !uiState.lastPayload) return;
   closeTaskHoverCardImmediate();
   closeProjectsListModal();
+  closeWatchViewModal();
   if (tagsModalSearchInput) tagsModalSearchInput.value = "";
   const merged = getScopedConversationsForPayload(uiState.lastPayload);
   const activeFilterTag = uiState.lastPayload.watchViewPrefs?.filterTag || "all";
@@ -7072,7 +7129,7 @@ function positionTaskHoverCard(anchorEl) {
 
 function openTaskHoverCardNow(anchorEl, conv) {
   if (!taskHoverCardEl || !uiState.lastPayload) return;
-  if (!projectsListModalBackdrop?.hidden || !tagsListModalBackdrop?.hidden || !projectModalBackdrop?.hidden) return;
+  if (!projectsListModalBackdrop?.hidden || !tagsListModalBackdrop?.hidden || !projectModalBackdrop?.hidden || !watchViewModalBackdrop?.hidden) return;
   hoverCardState.open = true;
   hoverCardState.convId = conv.id;
   hoverCardState.anchorEl = anchorEl;
@@ -7293,6 +7350,7 @@ document.addEventListener("keydown", (event) => {
     closeProjectsListModal();
     closeTagsListModal();
     closeProjectModal();
+    closeWatchViewModal();
     closeTaskHoverCardImmediate();
   }
 });

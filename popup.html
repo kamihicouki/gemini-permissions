@@ -16,7 +16,7 @@
             <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
           </svg>
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label" class="g-sr-only">v4.11.1</span>
+          <span id="dev-version-label" class="g-sr-only">v4.12.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -79,7 +79,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.11.1</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.12.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -169,7 +169,7 @@
               <span id="watch-archive-btn-dot" class="g-obj-active-dot" hidden></span>
             </button>
 
-            <button id="watch-view-pill" type="button" class="g-obj-icon-btn" aria-expanded="false" aria-controls="watch-view-popover" data-tip-title="表示・並び替え・同期" data-tip-sub="並び順・自動追従・超高密度・手動追加を開きます">
+            <button id="watch-view-pill" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="watch-view-popover" data-tip-title="表示・並び替え・同期" data-tip-sub="文字サイズ・並び順・グルーピング・同期を開きます">
               <span id="watch-view-pill-label" hidden></span>
               <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
                 <line x1="3" y1="5" x2="17" y2="5"/><line x1="3" y1="10" x2="17" y2="10"/><line x1="3" y1="15" x2="17" y2="15"/>
@@ -363,36 +363,6 @@
           </div>
         </button>
       </section>
-
-      <!-- 表示整理ポップオーバー（文字サイズ・2行折り返し・並び替え・グルーピング・同期・手動追加） -->
-      <div id="watch-view-popover" class="g-view-popover" role="dialog" aria-label="表示の整理" hidden>
-        <div class="g-meta-section">
-          <div class="g-usage-box-title">文字サイズ・折り返し</div>
-          <div class="g-meta-cat-grid">
-            <button type="button" class="g-chip-btn" data-font-scale="compact" aria-pressed="false">A- 小</button>
-            <button type="button" class="g-chip-btn is-active" data-font-scale="normal" aria-pressed="true">A 標準</button>
-            <button type="button" class="g-chip-btn" data-font-scale="large" aria-pressed="false">A+ 大</button>
-            <button id="watch-wrap-titles-toggle" type="button" class="g-chip-btn" aria-pressed="false">↵ 2行表示</button>
-          </div>
-        </div>
-        <div class="g-meta-section">
-          <div class="g-usage-box-title">クイック設定</div>
-          <div class="g-meta-cat-grid">
-            <button id="watch-autofollow-toggle" type="button" class="g-chip-btn" aria-pressed="false">🎯 上段自動絞込</button>
-            <button id="watch-sync-now" type="button" class="g-chip-btn">↻ 今すぐ同期</button>
-            <button id="watch-add-toggle" type="button" class="g-chip-btn">＋ URL追加</button>
-            <button id="watch-density-toggle" type="button" class="g-chip-btn" aria-pressed="false" hidden>≡ コンパクト</button>
-          </div>
-        </div>
-        <div class="g-meta-section">
-          <div class="g-usage-box-title">並び替え</div>
-          <div id="watch-view-sort-chips" class="g-meta-cat-grid"></div>
-        </div>
-        <div class="g-meta-section">
-          <div class="g-usage-box-title">グルーピング</div>
-          <div id="watch-view-group-chips" class="g-meta-cat-grid"></div>
-        </div>
-      </div>
 
       <!-- 互換非表示セレクト・要素 -->
       <select id="watch-group-by" class="g-toolbar-select" aria-label="グルーピング" hidden>
@@ -864,6 +834,51 @@
       </div>
       <input id="tags-modal-search" type="search" class="g-obj-modal-search" placeholder="タグを絞り込み…" autocomplete="off">
       <div id="tags-modal-list" class="g-obj-list" role="listbox" aria-label="タグを選択"></div>
+    </div>
+  </div>
+
+  <!-- v4.12.0: 表示・並び替え設定モーダル（プロジェクト・タグと同スタイル） -->
+  <div id="watch-view-modal-backdrop" class="g-modal-backdrop" hidden>
+    <div id="watch-view-popover" class="g-obj-modal g-view-modal" role="dialog" aria-modal="true" aria-labelledby="watch-view-modal-title">
+      <div class="g-obj-modal-head">
+        <div class="g-obj-modal-title-wrap">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+          <h3 id="watch-view-modal-title" class="g-project-modal-title">表示・並び替え</h3>
+        </div>
+        <button id="watch-view-modal-close" type="button" class="g-modal-x-btn" aria-label="閉じる">×</button>
+      </div>
+      <div class="g-view-modal-body">
+        <div class="g-meta-section">
+          <div class="g-usage-box-title">文字サイズ・折り返し</div>
+          <div class="g-meta-cat-grid">
+            <button type="button" class="g-chip-btn" data-font-scale="compact" aria-pressed="false">A- 小</button>
+            <button type="button" class="g-chip-btn is-active" data-font-scale="normal" aria-pressed="true">A 標準</button>
+            <button type="button" class="g-chip-btn" data-font-scale="large" aria-pressed="false">A+ 大</button>
+            <button id="watch-wrap-titles-toggle" type="button" class="g-chip-btn" aria-pressed="false">↵ 2行表示</button>
+          </div>
+        </div>
+        <div class="g-meta-section">
+          <div class="g-usage-box-title">クイック設定</div>
+          <div class="g-meta-cat-grid">
+            <button id="watch-autofollow-toggle" type="button" class="g-chip-btn" aria-pressed="false">🎯 上段自動絞込</button>
+            <button id="watch-sync-now" type="button" class="g-chip-btn">↻ 今すぐ同期</button>
+            <button id="watch-add-toggle" type="button" class="g-chip-btn">＋ URL追加</button>
+            <button id="watch-density-toggle" type="button" class="g-chip-btn" aria-pressed="false" hidden>≡ コンパクト</button>
+          </div>
+        </div>
+        <div class="g-meta-section">
+          <div class="g-usage-box-title">並び替え</div>
+          <div id="watch-view-sort-chips" class="g-meta-cat-grid"></div>
+        </div>
+        <div class="g-meta-section">
+          <div class="g-usage-box-title">グルーピング</div>
+          <div id="watch-view-group-chips" class="g-meta-cat-grid"></div>
+        </div>
+      </div>
     </div>
   </div>
 
