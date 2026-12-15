@@ -1955,7 +1955,7 @@ function defaultQuotaState() {
 
 const validTaskCategories = new Set(["auto", "dev", "ops", "research", "other"]);
 const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "mode", "tag", "status", "none"]);
-const validSortByModes = new Set(["sidebar", "recent", "count", "title"]);
+const validSortByModes = new Set(["sidebar", "recent", "created-desc", "created-asc", "count", "title"]);
 const watchViewPrefsSchemaVersion = 5;
 const validFontScales = new Set(["compact", "normal", "large"]);
 
@@ -2491,6 +2491,9 @@ async function getSidebarCatalog() {
       nativeStatus: normalizeNativeStatus(entry.nativeStatus),
       isActiveDom: entry.isActiveDom === true,
       inLatestScan: entry.inLatestScan === true,
+      firstSeenAt: Number.isFinite(entry.firstSeenAt) && entry.firstSeenAt > 0
+        ? entry.firstSeenAt
+        : (Number.isFinite(entry.seenAt) ? entry.seenAt : 0),
       seenAt: Number.isFinite(entry.seenAt) ? entry.seenAt : 0
     });
   }
@@ -2583,6 +2586,9 @@ function upsertSidebarCatalog(items, options = {}) {
           nativeStatus: nextStatus,
           isActiveDom: nextActiveDom,
           inLatestScan: true,
+          firstSeenAt: (Number.isFinite(prev?.firstSeenAt) && prev.firstSeenAt > 0)
+            ? prev.firstSeenAt
+            : ((Number.isFinite(prev?.seenAt) && prev.seenAt > 0) ? prev.seenAt : nextSeenAt),
           seenAt: nextSeenAt
         };
         updated += 1;
