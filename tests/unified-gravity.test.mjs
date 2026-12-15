@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.16.0');
+  assert.equal(manifest.version, '4.17.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.16.0");
-  assert.equal(pkg.version, "4.16.0");
+  assert.equal(manifest.version, "4.17.0");
+  assert.equal(pkg.version, "4.17.0");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -675,7 +675,7 @@ test("v4.12.0: display/sort modal matches projects/tags style & lower dock alway
   const popupChrome = {
     runtime: {
       id: "test-ext-id",
-      getManifest: () => ({ version: "4.16.0", permissions: [] }),
+      getManifest: () => ({ version: "4.17.0", permissions: [] }),
       onMessage: noopEvent,
       getURL: (p) => `chrome-extension://test/${p}`,
       lastError: null,
@@ -881,4 +881,56 @@ test("v4.16.0: prevents generic 'Google Gemini' titles, heals existing placehold
   assert.match(pop, /function pickBestConversationTitle\(/);
   assert.match(pop, /sidebarSeenAt:/);
   assert.match(sql, /cleanConversationTitleString/);
+});
+
+test("v4.17.0: prevents false-positive deletions, supports root/notebook membership, uses server start times, modernizes status grouping, eliminates legacy body churn, and protects right-side status icons from clipping", async () => {
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const content = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+  const worker = fs.readFileSync(new URL("../storage/db-worker.mjs", import.meta.url), "utf8");
+
+  // 1) False-positive deletion guard (older scrolled conversations + Back navigation)
+  assert.match(content, /pendingDeleteArmedMap/);
+  assert.match(content, /lastUserHistoryNavAt/);
+  assert.match(content, /vanishedFromTopSidebar/);
+  assert.match(content, /confirmedDeleted/);
+  assert.match(bg, /res\.confirmedDeleted === true/);
+
+  // 2) Notebook membership accepted from /app root & gem/notebook routes, retry-safe on !res.ok
+  assert.match(bg, /"notebook-membership"/);
+  assert.match(bg, /appLevelTypes = new Set\(\[[^\]]*"notebook-membership"[^\]]*\]\)/);
+  assert.match(bg, /https:\/\/gemini\.google\.com\/gem\/\*/);
+  assert.match(bg, /https:\/\/gemini\.google\.com\/notebook\*/);
+  assert.match(content, /if \(!res\?\.ok && reportedNotebookState\.get\(cid\) === desired\)/);
+
+  // 3) Server turn/RPC timestamps wired into startedAt / firstSeenAt
+  const { extractBatchexecuteData } = await import("../storage/text-search-utils.mjs");
+  const rpcSample = `)]}'\n200\n[["wrb.fr","rpc1","[[[[\\"c_aaaa1111bbbb2222\\",\\"r_11112222\\"],null,[\\"初回質問メッセージ\\"],[\\"初回回答メッセージ\\"],[1710000123,0]]]]"]]`;
+  const rpcParsed = extractBatchexecuteData(rpcSample);
+  assert.equal(rpcParsed.conversationTurns.length, 1);
+  assert.equal(rpcParsed.conversationTurns[0].startedAt, 1710000123000);
+  assert.match(content, /function getEarliestServerTimestampForConv\(/);
+  assert.match(bg, /function backfillServerStartTimesOnce\(/);
+  assert.match(worker, /tightenConversationStartTimes/);
+
+  // 4) Patrol-native status grouping uses nativeStatus (attention / running / unread / watching / review)
+  assert.match(pop, /key:\s*"status:attention",\s*label:\s*"🚩 要確認・承認待ち"/);
+  assert.match(pop, /key:\s*"status:running",\s*label:\s*"● 実行中"/);
+  assert.match(pop, /key:\s*"status:unread",\s*label:\s*"● 未読"/);
+  assert.match(pop, /key:\s*"status:watching",\s*label:\s*"⚡ Turbo 監視中"/);
+
+  // 5) Resource optimization: legacy conversation-body double-write removed + purge-legacy-bodies + full storage.onChanged keys
+  assert.ok(!content.includes('type: "conversation-body"'), "content.js must not double-write legacy conversation-body on every mutation");
+  assert.match(bg, /message\.type === "purge-legacy-bodies"/);
+  assert.match(pop, /"geminiTaskTaxonomy" in changes/);
+  assert.match(pop, /"geminiProjects" in changes/);
+  assert.match(pop, /"geminiNotebookConversations" in changes/);
+  assert.ok(!pop.includes('"geminiConversationBodies" in changes'), "popup.js must not refresh on legacy conversationBodies churn");
+
+  // 7) Status-first unclippable task row layout & animation stage
+  assert.match(pop, /g-dense-status-cluster/);
+  assert.match(css, /\.g-conv-item\s*\{[\s\S]*?display:\s*block\s*!important;/);
+  assert.match(css, /\.g-dense-main-row > \.g-conv-btn\s*\{[\s\S]*?width:\s*0\s*!important;/);
+  assert.match(css, /\.g-dense-status-cluster\s*\{[\s\S]*?flex-shrink:\s*0\s*!important;/);
 });

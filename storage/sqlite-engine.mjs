@@ -317,8 +317,12 @@ export class GeminiSqliteEngine {
         const nativeStatus = ["attention", "running", "unread"].includes(item.nativeStatus) ? item.nativeStatus : "";
         const isActiveDom = item.isActiveDom === true ? 1 : 0;
 
+        const tsCandidates = [item.startedAt, item.firstSeenAt, item.serverUpdatedAt]
+          .filter((v) => Number.isFinite(v) && v > 0);
+        const candidateFirstSeen = tsCandidates.length > 0 ? Math.min(...tsCandidates) : 0;
+
         const prev = this.db.selectObject(
-          "SELECT title, url, sidebar_index, in_official_list, native_pinned, native_status, is_active_dom, deleted_at FROM conversations WHERE id = ?",
+          "SELECT title, url, sidebar_index, in_official_list, native_pinned, native_status, is_active_dom, first_seen_at, deleted_at FROM conversations WHERE id = ?",
           [id]
         );
         if (prev && prev.deleted_at !== null && prev.deleted_at !== undefined && item.forceRestore !== true) {
@@ -326,15 +330,20 @@ export class GeminiSqliteEngine {
         }
 
         if (!prev) {
+          const initialFirstSeen = candidateFirstSeen > 0 ? Math.min(candidateFirstSeen, now) : now;
           this.db.exec({
             sql: `INSERT INTO conversations
               (id, url, title, sidebar_index, in_official_list, native_pinned, native_status, is_active_dom, first_seen_at, last_synced_at, deleted_at)
               VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, NULL)`,
-            bind: [id, url, title, sidebarIndex, nativePinned, nativeStatus, isActiveDom, now, now]
+            bind: [id, url, title, sidebarIndex, nativePinned, nativeStatus, isActiveDom, initialFirstSeen, now]
           });
           this._reindexConversationHeader(id);
           updated += 1;
         } else {
+          const prevFirstSeen = Number.isFinite(prev.first_seen_at) && prev.first_seen_at > 0 ? prev.first_seen_at : 0;
+          const nextFirstSeen = candidateFirstSeen > 0
+            ? (prevFirstSeen > 0 ? Math.min(prevFirstSeen, candidateFirstSeen) : candidateFirstSeen)
+            : (prevFirstSeen || now);
           const titleChanged = prev.title !== title;
           const changed =
             titleChanged ||
@@ -343,15 +352,16 @@ export class GeminiSqliteEngine {
             prev.in_official_list !== 1 ||
             prev.native_pinned !== nativePinned ||
             prev.native_status !== nativeStatus ||
-            prev.is_active_dom !== isActiveDom;
+            prev.is_active_dom !== isActiveDom ||
+            prevFirstSeen !== nextFirstSeen;
           if (changed) {
             this.db.exec({
               sql: `UPDATE conversations
                 SET url = ?, title = ?, sidebar_index = ?, in_official_list = 1,
                     native_pinned = ?, native_status = ?, is_active_dom = ?,
-                    last_synced_at = ?, deleted_at = NULL
+                    first_seen_at = ?, last_synced_at = ?, deleted_at = NULL
                 WHERE id = ?`,
-              bind: [url, title, sidebarIndex, nativePinned, nativeStatus, isActiveDom, now, id]
+              bind: [url, title, sidebarIndex, nativePinned, nativeStatus, isActiveDom, nextFirstSeen, now, id]
             });
             if (titleChanged) {
               this._reindexConversationHeader(id);
@@ -394,7 +404,7 @@ export class GeminiSqliteEngine {
 
     this.db.transaction(() => {
       const prev = this.db.selectObject(
-        "SELECT id, url, title, turn_count, char_count, code_langs, attachments, has_canvas, last_user_preview, last_model_preview FROM conversations WHERE id = ?",
+        "SELECT id, url, title, turn_count, char_count, code_langs, attachments, has_canvas, last_user_preview, last_model_preview, first_seen_at FROM conversations WHERE id = ?",
         [convId]
       );
 
@@ -449,7 +459,16 @@ export class GeminiSqliteEngine {
       );
       const effectiveCharCount = Math.max(prev?.char_count || 0, incomingChars);
 
+      const turnTsList = turns.map((t) => t?.timestampMs).filter((v) => Number.isFinite(v) && v > 0);
+      const snapshotCandidates = [
+        snapshot.startedAt,
+        snapshot.firstSeenAt,
+        ...(turnTsList.length > 0 ? [Math.min(...turnTsList)] : [])
+      ].filter((v) => Number.isFinite(v) && v > 0);
+      const incomingStartedAt = snapshotCandidates.length > 0 ? Math.min(...snapshotCandidates) : 0;
+
       if (!prev) {
+        const initialFirstSeen = incomingStartedAt > 0 ? Math.min(incomingStartedAt, now) : now;
         this.db.exec({
           sql: `INSERT INTO conversations
             (id, url, title, turn_count, char_count, code_langs, attachments, has_canvas, last_user_preview, last_model_preview, first_seen_at, last_synced_at)
@@ -457,21 +476,25 @@ export class GeminiSqliteEngine {
           bind: [
             convId, url, title, effectiveTurnCount, effectiveCharCount,
             codeLangs.join(","), JSON.stringify(nextAtts), hasCanvas,
-            lastUserPreview, lastModelPreview, now, now
+            lastUserPreview, lastModelPreview, initialFirstSeen, now
           ]
         });
       } else {
+        const prevFirstSeen = Number.isFinite(prev.first_seen_at) && prev.first_seen_at > 0 ? prev.first_seen_at : 0;
+        const nextFirstSeen = incomingStartedAt > 0
+          ? (prevFirstSeen > 0 ? Math.min(prevFirstSeen, incomingStartedAt) : incomingStartedAt)
+          : (prevFirstSeen || now);
         this.db.exec({
           sql: `UPDATE conversations
             SET url = ?, title = CASE WHEN ? != '' THEN ? ELSE title END,
                 turn_count = ?, char_count = ?, code_langs = ?, attachments = ?,
                 has_canvas = ?, last_user_preview = ?, last_model_preview = ?,
-                last_synced_at = ?
+                first_seen_at = ?, last_synced_at = ?
             WHERE id = ?`,
           bind: [
             url, title, title,
             effectiveTurnCount, effectiveCharCount, codeLangs.join(","), JSON.stringify(nextAtts),
-            hasCanvas, lastUserPreview, lastModelPreview, now, convId
+            hasCanvas, lastUserPreview, lastModelPreview, nextFirstSeen, now, convId
           ]
         });
       }
@@ -1071,6 +1094,27 @@ export class GeminiSqliteEngine {
       };
     }
     return out;
+  }
+
+  tightenConversationStartTimes(startMap) {
+    if (!startMap || typeof startMap !== "object") return { updated: 0 };
+    let updated = 0;
+    this.db.transaction(() => {
+      for (const [cid, ts] of Object.entries(startMap)) {
+        if (!cid || !Number.isFinite(ts) || ts <= 0) continue;
+        const prev = this.db.selectObject("SELECT first_seen_at FROM conversations WHERE id = ?", [cid]);
+        if (!prev) continue;
+        const cur = Number.isFinite(prev.first_seen_at) && prev.first_seen_at > 0 ? prev.first_seen_at : 0;
+        if (cur === 0 || ts < cur) {
+          this.db.exec({
+            sql: "UPDATE conversations SET first_seen_at = ? WHERE id = ?",
+            bind: [ts, cid]
+          });
+          updated += 1;
+        }
+      }
+    });
+    return { updated };
   }
 
   getConversationDetail(convId) {

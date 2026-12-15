@@ -176,6 +176,10 @@ function applyIngestEvent(evt) {
     const res = engine.restoreDeletedConversations(payload.conversationIds);
     return res.restored > 0;
   }
+  if (type === "server_timestamps" && payload?.startMap && typeof payload.startMap === "object") {
+    const res = engine.tightenConversationStartTimes(payload.startMap);
+    return res.updated > 0;
+  }
   return false;
 }
 
@@ -262,6 +266,9 @@ function seedLegacyStorageData(payload) {
   const deletedIds = Object.keys(deletedMap).filter(Boolean);
   if (deletedIds.length > 0) {
     engine.markConversationsDeleted(deletedIds);
+  }
+  if (payload.serverStartTimes && typeof payload.serverStartTimes === "object") {
+    engine.tightenConversationStartTimes(payload.serverStartTimes);
   }
   return { seeded };
 }

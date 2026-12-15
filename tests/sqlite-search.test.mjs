@@ -384,3 +384,34 @@ test("v4.16.0: GeminiSqliteEngine rejects 'Google Gemini' placeholder titles and
   assert.equal(summary.conv_legacy_gg.title, "復元された実タイトル");
   assert.equal(summary.conv_legacy_gg.turnCount, 2);
 });
+
+test("v4.17.0: GeminiSqliteEngine tightens first_seen_at when earlier server start timestamps arrive", async () => {
+  const engine = await createTestEngine();
+  const crawlNow = 1765800000000;
+  const trueServerStart = 1715000000000;
+
+  engine.upsertSidebarSnapshot([
+    { id: "conv_ts_1", url: "https://gemini.google.com/app/conv_ts_1", title: "過去の作成会話", sidebarIndex: 0 }
+  ], { observedAt: crawlNow });
+
+  assert.equal(engine.getConversationSummaryMap().conv_ts_1.firstSeenAt, crawlNow);
+
+  // Deep snapshot or RPC arrives with true earlier server creation timestamp
+  engine.upsertConversationSnapshot({
+    conversationId: "conv_ts_1",
+    startedAt: trueServerStart,
+    turns: [{ turnIndex: 0, role: "user", text: "過去の質問内容" }],
+    turnCount: 1,
+    charCount: 7,
+    updatedAt: crawlNow + 5000
+  });
+
+  assert.equal(engine.getConversationSummaryMap().conv_ts_1.firstSeenAt, trueServerStart);
+
+  // Batch tighten helper never moves first_seen_at forward, only earlier
+  engine.tightenConversationStartTimes({ conv_ts_1: crawlNow + 99999 });
+  assert.equal(engine.getConversationSummaryMap().conv_ts_1.firstSeenAt, trueServerStart);
+
+  engine.tightenConversationStartTimes({ conv_ts_1: trueServerStart - 86400000 });
+  assert.equal(engine.getConversationSummaryMap().conv_ts_1.firstSeenAt, trueServerStart - 86400000);
+});
