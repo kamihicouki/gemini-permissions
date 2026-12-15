@@ -344,3 +344,43 @@ test("v4.11.0: GeminiSqliteEngine handles markConversationsDeleted, restoreDelet
     engine.close();
   }
 });
+
+test("v4.16.0: GeminiSqliteEngine rejects 'Google Gemini' placeholder titles and self-heals existing rows without deleting turns", async () => {
+  const engine = await createTestEngine();
+
+  // Seed a real conversation with a turn
+  engine.upsertSidebarSnapshot([
+    { id: "conv_heal_1", url: "https://gemini.google.com/app/conv_heal_1", title: "本来の会話タイトル", sidebarIndex: 0 }
+  ]);
+  engine.upsertConversationSnapshot({
+    conversationId: "conv_heal_1",
+    url: "https://gemini.google.com/app/conv_heal_1",
+    title: "Google Gemini",
+    turns: [{ turnIndex: 0, role: "user", text: "重要な既存会話ログ" }],
+    turnCount: 1,
+    charCount: 9
+  });
+
+  // Placeholder snapshot title must NOT overwrite the real title
+  let summary = engine.getConversationSummaryMap();
+  assert.equal(summary.conv_heal_1.title, "本来の会話タイトル");
+  assert.equal(summary.conv_heal_1.turnCount, 1);
+
+  // Simulate legacy corrupted row in SQLite ("Google Gemini") with existing turns
+  engine.db.exec({
+    sql: "INSERT INTO conversations(id, url, title, turn_count, char_count, first_seen_at, last_synced_at) VALUES (?, ?, ?, 2, 120, 1700000000000, 1700000000000)",
+    bind: ["conv_legacy_gg", "https://gemini.google.com/app/conv_legacy_gg", "Google Gemini"]
+  });
+  engine.initSchema();
+  summary = engine.getConversationSummaryMap();
+  assert.equal(summary.conv_legacy_gg.title, "");
+  assert.equal(summary.conv_legacy_gg.turnCount, 2);
+
+  // Subsequent sidebar sync restores the real title while preserving turn_count
+  engine.upsertSidebarSnapshot([
+    { id: "conv_legacy_gg", url: "https://gemini.google.com/app/conv_legacy_gg", title: "復元された実タイトル", sidebarIndex: 1 }
+  ], { partialScan: true });
+  summary = engine.getConversationSummaryMap();
+  assert.equal(summary.conv_legacy_gg.title, "復元された実タイトル");
+  assert.equal(summary.conv_legacy_gg.turnCount, 2);
+});

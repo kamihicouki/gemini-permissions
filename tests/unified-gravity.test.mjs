@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.15.0');
+  assert.equal(manifest.version, '4.16.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.15.0");
-  assert.equal(pkg.version, "4.15.0");
+  assert.equal(manifest.version, "4.16.0");
+  assert.equal(pkg.version, "4.16.0");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -675,7 +675,7 @@ test("v4.12.0: display/sort modal matches projects/tags style & lower dock alway
   const popupChrome = {
     runtime: {
       id: "test-ext-id",
-      getManifest: () => ({ version: "4.15.0", permissions: [] }),
+      getManifest: () => ({ version: "4.16.0", permissions: [] }),
       onMessage: noopEvent,
       getURL: (p) => `chrome-extension://test/${p}`,
       lastError: null,
@@ -838,4 +838,47 @@ test("v4.15.0: supports sorting tasks by conversation start datetime ascending a
   assert.match(pop, /key:\s*"created-asc",\s*label:\s*"開始日時 ↑"/);
   assert.match(pop, /sortBy === "created-desc" \|\| sortBy === "created-asc"/);
   assert.match(pop, /startedAt:/);
+});
+
+test("v4.16.0: prevents generic 'Google Gemini' titles, heals existing placeholders, and preserves real-time official sidebar order", async () => {
+  const { cleanConversationTitleString, extractBatchexecuteData } = await import("../storage/text-search-utils.mjs");
+
+  // 1) cleanConversationTitleString rejects generic placeholders and strips suffixes/invisible chars
+  assert.equal(cleanConversationTitleString("Google Gemini"), "");
+  assert.equal(cleanConversationTitleString("Gemini"), "");
+  assert.equal(cleanConversationTitleString("  Google Gemini\u200B "), "");
+  assert.equal(cleanConversationTitleString("(1) Google Gemini"), "");
+  assert.equal(cleanConversationTitleString("新しいチャット"), "");
+  assert.equal(cleanConversationTitleString("New chat"), "");
+  assert.equal(cleanConversationTitleString("会話 1234abcd"), "");
+  assert.equal(cleanConversationTitleString("実タスクの調査 - Google Gemini"), "実タスクの調査");
+  assert.equal(cleanConversationTitleString("実タスクの調査 — Google Gemini"), "実タスクの調査");
+  assert.equal(cleanConversationTitleString("Gemini | 実タスクの調査"), "実タスクの調査");
+
+  // 2) extractBatchexecuteData skips generic "Google Gemini" titles
+  const fakeRpc = `)]}'\n120\n[["wrb.fr","rpc1","[[[\\"c_1111222233334444\\",\\"Google Gemini\\"],[\\"c_5555666677778888\\",\\"本物の会話タイトル\\"]]]"]]`;
+  const extracted = extractBatchexecuteData(fakeRpc);
+  assert.equal(extracted.sidebarItems.length, 1);
+  assert.equal(extracted.sidebarItems[0].id, "5555666677778888");
+  assert.equal(extracted.sidebarItems[0].title, "本物の会話タイトル");
+
+  // 3) Static & structural guards across background.js, content.js, popup.js, sqlite-engine.mjs
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const content = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  const sql = fs.readFileSync(new URL("../storage/sqlite-engine.mjs", import.meta.url), "utf8");
+
+  assert.match(bg, /function lookupSidebarCatalogEntry\(/);
+  assert.match(bg, /function indexSidebarCatalogById\(/);
+  assert.match(bg, /fromRpc:\s*true/);
+  assert.match(bg, /preserveOrder/);
+  assert.match(bg, /type:\s*"scan-sidebar-now"/);
+  assert.match(content, /"google gemini"/);
+  assert.match(content, /function cleanExtractedConversationTitle\(/);
+  assert.match(content, /fromActivePage:\s*document\.visibilityState === "visible"/);
+  assert.match(content, /message\.type === "scan-sidebar-now"/);
+  assert.match(pop, /function cleanDisplayConversationTitle\(/);
+  assert.match(pop, /function pickBestConversationTitle\(/);
+  assert.match(pop, /sidebarSeenAt:/);
+  assert.match(sql, /cleanConversationTitleString/);
 });

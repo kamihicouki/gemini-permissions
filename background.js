@@ -415,12 +415,22 @@ async function dashboardEnabled() {
 }
 
 async function dashboardState() {
-  const [enabled, tabs] = await Promise.all([dashboardEnabled(), queryGeminiTasks()]);
+  const [enabled, tabs, config, sidebarCatalog] = await Promise.all([
+    dashboardEnabled(),
+    queryGeminiTasks(),
+    getAutoApprovalConfig(),
+    getSidebarCatalog()
+  ]);
   const records = await chrome.storage.session.get(tabs.flatMap(({ id }) =>
     [dashboardKey(id, "status"), dashboardKey(id, "approval")]
   ));
   const byUrl = new Map();
-  for (const { id, title, url, discarded, active, lastAccessed } of tabs) {
+  for (const tab of tabs) {
+    const { id, url, discarded, active, lastAccessed } = tab;
+    const cid = extractConversationId(url);
+    const resolvedTitle = cid
+      ? resolveTabConversationTitle(tab, cid, config, sidebarCatalog).title
+      : (cleanGeminiTitle(tab.title) || "Gemini");
     const snapshot = records[dashboardKey(id, "status")];
     const status = !discarded && snapshot?.url === url ? snapshot.status : null;
     const recordedApproval = records[dashboardKey(id, "approval")];
@@ -433,7 +443,7 @@ async function dashboardState() {
         Number(active) > Number(previous.active) ||
         (active === previous.active && (lastAccessed ?? 0) > (previous.lastAccessed ?? 0))
       ));
-    if (better) byUrl.set(url, { id, url, title: title || "Gemini", status, approval, priority, active, lastAccessed });
+    if (better) byUrl.set(url, { id, url, title: resolvedTitle, status, approval, priority, active, lastAccessed });
     else previous.approval = approval;
   }
   return { enabled, tasks: Array.from(byUrl.values(), ({ id, url, title, status, approval }) =>
@@ -552,24 +562,73 @@ const recentSpaTransitions = new Map();
 const SPA_TRANSITION_TITLE_GUARD_MS = 3200;
 
 function isGenericGeminiPlaceholderTitle(raw) {
-  const t = typeof raw === "string" ? raw.trim() : "";
-  return !t || /^(?:Google\s+Gemini|Gemini)$/i.test(t);
+  const t = typeof raw === "string"
+    ? raw.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim()
+    : "";
+  return !t || /^(?:Google\s+Gemini|Gemini|新しいチャット|new\s+chat|チャットを新規作成|無題のチャット|無題の会話|untitled(?:\s+chat)?)$/i.test(t);
 }
 
 function isPlaceholderConversationTitle(raw) {
-  const t = typeof raw === "string" ? raw.trim() : "";
+  const t = typeof raw === "string"
+    ? raw.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim()
+    : "";
   return !t || isGenericGeminiPlaceholderTitle(t) || /^会話\s+[A-Za-z0-9_-]{4,16}$/.test(t);
 }
 
 function cleanGeminiTitle(title) {
   if (typeof title !== "string") return "";
-  const cleaned = title.replace(/\s*-\s*Google Gemini$/i, "").trim();
+  const normalized = title
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normalized) return "";
+  const cleaned = normalized
+    .replace(/^(?:\(\d+\)|[•●])\s*/, "")
+    .replace(/\s*[-–—|·:]\s*(?:Google\s+Gemini|Gemini)\s*$/i, "")
+    .replace(/^(?:Google\s+Gemini|Gemini)\s*[-–—|·:]\s*/i, "")
+    .trim();
   return isGenericGeminiPlaceholderTitle(cleaned) ? "" : cleaned;
+}
+
+function lookupSidebarCatalogEntry(sidebarCatalog, cid) {
+  if (!cid || !sidebarCatalog) return null;
+  if (sidebarCatalog instanceof Map) return sidebarCatalog.get(cid) || null;
+  if (Array.isArray(sidebarCatalog)) {
+    return sidebarCatalog.find((entry) => entry && entry.id === cid) || null;
+  }
+  if (typeof sidebarCatalog === "object") {
+    return sidebarCatalog[cid] || null;
+  }
+  return null;
+}
+
+function indexSidebarCatalogById(sidebarCatalog) {
+  const map = new Map();
+  if (!sidebarCatalog) return map;
+  if (sidebarCatalog instanceof Map) {
+    for (const [k, v] of sidebarCatalog.entries()) {
+      if (k && v) map.set(k, v);
+    }
+    return map;
+  }
+  if (Array.isArray(sidebarCatalog)) {
+    for (const entry of sidebarCatalog) {
+      if (entry?.id && !map.has(entry.id)) map.set(entry.id, entry);
+    }
+    return map;
+  }
+  if (typeof sidebarCatalog === "object") {
+    for (const [k, v] of Object.entries(sidebarCatalog)) {
+      if (k && v) map.set(k, v);
+    }
+  }
+  return map;
 }
 
 function resolveKnownConversationTitle(cid, config, sidebarCatalog) {
   if (!cid) return "";
-  const catTitle = cleanGeminiTitle(sidebarCatalog?.[cid]?.title || "");
+  const catEntry = lookupSidebarCatalogEntry(sidebarCatalog, cid);
+  const catTitle = cleanGeminiTitle(catEntry?.title || "");
   if (catTitle && !isPlaceholderConversationTitle(catTitle)) return catTitle;
   const target = Array.isArray(config?.targets) ? config.targets.find((t) => t?.id === cid) : null;
   const targetTitle = cleanGeminiTitle(target?.title || "");
@@ -1113,10 +1172,11 @@ async function runPatrolTick() {
       break;
     }
 
+    const sidebarCatalogMap = indexSidebarCatalogById(sidebarCatalog);
     for (const target of watchedTargets) {
       if (activeHumanCids.has(target.id)) continue;
       if (candidates.some((c) => c.target.id === target.id)) continue;
-      const cat = sidebarCatalog?.[target.id];
+      const cat = sidebarCatalogMap.get(target.id);
       const nativeStatus = cat?.nativeStatus || "";
       const lastVisit = patrolRuntime.visitedAtByConv[target.id] || 0;
       const elapsed = now - lastVisit;
@@ -2507,11 +2567,18 @@ async function getSidebarCatalog() {
   return list.slice(0, maxSidebarCatalogEntries);
 }
 
+let lastActiveTabSidebarSyncAt = 0;
+
 function upsertSidebarCatalog(items, options = {}) {
   if (!Array.isArray(items) || items.length === 0) return Promise.resolve({ ok: false, count: 0 });
-  const partialScan = options.partialScan === true;
+  const fromRpc = options.fromRpc === true;
+  const preserveOrder = options.preserveOrder === true || fromRpc;
+  const partialScan = options.partialScan === true || preserveOrder;
   const exhaustiveScan = options.exhaustiveScan === true && !partialScan;
   const observedAt = Number.isFinite(options.observedAt) ? options.observedAt : Date.now();
+  if (options.fromActiveTab === true && !preserveOrder) {
+    lastActiveTabSidebarSyncAt = Math.max(lastActiveTabSidebarSyncAt, observedAt);
+  }
   return enqueueSidebarCatalogOp(async () => {
     const data = await chrome.storage.local.get([
       sidebarCatalogKey,
@@ -2549,13 +2616,26 @@ function upsertSidebarCatalog(items, options = {}) {
       freshIds.add(id);
       const prev = map[id];
       const nextUrl = normalizeTargetUrl(item.url || prev?.url, id);
-      const nextIndex = Number.isInteger(item.sidebarIndex) && item.sidebarIndex >= 0
-        ? item.sidebarIndex
-        : (partialScan && Number.isInteger(prev?.sidebarIndex) ? prev.sidebarIndex : i);
-      const nextPinned = item.nativePinned === true;
-      const nextStatus = normalizeNativeStatus(item.nativeStatus);
-      const nextActiveDom = item.isActiveDom === true;
-      const nextSeenAt = now - nextIndex;
+      const nextIndex = preserveOrder
+        ? (Number.isInteger(prev?.sidebarIndex) ? prev.sidebarIndex : null)
+        : (Number.isInteger(item.sidebarIndex) && item.sidebarIndex >= 0
+          ? item.sidebarIndex
+          : (partialScan && Number.isInteger(prev?.sidebarIndex) ? prev.sidebarIndex : i));
+      const nextPinned = fromRpc
+        ? (prev ? prev.nativePinned === true : item.nativePinned === true)
+        : (preserveOrder && prev ? prev.nativePinned === true : item.nativePinned === true);
+      const nextStatus = fromRpc
+        ? normalizeNativeStatus(prev?.nativeStatus)
+        : (preserveOrder && prev && !item.nativeStatus ? normalizeNativeStatus(prev.nativeStatus) : normalizeNativeStatus(item.nativeStatus));
+      const nextActiveDom = preserveOrder && prev
+        ? prev.isActiveDom === true
+        : item.isActiveDom === true;
+      const nextInLatestScan = preserveOrder && prev
+        ? prev.inLatestScan === true
+        : !fromRpc;
+      const nextSeenAt = preserveOrder && Number.isFinite(prev?.seenAt) && prev.seenAt > 0
+        ? prev.seenAt
+        : (Number.isInteger(nextIndex) ? now - nextIndex : now - (10000 + i));
 
       normalizedForIdb.push({
         id,
@@ -2574,8 +2654,8 @@ function upsertSidebarCatalog(items, options = {}) {
         (prev.nativePinned === true) !== nextPinned ||
         normalizeNativeStatus(prev.nativeStatus) !== nextStatus ||
         (prev.isActiveDom === true) !== nextActiveDom ||
-        prev.inLatestScan !== true ||
-        Math.abs((prev.seenAt || 0) - nextSeenAt) > 60_000;
+        (prev.inLatestScan === true) !== nextInLatestScan ||
+        (!preserveOrder && Math.abs((prev.seenAt || 0) - nextSeenAt) > 60_000);
       if (changed) {
         map[id] = {
           id,
@@ -2585,7 +2665,7 @@ function upsertSidebarCatalog(items, options = {}) {
           nativePinned: nextPinned,
           nativeStatus: nextStatus,
           isActiveDom: nextActiveDom,
-          inLatestScan: true,
+          inLatestScan: nextInLatestScan,
           firstSeenAt: (Number.isFinite(prev?.firstSeenAt) && prev.firstSeenAt > 0)
             ? prev.firstSeenAt
             : ((Number.isFinite(prev?.seenAt) && prev.seenAt > 0) ? prev.seenAt : nextSeenAt),
@@ -2631,6 +2711,35 @@ function upsertSidebarCatalog(items, options = {}) {
         if (cfg.targets.length !== beforeTargets) {
           await chrome.storage.local.set({ [autoApprovalConfigKey]: cfg });
         }
+      }
+    }
+
+    // Self-heal config.targets and archivedTitle from fresh sidebar titles
+    if (freshIds.size > 0) {
+      const cfg = normalizeAutoApprovalConfig(data[autoApprovalConfigKey]);
+      let targetsHealed = false;
+      for (const target of cfg.targets) {
+        const entry = map[target.id];
+        if (!entry?.title) continue;
+        if (isPlaceholderConversationTitle(target.title) || (!preserveOrder && entry.inLatestScan && target.title !== entry.title)) {
+          target.title = entry.title;
+          targetsHealed = true;
+        }
+      }
+      if (targetsHealed) {
+        await chrome.storage.local.set({ [autoApprovalConfigKey]: cfg });
+      }
+      let taxonomyHealed = false;
+      for (const cid of freshIds) {
+        const tax = taxonomyMap[cid];
+        const entry = map[cid];
+        if (tax && entry?.title && isPlaceholderConversationTitle(tax.archivedTitle)) {
+          taxonomyMap[cid] = { ...tax, archivedTitle: entry.title };
+          taxonomyHealed = true;
+        }
+      }
+      if (taxonomyHealed) {
+        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomyMap });
       }
     }
 
@@ -2693,15 +2802,14 @@ async function handleObservedRpcResponse(rawText, observedAt = Date.now()) {
 
   if (extracted.sidebarItems.length > 0) {
     const res = await upsertSidebarCatalog(
-      extracted.sidebarItems.map((item, idx) => ({
+      extracted.sidebarItems.map((item) => ({
         id: item.id,
         url: normalizeTargetUrl("", item.id),
         title: item.title,
-        sidebarIndex: idx,
         nativePinned: item.nativePinned === true,
         nativeStatus: ""
       })),
-      { partialScan: true, observedAt }
+      { partialScan: true, fromRpc: true, observedAt }
     );
     sidebarUpdated = res?.updated || 0;
   }
@@ -3105,11 +3213,17 @@ async function autoApprovalPanelState(options = {}) {
     }
   }
 
+  const sidebarCatalogMap = indexSidebarCatalogById(sidebarCatalog);
   let configChanged = false;
   for (const target of config.targets) {
+    const cat = sidebarCatalogMap.get(target.id);
     const open = openByConv.get(target.id);
-    if (open && open.reliableTitle && open.title && target.title !== open.title) {
-      target.title = open.title;
+    const bestTitle =
+      (cat?.inLatestScan && cat.title && !isPlaceholderConversationTitle(cat.title) ? cat.title : "") ||
+      (open && open.reliableTitle && open.title && !isPlaceholderConversationTitle(open.title) ? open.title : "") ||
+      (cat?.title && !isPlaceholderConversationTitle(cat.title) ? cat.title : "");
+    if (bestTitle && (isPlaceholderConversationTitle(target.title) || target.title !== bestTitle)) {
+      target.title = bestTitle;
       configChanged = true;
     }
   }
@@ -3142,7 +3256,7 @@ async function autoApprovalPanelState(options = {}) {
   const nowTs = Date.now();
   for (const wid of watchedSet) {
     if (wid === focusedId) continue;
-    const st = sidebarCatalog?.[wid]?.nativeStatus || "";
+    const st = sidebarCatalogMap.get(wid)?.nativeStatus || "";
     if (st === "attention") attentionWatchedCount += 1;
     if (st === "running" || (patrolRuntime.hotUntilByConv[wid] || 0) > nowTs) hotWatchedCount += 1;
   }
@@ -3210,6 +3324,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (cid in deletedMap) return { ok: false, deleted: true };
         await recordIngestAndNotify("conversation_snapshot", {
           ...snap,
+          title: cleanGeminiTitle(snap.title || ""),
           conversationId: cid,
           url: normalizeTargetUrl(snap.url || message.url || sender.tab?.url || "", cid)
         }, { conversationId: cid, turnCount: snap.turnCount || 0 });
@@ -3219,9 +3334,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return await handleObservedRpcResponse(message.text, message.observedAt);
       }
       if (message.type === "sidebar-conversations") {
+        const isPatrolSender = typeof sender.tab?.id === "number" && sender.tab.id === patrolRuntime.patrolTabId;
+        const fromActiveTab = Boolean(sender.tab?.active) || message.fromActivePage === true;
+        const recentActiveSync = (Date.now() - lastActiveTabSidebarSyncAt) < 90_000;
+        const preserveOrder = !fromActiveTab && message.exhaustiveScan !== true && (isPatrolSender || recentActiveSync);
         return await upsertSidebarCatalog(message.items, {
           partialScan: message.partialScan === true,
           exhaustiveScan: message.exhaustiveScan === true,
+          fromActiveTab,
+          preserveOrder,
           observedAt: message.observedAt
         });
       }
@@ -3807,6 +3928,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
 chrome.tabs.onActivated.addListener((activeInfo) => {
   broadcastRealtimeSync("tab_activated", { tabId: activeInfo?.tabId ?? null });
+  if (typeof activeInfo?.tabId === "number") {
+    void chrome.tabs.get(activeInfo.tabId).then((tab) => {
+      if (tab && isGeminiOriginUrl(tab.url || "")) {
+        return chrome.tabs.sendMessage(tab.id, {
+          source: "gemini-auto-approval",
+          type: "scan-sidebar-now"
+        }).catch(() => {});
+      }
+    }).catch(() => {});
+  }
   if (Date.now() < suppressActivatedReconcileUntil) return;
   void (async () => {
     const config = await getAutoApprovalConfig();

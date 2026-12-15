@@ -3,6 +3,7 @@
 
 import {
   buildFts5MatchExpressions,
+  cleanConversationTitleString,
   normalizeSearchText,
   parseSearchQuery,
   quickHash,
@@ -164,6 +165,23 @@ export class GeminiSqliteEngine {
       this.db.exec("ALTER TABLE conversation_taxonomy ADD COLUMN archived_at INTEGER;");
     }
 
+    // Self-heal legacy placeholder titles ("Google Gemini" / "Gemini") without touching turns or metadata
+    try {
+      const badRows = this.db.selectObjects(
+        "SELECT id, title FROM conversations WHERE title != '' AND (LOWER(TRIM(title)) IN ('google gemini', 'gemini', '新しいチャット', 'new chat', '無題のチャット', '無題の会話') OR title LIKE '% - Google Gemini')"
+      );
+      for (const r of badRows) {
+        const cleaned = cleanConversationTitleString(r.title, 200);
+        if (cleaned !== r.title) {
+          this.db.exec({
+            sql: "UPDATE conversations SET title = ? WHERE id = ?",
+            bind: [cleaned, r.id]
+          });
+          this._reindexConversationHeader(r.id);
+        }
+      }
+    } catch {}
+
     const now = Date.now();
     this.db.exec({
       sql: "INSERT OR REPLACE INTO db_meta(key, value, updated_at) VALUES (?, ?, ?)",
@@ -289,7 +307,7 @@ export class GeminiSqliteEngine {
         const item = items[i];
         if (!item || typeof item !== "object" || !item.id) continue;
         const id = cleanString(item.id, 128);
-        const title = cleanString(item.title, 200);
+        const title = cleanConversationTitleString(item.title, 200);
         if (!id || !title) continue;
         freshIds.add(id);
 
@@ -381,7 +399,9 @@ export class GeminiSqliteEngine {
       );
 
       const url = cleanString(snapshot.url || prev?.url || `https://gemini.google.com/app/${convId}`, 320);
-      const title = cleanString(snapshot.title || prev?.title || "", 200);
+      const cleanedIncomingTitle = cleanConversationTitleString(snapshot.title || "", 200);
+      const cleanedPrevTitle = cleanConversationTitleString(prev?.title || "", 200);
+      const title = cleanedIncomingTitle || cleanedPrevTitle || "";
 
       // Guard against overwriting rich indexed content with a tiny hydration fragment
       const incomingChars = Number.isFinite(snapshot.charCount)
@@ -597,7 +617,7 @@ export class GeminiSqliteEngine {
     const pinned = taxonomy.pinned === true ? 1 : 0;
     const archived = taxonomy.archived === true ? 1 : 0;
     const archivedAt = archived ? (Number.isFinite(taxonomy.archivedAt) ? taxonomy.archivedAt : now) : null;
-    const archivedTitle = cleanString(taxonomy.archivedTitle || "", 200);
+    const archivedTitle = cleanConversationTitleString(taxonomy.archivedTitle || "", 200);
     const archivedUrl = cleanString(taxonomy.archivedUrl || `https://gemini.google.com/app/${cid}`, 320);
     const category = cleanString(taxonomy.category || "auto", 32);
     const tags = JSON.stringify(uniqueStrings(taxonomy.tags || [], 12, 32));
@@ -1030,14 +1050,15 @@ export class GeminiSqliteEngine {
 
   getConversationSummaryMap() {
     const rows = this.db.selectObjects(
-      `SELECT id, turn_count, char_count, code_langs, attachments, has_canvas,
+      `SELECT id, title, turn_count, char_count, code_langs, attachments, has_canvas,
               last_user_preview, last_model_preview, first_seen_at, last_synced_at
        FROM conversations
-       WHERE deleted_at IS NULL AND (turn_count > 0 OR char_count > 0 OR last_user_preview != '' OR first_seen_at > 0)`
+       WHERE deleted_at IS NULL AND (turn_count > 0 OR char_count > 0 OR last_user_preview != '' OR first_seen_at > 0 OR title != '')`
     );
     const out = {};
     for (const r of rows) {
       out[r.id] = {
+        title: cleanConversationTitleString(r.title || "", 200),
         turnCount: r.turn_count || 0,
         charCount: r.char_count || 0,
         codeLangs: r.code_langs ? r.code_langs.split(",").filter(Boolean) : [],
@@ -1172,7 +1193,7 @@ export class GeminiSqliteEngine {
                 last_model_preview = CASE WHEN excluded.last_model_preview != '' THEN excluded.last_model_preview ELSE conversations.last_model_preview END,
                 last_synced_at = MAX(conversations.last_synced_at, excluded.last_synced_at)`,
             bind: [
-              c.id, c.url || `https://gemini.google.com/app/${c.id}`, c.title || "",
+              c.id, c.url || `https://gemini.google.com/app/${c.id}`, cleanConversationTitleString(c.title || "", 200),
               c.sidebar_index ?? null, c.in_official_list ? 1 : 0, c.native_pinned ? 1 : 0,
               c.native_status || "", c.is_active_dom ? 1 : 0, c.turn_count || 0, c.char_count || 0,
               c.code_langs || "", c.attachments || "[]", c.has_canvas ? 1 : 0,
