@@ -6791,3 +6791,138 @@ body {
   color: #6ee7b7;
   border: 1px solid color-mix(in srgb, #34d399 30%, transparent);
 }
+
+/* =====================================================================
+   v4.17.0: Status-First Unclippable Task Row Layout & Pulse Animation Stage
+   ===================================================================== */
+
+/* Eliminate implicit auto-track CSS Grid min-content expansion on task items */
+.g-conv-item {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.g-conv-pill.is-dense-row,
+.g-conv-pill.is-dense-row.is-pure-row,
+.g-square-panel.is-lower .g-conv-pill.is-dense-row.is-pure-row.is-related-unified {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.g-dense-main-row {
+  display: flex !important;
+  align-items: center !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+/* Flex button shrinks cleanly (width: 0 + flex: 1 1 0%) so right badges stay inside row */
+.g-dense-main-row > .g-conv-btn {
+  flex: 1 1 0% !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  overflow: hidden !important;
+  box-sizing: border-box !important;
+}
+
+/* Title always yields horizontal space to right-side status icons & badges */
+.g-dense-main-row .g-dense-title {
+  flex: 1 1 0% !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-active .g-dense-title,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-current-tab .g-dense-title,
+#panel-watch.is-wrap-titles .g-dense-title {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Dedicated right-side status cluster: NEVER shrinks, NEVER clips animations */
+.g-dense-status-cluster {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 5px !important;
+  margin-left: auto !important;
+  padding: 2px 3px 2px 4px !important;
+  overflow: visible !important;
+  white-space: nowrap !important;
+}
+
+.g-dense-status-cluster > *,
+.g-related-reason-chip,
+.g-row-hover-actions {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
+}
+
+.g-related-reason-chip {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Reserved 14x14 stage so running pulse animation & halo never clip against row bounds */
+.g-native-badge.is-running,
+.g-native-badge.is-unread {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.g-native-badge.is-running {
+  font-size: 9px;
+  text-shadow: 0 0 6px color-mix(in srgb, var(--g-accent) 65%, transparent);
+  animation: gNativePulse 1.35s ease-in-out infinite;
+}
+
+/* Lower dock header: ensure long active task titles never push or clip Turbo/Archive pills */
+.g-dock-sheet-head {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.g-dock-sheet-title-wrap {
+  flex: 1 1 0% !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+}
+
+.g-dock-sheet-title {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g-dock-sheet-actions {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

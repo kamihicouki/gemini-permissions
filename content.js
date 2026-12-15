@@ -159,29 +159,58 @@
     }
   }
 
+  function hasRenderedTurnsInMain() {
+    const root = document.querySelector("main, [role='main'], chat-window");
+    if (!root) return false;
+    return Boolean(root.querySelector(bodyTurnSel));
+  }
+
   function onUrlChanged() {
     lastObservedHref = location.href;
     lastStatus = undefined;
     const now = Date.now();
     const nowCid = extractConversationId(location.href);
     if (nowCid) {
-      activeConvEntryWatch = { cid: nowCid, enteredAt: now };
+      const sbNow = extractSidebarConversations();
+      const navRoot = document.querySelector(sidebarNavSelector);
+      const scrollEl = findSidebarScrollContainer(navRoot);
+      const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+      activeConvEntryWatch = {
+        cid: nowCid,
+        enteredAt: now,
+        hadTurns: hasRenderedTurnsInMain(),
+        wasInTopSidebar: Boolean(unScrolled && sbNow.some((x) => x.id === nowCid))
+      };
       scheduleNotFoundCheckForConversation(nowCid);
     } else if (
       isRootGeminiAppLocation() &&
       activeConvEntryWatch.cid &&
-      (now - activeConvEntryWatch.enteredAt < 7500) &&
-      (now - lastUserNewChatClickAt > 4000) &&
+      (now - activeConvEntryWatch.enteredAt < 3200) &&
+      (now - lastUserNewChatClickAt > 4500) &&
+      (now - lastUserHistoryNavAt > 4500) &&
       !isPatrolWorkerTab
     ) {
-      const bouncedCid = activeConvEntryWatch.cid;
+      const watchSnap = { ...activeConvEntryWatch };
+      const bouncedCid = watchSnap.cid;
       setTimeout(() => {
         if (reportedDeletedConvIds.has(bouncedCid)) return;
         if (!isRootGeminiAppLocation()) return;
-        if (Date.now() - lastUserNewChatClickAt <= 4000) return;
+        if (Date.now() - lastUserNewChatClickAt <= 4500) return;
+        if (Date.now() - lastUserHistoryNavAt <= 4500) return;
+        const hasBanner = hasDeletedOrNotFoundBanner();
         const sb = extractSidebarConversations();
-        const absentFromLoadedSidebar = sb.length > 0 && !sb.some((x) => x.id === bouncedCid);
-        if (absentFromLoadedSidebar || hasDeletedOrNotFoundBanner()) {
+        const navRoot = document.querySelector(sidebarNavSelector);
+        const scrollEl = findSidebarScrollContainer(navRoot);
+        const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+        const vanishedFromTopSidebar = Boolean(
+          !watchSnap.hadTurns &&
+          watchSnap.wasInTopSidebar &&
+          unScrolled &&
+          sb.length > 0 &&
+          !sb.some((x) => x.id === bouncedCid)
+        );
+        const explicitlyArmed = (pendingDeleteArmedMap.get(bouncedCid) || 0) > Date.now();
+        if (hasBanner || explicitlyArmed || vanishedFromTopSidebar) {
           reportConversationDeletedToBackground(bouncedCid, "not-found-redirect");
         }
       }, 380);
@@ -189,7 +218,7 @@
     syncObserver(true);
     scheduleReport();
     scheduleResourceScan(400);
-    scheduleSidebarCatalogScan(120);
+    scheduleSidebarCatalogScan(60);
     ensureConversationContentObserver();
   }
 
@@ -839,18 +868,25 @@
   function reportNotebookMembershipToBackground(cidRaw, inNotebook, reason = "menu") {
     const cid = extractConversationId(cidRaw || location.href);
     if (!cid) return;
+    const desired = Boolean(inNotebook);
     const prev = reportedNotebookState.get(cid);
-    if (prev === Boolean(inNotebook)) return;
-    reportedNotebookState.set(cid, Boolean(inNotebook));
+    if (prev === desired) return;
+    reportedNotebookState.set(cid, desired);
     void chrome.runtime.sendMessage({
       source: "gemini-auto-approval-content",
       type: "notebook-membership",
       id: cid,
       url: location.href,
-      inNotebook: Boolean(inNotebook),
+      inNotebook: desired,
       reason
+    }).then((res) => {
+      if (!res?.ok && reportedNotebookState.get(cid) === desired) {
+        reportedNotebookState.delete(cid);
+      }
     }).catch(() => {
-      reportedNotebookState.delete(cid);
+      if (reportedNotebookState.get(cid) === desired) {
+        reportedNotebookState.delete(cid);
+      }
     });
   }
 
@@ -890,11 +926,19 @@
   let activeDeleteCountdown = null;
   let lastActionMenuTarget = { cid: "", source: "", at: 0 };
   let lastUserNewChatClickAt = 0;
+  let lastUserHistoryNavAt = 0;
+  const pendingDeleteArmedMap = new Map();
   let activeConvEntryWatch = {
     cid: extractConversationId(location.href),
-    enteredAt: Date.now()
+    enteredAt: Date.now(),
+    hadTurns: false,
+    wasInTopSidebar: false
   };
   const reportedDeletedConvIds = new Set();
+
+  window.addEventListener("popstate", () => {
+    lastUserHistoryNavAt = Date.now();
+  });
 
   function getDeleteAssistConfig() {
     const da = autoApprovalConfig?.deleteAssist;
@@ -999,6 +1043,9 @@
     const activeCidBefore = extractConversationId(location.href);
     const menuCid = (Date.now() - lastActionMenuTarget.at < 60_000) ? lastActionMenuTarget.cid : "";
     const primaryCid = hintCid || menuCid || activeCidBefore;
+    if (primaryCid) {
+      pendingDeleteArmedMap.set(primaryCid, Date.now() + 15_000);
+    }
     const sidebarBefore = extractSidebarConversations();
     const sidebarIdsBefore = new Set(sidebarBefore.map((x) => x.id));
     let settled = false;
@@ -2241,11 +2288,6 @@
     const lastUserPreview = userTurns.length ? userTurns[userTurns.length - 1].text.slice(0, 220) : "";
     const lastModelPreview = modelTurns.length ? modelTurns[modelTurns.length - 1].text.slice(0, 220) : "";
 
-    const joined = turns.map((t) => t.text).join(" \n ").trim();
-    const legacyBodyText = joined.length <= MAX_BODY_CHARS
-      ? joined
-      : `${joined.slice(0, BODY_HEAD_CHARS).trimEnd()} … ${joined.slice(joined.length - BODY_TAIL_CHARS).trimStart()}`;
-
     return {
       title: resolveCurrentConversationTitle(cid),
       turns,
@@ -2255,9 +2297,24 @@
       attachments: Array.from(allAttachments).slice(0, 16),
       hasCanvas,
       lastUserPreview,
-      lastModelPreview,
-      legacyBodyText
+      lastModelPreview
     };
+  }
+
+  function getEarliestServerTimestampForConv(cid) {
+    if (!cid || !msgTsStore || typeof msgTsStore !== "object") return 0;
+    const rec = msgTsStore[cid];
+    if (!rec || typeof rec !== "object") return 0;
+    let minTs = 0;
+    for (const bucket of [rec.byTurnId, rec.byTextKey]) {
+      if (!bucket || typeof bucket !== "object") continue;
+      for (const v of Object.values(bucket)) {
+        if (Number.isFinite(v) && v > 0 && (minTs === 0 || v < minTs)) {
+          minTs = v;
+        }
+      }
+    }
+    return minTs;
   }
 
   function scanAndReportConversationBody(force = false, preExtractedResources = null) {
@@ -2269,10 +2326,14 @@
     if (!root) return;
 
     const structured = extractStructuredConversation(root, conversationId);
+    if (structured.turnCount > 0 && activeConvEntryWatch.cid === conversationId) {
+      activeConvEntryWatch.hadTurns = true;
+    }
     if (structured.charCount < 4) return;
 
+    const serverStartedAt = getEarliestServerTimestampForConv(conversationId);
     const deepFp = quickBodyHash(
-      `${structured.title}|${structured.turnCount}|${structured.charCount}|${structured.codeLangs.join(",")}|${structured.attachments.join(",")}|${structured.hasCanvas ? 1 : 0}|${structured.turns.map((t) => t.contentHash).join(",")}`
+      `${structured.title}|${structured.turnCount}|${structured.charCount}|${serverStartedAt}|${structured.codeLangs.join(",")}|${structured.attachments.join(",")}|${structured.hasCanvas ? 1 : 0}|${structured.turns.map((t) => t.contentHash).join(",")}`
     );
 
     if (force || lastDeepSnapshotFingerprints.get(conversationId) !== deepFp) {
@@ -2290,6 +2351,7 @@
           conversationId,
           url,
           title: structured.title,
+          startedAt: serverStartedAt || 0,
           turns: structured.turns,
           turnCount: structured.turnCount,
           charCount: structured.charCount,
@@ -2311,32 +2373,6 @@
         }
       });
     }
-
-    // Legacy compact body update for backward compatibility
-    const text = structured.legacyBodyText;
-    const fp = quickBodyHash(text);
-    if (!force && lastBodyFingerprints.get(conversationId) === fp) return;
-    lastBodyFingerprints.set(conversationId, fp);
-    if (lastBodyFingerprints.size > 40) {
-      lastBodyFingerprints.delete(lastBodyFingerprints.keys().next().value);
-    }
-
-    void chrome.runtime.sendMessage({
-      source: "gemini-auto-approval-content",
-      type: "conversation-body",
-      url,
-      conversationId,
-      text,
-      charCount: structured.charCount
-    }).then((res) => {
-      if (!res?.ok && lastBodyFingerprints.get(conversationId) === fp) {
-        lastBodyFingerprints.delete(conversationId);
-      }
-    }).catch(() => {
-      if (lastBodyFingerprints.get(conversationId) === fp) {
-        lastBodyFingerprints.delete(conversationId);
-      }
-    });
   }
 
   let lastSidebarCatalogFp = "";
@@ -3825,10 +3861,24 @@
           }
         }
         const isRootApp = isRootGeminiAppLocation();
-        const userClickedNewChat = (Date.now() - lastUserNewChatClickAt) <= 4500;
+        const userClickedNewChat = (Date.now() - lastUserNewChatClickAt) <= 4500 || (Date.now() - lastUserHistoryNavAt) <= 4500;
         const inSidebar = Boolean(targetCid && sb.some((x) => x.id === targetCid));
         const hasBanner = hasDeletedOrNotFoundBanner();
-        if (targetCid && isRootApp && !userClickedNewChat && ((sb.length > 0 && !inSidebar) || hasBanner)) {
+        const explicitlyArmed = Boolean(targetCid && (pendingDeleteArmedMap.get(targetCid) || 0) > Date.now());
+        const navRoot = document.querySelector(sidebarNavSelector);
+        const scrollEl = findSidebarScrollContainer(navRoot);
+        const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+        const watchedMatch = activeConvEntryWatch.cid === targetCid ? activeConvEntryWatch : null;
+        const vanishedFromTopSidebar = Boolean(
+          watchedMatch &&
+          !watchedMatch.hadTurns &&
+          watchedMatch.wasInTopSidebar &&
+          unScrolled &&
+          sb.length > 0 &&
+          !inSidebar
+        );
+        const confirmedDeleted = Boolean(hasBanner || explicitlyArmed || vanishedFromTopSidebar);
+        if (targetCid && isRootApp && !userClickedNewChat && confirmedDeleted) {
           reportedDeletedConvIds.add(targetCid);
           knownSidebarCache.delete(targetCid);
           lastSidebarCatalogFp = "";
@@ -3839,7 +3889,8 @@
           userClickedNewChat,
           sidebarLoaded: sb.length > 0,
           inSidebar,
-          hasNotFoundBanner: hasBanner
+          hasNotFoundBanner: hasBanner,
+          confirmedDeleted
         };
       })().then(respond, () => respond({ ok: false }));
       return true;

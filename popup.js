@@ -609,8 +609,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
     "autoApprovalConfig" in changes ||
     "autoApprovalHistory" in changes ||
     "geminiConversationResources" in changes ||
-    "geminiConversationBodies" in changes ||
-    "geminiSidebarCatalog" in changes
+    "geminiSidebarCatalog" in changes ||
+    "geminiTaskTaxonomy" in changes ||
+    "geminiProjects" in changes ||
+    "geminiWatchViewPrefs" in changes ||
+    "geminiDeletedConversations" in changes ||
+    "geminiNotebookConversations" in changes ||
+    "geminiQuotaState" in changes
   )) {
     queueSidebarAwareAutoApprovalRefresh();
   }
@@ -2105,14 +2110,31 @@ function groupConversations(list, groupBy) {
     return groups;
   }
   if (groupBy === "status") {
-    const active = list.filter((c) => c.watching && c.openInTab && c.approvedCount > 0);
-    const idle = list.filter((c) => c.watching && c.openInTab && c.approvedCount === 0);
-    const closed = list.filter((c) => !c.openInTab);
-    const review = list.filter((c) => !c.watching && c.openInTab);
+    const quotaState = uiState.lastPayload?.quotaState;
+    const isQuotaWaiting = (c) => Boolean(c.watching && quotaState?.limited && quotaState.draftConversations?.[c.id]?.hasDraft);
+    const attention = [];
+    const running = [];
+    const unread = [];
+    const turboIdle = [];
+    const review = [];
+    for (const c of list) {
+      if (c.nativeStatus === "attention" || isQuotaWaiting(c)) {
+        attention.push(c);
+      } else if (c.nativeStatus === "running") {
+        running.push(c);
+      } else if (c.nativeStatus === "unread") {
+        unread.push(c);
+      } else if (c.watching) {
+        turboIdle.push(c);
+      } else {
+        review.push(c);
+      }
+    }
     const groups = [];
-    if (active.length) groups.push({ key: "status:active", label: "稼働中（承認実績あり）", items: active });
-    if (idle.length) groups.push({ key: "status:idle", label: "監視待機中", items: idle });
-    if (closed.length) groups.push({ key: "status:closed", label: "タブ外", items: closed });
+    if (attention.length) groups.push({ key: "status:attention", label: "🚩 要確認・承認待ち", items: attention });
+    if (running.length) groups.push({ key: "status:running", label: "● 実行中", items: running });
+    if (unread.length) groups.push({ key: "status:unread", label: "● 未読", items: unread });
+    if (turboIdle.length) groups.push({ key: "status:watching", label: "⚡ Turbo 監視中", items: turboIdle });
     if (review.length) groups.push({ key: "status:review", label: "手動確認", items: review });
     return groups;
   }
@@ -2540,7 +2562,7 @@ function buildMergedConversations(payload) {
       resources,
       deepSummary,
       turnCount: deepSummary?.turnCount || 0,
-      bodyText: bodyEntry?.text || "",
+      bodyText: bodyEntry?.text || [deepSummary?.lastUserPreview, deepSummary?.lastModelPreview].filter(Boolean).join(" \n ") || "",
       bodyUpdatedAt: deepSummary?.updatedAt || bodyEntry?.updatedAt || 0,
       commandTexts,
       projectId,
@@ -2916,19 +2938,24 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   }
   btn.append(titleEl);
 
+  const statusCluster = document.createElement("span");
+  statusCluster.className = "g-dense-status-cluster";
+
   if (conv.nativeStatus === "attention") {
     const flag = createM3MetaIcon("flag", "is-flag", "", "", false);
-    btn.append(flag);
+    statusCluster.append(flag);
   } else if (conv.nativeStatus === "running") {
     const run = document.createElement("span");
     run.className = "g-native-badge is-running";
+    run.setAttribute("aria-label", "実行中");
     run.textContent = "●";
-    btn.append(run);
+    statusCluster.append(run);
   } else if (conv.nativeStatus === "unread") {
     const unread = document.createElement("span");
     unread.className = "g-native-badge is-unread";
+    unread.setAttribute("aria-label", "未読");
     unread.textContent = "●";
-    btn.append(unread);
+    statusCluster.append(unread);
   }
 
   const quotaState = uiState.lastPayload?.quotaState;
@@ -2937,19 +2964,23 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     const waitChip = document.createElement("span");
     waitChip.className = "g-dense-wait";
     waitChip.textContent = "⏳";
-    btn.append(waitChip);
+    statusCluster.append(waitChip);
   } else if ((conv.approvedCount || 0) > 0) {
     const cntSpan = document.createElement("span");
     cntSpan.className = "g-pure-count-badge";
     cntSpan.textContent = `✓${conv.approvedCount}`;
-    btn.append(cntSpan);
+    statusCluster.append(cntSpan);
   }
 
   if ((conv.mode || (conv.watching ? "turbo" : "review")) === "turbo") {
     const turboBadge = document.createElement("span");
     turboBadge.className = "g-pure-turbo-badge" + (masterPaused ? " is-paused" : "");
     turboBadge.textContent = "⚡";
-    btn.append(turboBadge);
+    statusCluster.append(turboBadge);
+  }
+
+  if (statusCluster.childElementCount > 0) {
+    btn.append(statusCluster);
   }
 
   const hoverActions = document.createElement("div");
@@ -5467,6 +5498,12 @@ async function initSqliteEngineClient() {
           const seeded = await sqliteUiState.client.seedLegacy(legacy);
           if (seeded?.stats) sqliteUiState.stats = seeded.stats;
           if (seeded?.summaries) sqliteUiState.summaries = seeded.summaries;
+          if (legacy.conversationBodies && Object.keys(legacy.conversationBodies).length > 0) {
+            void chrome.runtime.sendMessage({
+              source: "gemini-auto-approval-panel",
+              type: "purge-legacy-bodies"
+            }).catch(() => {});
+          }
         }
       } catch {}
     }
@@ -6278,6 +6315,9 @@ function renderRelatedTasksIntoLowerDock(targetConv, merged, projects, masterPau
     titleSpan.textContent = conv.title || "無題のタスク";
     btn.append(titleSpan);
 
+    const statusCluster = document.createElement("span");
+    statusCluster.className = "g-dense-status-cluster";
+
     if (!sameProject) {
       if (sharedTags.length > 0) {
         const reasonChip = document.createElement("span");
@@ -6285,7 +6325,7 @@ function renderRelatedTasksIntoLowerDock(targetConv, merged, projects, masterPau
         reasonChip.textContent = `#${sharedTags[0]}${sharedTags.length > 1 ? ` +${sharedTags.length - 1}` : ""}`;
         reasonChip.dataset.tipTitle = "共通タグによる関連";
         reasonChip.dataset.tipSub = `共通タグ: ${sharedTags.map((t) => "#" + t).join(", ")}`;
-        btn.append(reasonChip);
+        statusCluster.append(reasonChip);
       } else if (sameRepo) {
         const repoShort = conv.resources?.primaryRepo?.shortName || "repo";
         const reasonChip = document.createElement("span");
@@ -6293,22 +6333,43 @@ function renderRelatedTasksIntoLowerDock(targetConv, merged, projects, masterPau
         reasonChip.textContent = `📦 ${repoShort}`;
         reasonChip.dataset.tipTitle = "同一リポジトリによる関連";
         reasonChip.dataset.tipSub = conv.resources?.primaryRepo?.label || repoShort;
-        btn.append(reasonChip);
+        statusCluster.append(reasonChip);
       }
+    }
+
+    if (conv.nativeStatus === "attention") {
+      const flag = createM3MetaIcon("flag", "is-flag", "", "", false);
+      statusCluster.append(flag);
+    } else if (conv.nativeStatus === "running") {
+      const run = document.createElement("span");
+      run.className = "g-native-badge is-running";
+      run.setAttribute("aria-label", "実行中");
+      run.textContent = "●";
+      statusCluster.append(run);
+    } else if (conv.nativeStatus === "unread") {
+      const unread = document.createElement("span");
+      unread.className = "g-native-badge is-unread";
+      unread.setAttribute("aria-label", "未読");
+      unread.textContent = "●";
+      statusCluster.append(unread);
     }
 
     if ((conv.approvedCount || 0) > 0) {
       const cnt = document.createElement("span");
       cnt.className = "g-pure-count-badge";
       cnt.textContent = `✓${conv.approvedCount}`;
-      btn.append(cnt);
+      statusCluster.append(cnt);
     }
 
     if ((conv.mode || (conv.watching ? "turbo" : "review")) === "turbo") {
       const turbo = document.createElement("span");
       turbo.className = "g-pure-turbo-badge" + (masterPaused ? " is-paused" : "");
       turbo.textContent = "⚡";
-      btn.append(turbo);
+      statusCluster.append(turbo);
+    }
+
+    if (statusCluster.childElementCount > 0) {
+      btn.append(statusCluster);
     }
 
     btn.addEventListener("click", async () => {

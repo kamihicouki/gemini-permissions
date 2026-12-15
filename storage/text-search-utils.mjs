@@ -585,7 +585,12 @@ export function extractBatchexecuteData(rawText) {
 
   const conversationTurns = [];
   for (const [cid, turns] of turnsByConv.entries()) {
-    conversationTurns.push({ conversationId: cid, turns });
+    const validTs = turns
+      .map((t) => t?.timestampMs)
+      .filter((ts) => Number.isFinite(ts) && ts > 0);
+    const startedAt = validTs.length > 0 ? Math.min(...validTs) : 0;
+    const latestTurnAt = validTs.length > 0 ? Math.max(...validTs) : 0;
+    conversationTurns.push({ conversationId: cid, turns, startedAt, latestTurnAt });
   }
 
   return {

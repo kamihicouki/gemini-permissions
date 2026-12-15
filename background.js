@@ -149,7 +149,7 @@ function isGeminiTaskUrl(value) {
 function isGeminiAppUrl(value) {
   if (!isGeminiOriginUrl(value)) return false;
   const url = new URL(value);
-  return /^(?:\/u\/\d+)?\/app(?:\/|$)/.test(url.pathname);
+  return /^(?:\/u\/\d+)?\/(?:app|gem|notebook|notebooks)(?:\/|$)/.test(url.pathname);
 }
 
 function isTrustedGeminiTaskSender(sender, messageUrl) {
@@ -194,7 +194,14 @@ async function ensureMainWorldPageBridgeRegistered() {
       },
       {
         id: appRootContentScriptId,
-        matches: ["https://gemini.google.com/app", "https://gemini.google.com/u/*/app"],
+        matches: [
+          "https://gemini.google.com/app",
+          "https://gemini.google.com/u/*/app",
+          "https://gemini.google.com/gem/*",
+          "https://gemini.google.com/u/*/gem/*",
+          "https://gemini.google.com/notebook*",
+          "https://gemini.google.com/u/*/notebook*"
+        ],
         js: ["content.js"],
         runAt: "document_idle",
         persistAcrossSessions: true
@@ -2636,6 +2643,15 @@ function upsertSidebarCatalog(items, options = {}) {
       const nextSeenAt = preserveOrder && Number.isFinite(prev?.seenAt) && prev.seenAt > 0
         ? prev.seenAt
         : (Number.isInteger(nextIndex) ? now - nextIndex : now - (10000 + i));
+      const serverTsCandidates = [item.startedAt, item.serverUpdatedAt]
+        .filter((v) => Number.isFinite(v) && v > 0);
+      const serverCandidateTs = serverTsCandidates.length > 0 ? Math.min(...serverTsCandidates) : 0;
+      const prevFirstSeen = (Number.isFinite(prev?.firstSeenAt) && prev.firstSeenAt > 0)
+        ? prev.firstSeenAt
+        : ((Number.isFinite(prev?.seenAt) && prev.seenAt > 0) ? prev.seenAt : 0);
+      const nextFirstSeenAt = serverCandidateTs > 0
+        ? (prevFirstSeen > 0 ? Math.min(prevFirstSeen, serverCandidateTs) : serverCandidateTs)
+        : (prevFirstSeen > 0 ? prevFirstSeen : nextSeenAt);
 
       normalizedForIdb.push({
         id,
@@ -2644,7 +2660,8 @@ function upsertSidebarCatalog(items, options = {}) {
         sidebarIndex: nextIndex,
         nativePinned: nextPinned,
         nativeStatus: nextStatus,
-        isActiveDom: nextActiveDom
+        isActiveDom: nextActiveDom,
+        firstSeenAt: nextFirstSeenAt
       });
 
       const changed = !prev ||
@@ -2655,6 +2672,7 @@ function upsertSidebarCatalog(items, options = {}) {
         normalizeNativeStatus(prev.nativeStatus) !== nextStatus ||
         (prev.isActiveDom === true) !== nextActiveDom ||
         (prev.inLatestScan === true) !== nextInLatestScan ||
+        prev.firstSeenAt !== nextFirstSeenAt ||
         (!preserveOrder && Math.abs((prev.seenAt || 0) - nextSeenAt) > 60_000);
       if (changed) {
         map[id] = {
@@ -2666,9 +2684,7 @@ function upsertSidebarCatalog(items, options = {}) {
           nativeStatus: nextStatus,
           isActiveDom: nextActiveDom,
           inLatestScan: nextInLatestScan,
-          firstSeenAt: (Number.isFinite(prev?.firstSeenAt) && prev.firstSeenAt > 0)
-            ? prev.firstSeenAt
-            : ((Number.isFinite(prev?.seenAt) && prev.seenAt > 0) ? prev.seenAt : nextSeenAt),
+          firstSeenAt: nextFirstSeenAt,
           seenAt: nextSeenAt
         };
         updated += 1;
@@ -2794,6 +2810,68 @@ function upsertSidebarCatalog(items, options = {}) {
   });
 }
 
+const msgTimestampsStorageKey = "geminiGravityMsgTimestampsV1";
+let msgTimestampsBackfilledOnce = false;
+
+function extractServerStartTimesFromMsgStore(rawStore) {
+  const out = {};
+  if (!rawStore || typeof rawStore !== "object") return out;
+  for (const [cidRaw, rec] of Object.entries(rawStore)) {
+    const cid = extractConversationId(cidRaw);
+    if (!cid || !rec || typeof rec !== "object") continue;
+    let minTs = 0;
+    for (const bucket of [rec.byTurnId, rec.byTextKey]) {
+      if (!bucket || typeof bucket !== "object") continue;
+      for (const v of Object.values(bucket)) {
+        if (Number.isFinite(v) && v > 0 && (minTs === 0 || v < minTs)) {
+          minTs = v;
+        }
+      }
+    }
+    if (minTs > 0) out[cid] = minTs;
+  }
+  return out;
+}
+
+function tightenCatalogStartTimesInBackground(startMap) {
+  if (!startMap || typeof startMap !== "object") return Promise.resolve(0);
+  const entries = Object.entries(startMap).filter(([cid, ts]) => cid && Number.isFinite(ts) && ts > 0);
+  if (entries.length === 0) return Promise.resolve(0);
+  return enqueueSidebarCatalogOp(async () => {
+    const data = await chrome.storage.local.get(sidebarCatalogKey);
+    const raw = data[sidebarCatalogKey];
+    if (!raw || typeof raw !== "object") return 0;
+    const map = { ...raw };
+    let changedCount = 0;
+    for (const [cid, ts] of entries) {
+      const prev = map[cid];
+      if (!prev || typeof prev !== "object") continue;
+      const cur = Number.isFinite(prev.firstSeenAt) && prev.firstSeenAt > 0 ? prev.firstSeenAt : 0;
+      if (cur === 0 || ts < cur) {
+        map[cid] = { ...prev, firstSeenAt: ts };
+        changedCount += 1;
+      }
+    }
+    if (changedCount > 0) {
+      await chrome.storage.local.set({ [sidebarCatalogKey]: map });
+    }
+    return changedCount;
+  });
+}
+
+async function backfillServerStartTimesOnce() {
+  if (msgTimestampsBackfilledOnce) return;
+  msgTimestampsBackfilledOnce = true;
+  try {
+    const data = await chrome.storage.local.get(msgTimestampsStorageKey);
+    const startMap = extractServerStartTimesFromMsgStore(data[msgTimestampsStorageKey]);
+    if (Object.keys(startMap).length > 0) {
+      await tightenCatalogStartTimesInBackground(startMap);
+      await recordIngestAndNotify("server_timestamps", { startMap }, { count: Object.keys(startMap).length });
+    }
+  } catch {}
+}
+
 async function handleObservedRpcResponse(rawText, observedAt = Date.now()) {
   if (typeof rawText !== "string" || rawText.length < 32) return { ok: false };
   const extracted = extractBatchexecuteData(rawText);
@@ -2807,19 +2885,24 @@ async function handleObservedRpcResponse(rawText, observedAt = Date.now()) {
         url: normalizeTargetUrl("", item.id),
         title: item.title,
         nativePinned: item.nativePinned === true,
-        nativeStatus: ""
+        nativeStatus: "",
+        serverUpdatedAt: Number.isFinite(item.updatedAt) && item.updatedAt > 0 ? item.updatedAt : 0
       })),
       { partialScan: true, fromRpc: true, observedAt }
     );
     sidebarUpdated = res?.updated || 0;
   }
 
+  const rpcStartMap = {};
   for (const conv of extracted.conversationTurns) {
     if (!conv?.conversationId || !Array.isArray(conv.turns) || conv.turns.length === 0) continue;
+    const startedAt = Number.isFinite(conv.startedAt) && conv.startedAt > 0 ? conv.startedAt : 0;
+    if (startedAt > 0) rpcStartMap[conv.conversationId] = startedAt;
     const normalizedTurns = conv.turns.map((t, idx) => ({
       turnIndex: idx,
       role: t.role === "user" ? "user" : "model",
       text: String(t.text || "").slice(0, 40_000),
+      timestampMs: Number.isFinite(t.timestampMs) && t.timestampMs > 0 ? t.timestampMs : 0,
       codeLangs: [],
       attachments: [],
       hasCanvas: false
@@ -2828,12 +2911,17 @@ async function handleObservedRpcResponse(rawText, observedAt = Date.now()) {
     await recordIngestAndNotify("conversation_snapshot", {
       conversationId: conv.conversationId,
       url: normalizeTargetUrl("", conv.conversationId),
+      startedAt,
       turns: normalizedTurns,
       turnCount: normalizedTurns.length,
       charCount,
       updatedAt: observedAt
     }, { conversationId: conv.conversationId, fromRpc: true });
     convsIngested += 1;
+  }
+
+  if (Object.keys(rpcStartMap).length > 0) {
+    await tightenCatalogStartTimesInBackground(rpcStartMap);
   }
 
   return { ok: true, sidebarUpdated, convsIngested };
@@ -3174,7 +3262,8 @@ function computeUsageStats(history, config) {
 }
 
 async function autoApprovalPanelState(options = {}) {
-  const includeBodies = options.includeBodies !== false;
+  void backfillServerStartTimesOnce();
+  const includeLegacyBodies = options.includeLegacyBodies === true;
   const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog, projects, deletedConversations, notebookConversations] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
@@ -3186,7 +3275,7 @@ async function autoApprovalPanelState(options = {}) {
     getTaskTaxonomy(),
     getWatchViewPrefs(),
     getConversationResources(),
-    includeBodies ? getConversationBodies() : Promise.resolve({}),
+    includeLegacyBodies ? getConversationBodies() : Promise.resolve({}),
     getSidebarCatalog(),
     getProjects(),
     getDeletedConversations(),
@@ -3296,7 +3385,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
 
   if (message?.source === "gemini-auto-approval-content") {
-    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "human-left-conversation", "rpc-observed", "wake-watched-tabs", "conversation-deleted"]);
+    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "human-left-conversation", "rpc-observed", "wake-watched-tabs", "conversation-deleted", "notebook-membership"]);
     const trusted = appLevelTypes.has(message.type)
       ? isTrustedGeminiAppSender(sender, message.url)
       : isTrustedGeminiTaskSender(sender, message.url);
@@ -3322,6 +3411,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (!cid || !snap) return { ok: false };
         const deletedMap = await getDeletedConversations();
         if (cid in deletedMap) return { ok: false, deleted: true };
+        if (Number.isFinite(snap.startedAt) && snap.startedAt > 0) {
+          void tightenCatalogStartTimesInBackground({ [cid]: snap.startedAt });
+        }
         await recordIngestAndNotify("conversation_snapshot", {
           ...snap,
           title: cleanGeminiTitle(snap.title || ""),
@@ -3408,14 +3500,23 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "get-legacy-seed-data") {
-        const [sidebarCatalog, conversationBodies, conversationResources, taskTaxonomy, deletedConversations] = await Promise.all([
+        const [sidebarCatalog, conversationBodies, conversationResources, taskTaxonomy, deletedConversations, tsData] = await Promise.all([
           getSidebarCatalog(),
           getConversationBodies(),
           getConversationResources(),
           getTaskTaxonomy(),
-          getDeletedConversations()
+          getDeletedConversations(),
+          chrome.storage.local.get(msgTimestampsStorageKey)
         ]);
-        return { sidebarCatalog, conversationBodies, conversationResources, taskTaxonomy, deletedConversations };
+        const serverStartTimes = extractServerStartTimesFromMsgStore(tsData?.[msgTimestampsStorageKey]);
+        if (Object.keys(serverStartTimes).length > 0) {
+          await tightenCatalogStartTimesInBackground(serverStartTimes);
+        }
+        return { sidebarCatalog, conversationBodies, conversationResources, taskTaxonomy, deletedConversations, serverStartTimes };
+      }
+      if (message.type === "purge-legacy-bodies") {
+        await chrome.storage.local.remove(conversationBodiesKey);
+        return { ok: true };
       }
       if (message.type === "sync-official-sidebar-now") {
         const tabs = await queryGeminiAppTabs();
@@ -3994,7 +4095,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
                   id: bouncedCid
                 }).catch(() => null);
               }
-              if (res?.ok && res.isRootApp && !res.userClickedNewChat && ((res.sidebarLoaded && !res.inSidebar) || res.hasNotFoundBanner)) {
+              if (res?.ok && res.isRootApp && !res.userClickedNewChat && (res.confirmedDeleted === true || res.hasNotFoundBanner)) {
                 await markConversationsDeleted([bouncedCid], { reason: "tab-redirected-not-found" });
               }
             } catch {}
