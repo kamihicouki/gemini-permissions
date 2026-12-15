@@ -415,3 +415,93 @@ test("v4.17.0: GeminiSqliteEngine tightens first_seen_at when earlier server sta
   engine.tightenConversationStartTimes({ conv_ts_1: trueServerStart - 86400000 });
   assert.equal(engine.getConversationSummaryMap().conv_ts_1.firstSeenAt, trueServerStart - 86400000);
 });
+
+test("v4.17.1: GeminiSqliteEngine revives falsely tombstoned live conversations (e.g. 4e10b6cfa2aa38cf) while preserving turns and FTS5 index", async () => {
+  const engine = await createTestEngine();
+  const cid = "4e10b6cfa2aa38cf";
+
+  engine.upsertSidebarSnapshot([
+    {
+      id: cid,
+      url: `https://gemini.google.com/app/${cid}`,
+      title: "Cloudflare使用量監視と安全な自動止血適用",
+      sidebarIndex: 6,
+      nativeStatus: "attention"
+    }
+  ]);
+  engine.upsertConversationSnapshot({
+    conversationId: cid,
+    title: "Cloudflare使用量監視と安全な自動止血適用",
+    turns: [
+      { turnIndex: 0, role: "user", text: "Cloudflare Workers / KV Write / DO 使用量を4時間ごとに監視して自動止血を適用" },
+      { turnIndex: 1, role: "model", text: "COST_MTD と COST_EOM_4H を集計し緊急閾値を超えた場合に安全に止血します" }
+    ],
+    turnCount: 2,
+    charCount: 112
+  });
+  engine.upsertTaxonomy(cid, {
+    pinned: false,
+    archived: false,
+    category: "ops",
+    tags: ["cloudflare", "ops"]
+  });
+
+  // Simulate an earlier false-positive deletion tombstone
+  engine.markConversationsDeleted([cid], 1765800000000);
+  assert.equal(engine.getConversationSummaryMap()[cid], undefined);
+  assert.equal(engine.search("自動止血").results.length, 0);
+
+  // Without forceRestore, passive stale caches do not resurrect deleted items
+  engine.upsertSidebarSnapshot([
+    {
+      id: cid,
+      url: `https://gemini.google.com/app/${cid}`,
+      title: "Cloudflare使用量監視および自動デ...",
+      sidebarIndex: 6,
+      nativeStatus: "attention"
+    }
+  ]);
+  assert.equal(engine.getConversationSummaryMap()[cid], undefined);
+
+  // Live official sidebar DOM observation sets forceRestore: true -> restores row + preserved turns + FTS5 hits
+  engine.upsertSidebarSnapshot([
+    {
+      id: cid,
+      url: `https://gemini.google.com/app/${cid}`,
+      title: "Cloudflare使用量監視および自動デ...",
+      sidebarIndex: 6,
+      nativeStatus: "attention",
+      forceRestore: true
+    }
+  ]);
+
+  const revived = engine.getConversationSummaryMap()[cid];
+  assert.ok(revived, "revived conversation must reappear in summary map");
+  const detail = engine.getConversationDetail(cid);
+  assert.equal(detail.in_official_list, 1);
+  assert.equal(detail.native_status, "attention");
+  assert.equal(detail.deleted_at, null);
+  assert.equal(revived.turnCount, 2, "existing indexed turns must not be lost");
+
+  const searchRes = engine.search("自動止血");
+  assert.equal(searchRes.results.length, 1, "FTS5 index for preserved turns must be restored");
+  assert.equal(searchRes.results[0].convId, cid);
+
+  // Also verify deep-snapshot forceRestore path when opened directly in foreground tab
+  engine.markConversationsDeleted([cid], 1765800050000);
+  assert.equal(engine.getConversationSummaryMap()[cid], undefined);
+
+  engine.upsertConversationSnapshot({
+    conversationId: cid,
+    forceRestore: true,
+    title: "Cloudflare使用量監視と安全な自動止血適用",
+    turns: [
+      { turnIndex: 0, role: "user", text: "Cloudflare Workers / KV Write / DO 使用量を4時間ごとに監視して自動止血を適用" },
+      { turnIndex: 1, role: "model", text: "COST_MTD と COST_EOM_4H を集計し緊急閾値を超えた場合に安全に止血します" }
+    ],
+    turnCount: 2,
+    charCount: 112
+  });
+  assert.ok(engine.getConversationSummaryMap()[cid], "deep snapshot with forceRestore must revive conversation");
+  assert.equal(engine.search("COST_EOM_4H").results.length, 1);
+});

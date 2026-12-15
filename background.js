@@ -353,6 +353,10 @@ async function activateOpenTabs() {
     if (result?.version !== installedVersion || !urlMatches) {
       throw new Error("Geminiタブの稼働バージョンを確認できません。");
     }
+    await chrome.tabs.sendMessage(tab.id, {
+      source: "gemini-auto-approval",
+      type: "force-sync-now"
+    }, { documentId: frame.documentId }).catch(() => {});
   }));
   await chrome.storage.local.set({
     lastActivated: {
@@ -1926,7 +1930,7 @@ async function handleReportDecision(message, senderTab) {
   });
 }
 
-async function applyConversationModeChange(message) {
+async function applyConversationModeChange(message, stateOpts = {}) {
   const config = await getAutoApprovalConfig();
   const id = extractConversationId(message.id || message.url);
   if (!id) throw new Error("対象の会話 ID を確認できません。");
@@ -1975,7 +1979,7 @@ async function applyConversationModeChange(message) {
     await triggerPatrolForConversation(target, config, false);
   }
   await syncWatchedEnvironment(config);
-  return await autoApprovalPanelState();
+  return await autoApprovalPanelState(stateOpts);
 }
 
 
@@ -2574,6 +2578,9 @@ async function getSidebarCatalog() {
   return list.slice(0, maxSidebarCatalogEntries);
 }
 
+const RECENT_DELETE_TOMBSTONE_GRACE_MS = 15_000;
+const RECENT_NOTEBOOK_MOVE_GRACE_MS = 5_000;
+const RECENT_MANUAL_ARCHIVE_GRACE_MS = 30_000;
 let lastActiveTabSidebarSyncAt = 0;
 
 function upsertSidebarCatalog(items, options = {}) {
@@ -2590,21 +2597,54 @@ function upsertSidebarCatalog(items, options = {}) {
     const data = await chrome.storage.local.get([
       sidebarCatalogKey,
       deletedConversationsKey,
+      notebookConversationsKey,
       taskTaxonomyKey,
       autoApprovalConfigKey
     ]);
     const raw = data[sidebarCatalogKey];
     const deletedMap = data[deletedConversationsKey] && typeof data[deletedConversationsKey] === "object"
-      ? data[deletedConversationsKey]
+      ? { ...data[deletedConversationsKey] }
+      : {};
+    const notebookMap = data[notebookConversationsKey] && typeof data[notebookConversationsKey] === "object"
+      ? { ...data[notebookConversationsKey] }
       : {};
     const taxonomyMap = data[taskTaxonomyKey] && typeof data[taskTaxonomyKey] === "object"
-      ? data[taskTaxonomyKey]
+      ? { ...data[taskTaxonomyKey] }
       : {};
     const map = raw && typeof raw === "object" ? { ...raw } : {};
     const now = observedAt;
     const freshIds = new Set();
+    const revivedDeletedIds = new Set();
+    const revivedNotebookIds = new Set();
+    const revivedArchivedIds = new Set();
     const normalizedForIdb = [];
     let updated = 0;
+
+    // v4.17.1: Conversations visibly present in the live official sidebar DOM ("すべて" list)
+    // cannot be deleted or inside a notebook. Auto-heal stale tombstones and false notebook flags.
+    if (!fromRpc) {
+      for (let i = 0; i < items.length && i < maxSidebarCatalogEntries; i++) {
+        const item = items[i];
+        if (!item || typeof item !== "object" || item.inLiveDom === false) continue;
+        const id = extractConversationId(item.id || item.url);
+        const title = cleanGeminiTitle(item.title);
+        if (!id || !title) continue;
+        if (id in deletedMap) {
+          const delAt = Number(deletedMap[id]) || 0;
+          if (delAt <= 0 || (now - delAt) >= RECENT_DELETE_TOMBSTONE_GRACE_MS) {
+            delete deletedMap[id];
+            revivedDeletedIds.add(id);
+          }
+        }
+        if (id in notebookMap) {
+          const nbAt = Number(notebookMap[id]) || 0;
+          if (nbAt <= 0 || (now - nbAt) >= RECENT_NOTEBOOK_MOVE_GRACE_MS) {
+            delete notebookMap[id];
+            revivedNotebookIds.add(id);
+          }
+        }
+      }
+    }
 
     for (const delId of Object.keys(deletedMap)) {
       if (delId in map) {
@@ -2653,6 +2693,22 @@ function upsertSidebarCatalog(items, options = {}) {
         ? (prevFirstSeen > 0 ? Math.min(prevFirstSeen, serverCandidateTs) : serverCandidateTs)
         : (prevFirstSeen > 0 ? prevFirstSeen : nextSeenAt);
 
+      if (!fromRpc && item.inLiveDom !== false && (nextStatus === "attention" || nextStatus === "running")) {
+        const tax = taxonomyMap[id];
+        if (tax?.archived === true) {
+          const archAt = Number(tax.archivedAt) || 0;
+          if (archAt <= 0 || (now - archAt) >= RECENT_MANUAL_ARCHIVE_GRACE_MS) {
+            taxonomyMap[id] = {
+              ...tax,
+              archived: false,
+              archivedAt: null,
+              archivedTitle: title || tax.archivedTitle || ""
+            };
+            revivedArchivedIds.add(id);
+          }
+        }
+      }
+
       normalizedForIdb.push({
         id,
         url: nextUrl,
@@ -2661,7 +2717,8 @@ function upsertSidebarCatalog(items, options = {}) {
         nativePinned: nextPinned,
         nativeStatus: nextStatus,
         isActiveDom: nextActiveDom,
-        firstSeenAt: nextFirstSeenAt
+        firstSeenAt: nextFirstSeenAt,
+        forceRestore: revivedDeletedIds.has(id)
       });
 
       const changed = !prev ||
@@ -2745,7 +2802,7 @@ function upsertSidebarCatalog(items, options = {}) {
       if (targetsHealed) {
         await chrome.storage.local.set({ [autoApprovalConfigKey]: cfg });
       }
-      let taxonomyHealed = false;
+      let taxonomyHealed = revivedArchivedIds.size > 0;
       for (const cid of freshIds) {
         const tax = taxonomyMap[cid];
         const entry = map[cid];
@@ -2756,7 +2813,26 @@ function upsertSidebarCatalog(items, options = {}) {
       }
       if (taxonomyHealed) {
         await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomyMap });
+        for (const cid of revivedArchivedIds) {
+          void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomyMap[cid] }, { conversationId: cid });
+        }
       }
+    }
+
+    if (revivedDeletedIds.size > 0) {
+      await chrome.storage.local.set({ [deletedConversationsKey]: deletedMap });
+      await recordIngestAndNotify(
+        "conversation_restored",
+        { conversationIds: Array.from(revivedDeletedIds) },
+        { count: revivedDeletedIds.size, reason: "visible-in-official-sidebar" }
+      );
+    }
+    if (revivedNotebookIds.size > 0) {
+      await chrome.storage.local.set({ [notebookConversationsKey]: notebookMap });
+      broadcastRealtimeSync("notebook_removed", {
+        conversationIds: Array.from(revivedNotebookIds),
+        reason: "visible-in-official-sidebar"
+      });
     }
 
     if (updated > 0) {
@@ -2773,7 +2849,7 @@ function upsertSidebarCatalog(items, options = {}) {
         .slice(0, maxSidebarCatalogEntries);
       await chrome.storage.local.set({ [sidebarCatalogKey]: Object.fromEntries(trimmed) });
     }
-    if (normalizedForIdb.length > 0 && (updated > 0 || !partialScan)) {
+    if (normalizedForIdb.length > 0 && (updated > 0 || revivedDeletedIds.size > 0 || !partialScan)) {
       await recordIngestAndNotify("sidebar_sync", {
         items: normalizedForIdb,
         partialScan,
@@ -3264,11 +3340,13 @@ function computeUsageStats(history, config) {
 async function autoApprovalPanelState(options = {}) {
   void backfillServerStartTimesOnce();
   const includeLegacyBodies = options.includeLegacyBodies === true;
-  const [config, history, tabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog, projects, deletedConversations, notebookConversations] = await Promise.all([
+  const targetWindowId = Number.isInteger(options.windowId) && options.windowId >= 0 ? options.windowId : null;
+  const [config, history, tabs, windowActiveTabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog, projects, deletedConversations, notebookConversations] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
-    chrome.tabs.query({ active: true, lastFocusedWindow: true }),
+    targetWindowId !== null ? chrome.tabs.query({ active: true, windowId: targetWindowId }).catch(() => []) : Promise.resolve([]),
+    chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []),
     getQuotaConfig(),
     getQuotaState(),
     getSoundEnabled(),
@@ -3282,17 +3360,39 @@ async function autoApprovalPanelState(options = {}) {
     getNotebookConversations()
   ]);
 
+  const nowCheck = Date.now();
+  const sidebarCatalogMap = indexSidebarCatalogById(sidebarCatalog);
+  const autoReviveFromOpenIds = new Set();
+  const isSuppressedByTombstone = (id, tab) => {
+    if (!id || !(id in deletedConversations)) return false;
+    const delAt = Number(deletedConversations[id]) || 0;
+    if (delAt > 0 && (nowCheck - delAt) < RECENT_DELETE_TOMBSTONE_GRACE_MS) return true;
+    if (sidebarCatalogMap.get(id)?.inLatestScan === true) {
+      autoReviveFromOpenIds.add(id);
+      return false;
+    }
+    if (tab && tab.status === "complete" && !tab.discarded && tab.id !== patrolRuntime.patrolTabId) {
+      const intent = typeof tab.id === "number" ? recentTabConversationIntents.get(tab.id) : null;
+      if (!intent || (nowCheck - intent.at) >= 3500) {
+        autoReviveFromOpenIds.add(id);
+        return false;
+      }
+    }
+    return true;
+  };
+
   const openByConv = new Map();
   for (const tab of tabs) {
-    const id = extractConversationId(tab.url || tab.pendingUrl);
-    if (!id || id in deletedConversations) continue;
+    const tabUrl = tab.url || tab.pendingUrl || "";
+    const id = extractConversationId(tabUrl);
+    if (!id || isSuppressedByTombstone(id, tab)) continue;
     const resolvedTitle = resolveTabConversationTitle(tab, id, config, sidebarCatalog);
     const prev = openByConv.get(id);
     if (!prev || tab.active) {
       openByConv.set(id, {
         id,
         tabId: tab.id,
-        url: normalizeTargetUrl(tab.url || tab.pendingUrl, id),
+        url: normalizeTargetUrl(tabUrl, id),
         title: resolvedTitle.title,
         reliableTitle: resolvedTitle.reliableForPersist,
         active: Boolean(tab.active),
@@ -3302,7 +3402,6 @@ async function autoApprovalPanelState(options = {}) {
     }
   }
 
-  const sidebarCatalogMap = indexSidebarCatalogById(sidebarCatalog);
   let configChanged = false;
   for (const target of config.targets) {
     const cat = sidebarCatalogMap.get(target.id);
@@ -3320,18 +3419,30 @@ async function autoApprovalPanelState(options = {}) {
     await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
   }
 
-  const focused = activeTabs[0];
+  const focused =
+    windowActiveTabs[0] ||
+    activeTabs.find((t) => isGeminiOriginUrl(t.url || t.pendingUrl || "")) ||
+    tabs.find((t) => t.active && t.id !== patrolRuntime.patrolTabId) ||
+    activeTabs[0] ||
+    null;
+  const focusedUrl = focused?.url || focused?.pendingUrl || "";
   const focusedTransition = typeof focused?.id === "number" ? recentSpaTransitions.get(focused.id) : null;
-  const freshFocusedTargetId = (focusedTransition && (Date.now() - focusedTransition.at) < 450)
+  const freshFocusedTargetId = (focusedTransition && (nowCheck - focusedTransition.at) < 450)
     ? focusedTransition.targetCid
     : "";
-  const rawFocusedId = freshFocusedTargetId || (focused && isGeminiTaskUrl(focused.url) ? extractConversationId(focused.url) : "");
-  const focusedId = rawFocusedId && !(rawFocusedId in deletedConversations) ? rawFocusedId : "";
-  const activeTab = focusedId
+  const rawFocusedId = freshFocusedTargetId || (focused && isGeminiTaskUrl(focusedUrl) ? extractConversationId(focusedUrl) : "");
+  const focusedId = rawFocusedId && !isSuppressedByTombstone(rawFocusedId, focused) ? rawFocusedId : "";
+  if (autoReviveFromOpenIds.size > 0) {
+    for (const id of autoReviveFromOpenIds) {
+      delete deletedConversations[id];
+    }
+    void clearDeletedConversationTombstones(Array.from(autoReviveFromOpenIds)).catch(() => {});
+  }
+  const activeTab = focusedId && focused
     ? {
         id: focusedId,
         tabId: focused.id,
-        url: normalizeTargetUrl(focused.url, focusedId),
+        url: normalizeTargetUrl(focusedUrl, focusedId),
         title: resolveTabConversationTitle(focused, focusedId, config, sidebarCatalog).title
       }
     : null;
@@ -3410,12 +3521,24 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const cid = extractConversationId(snap?.conversationId || message.conversationId || message.url || sender.tab?.url || "");
         if (!cid || !snap) return { ok: false };
         const deletedMap = await getDeletedConversations();
-        if (cid in deletedMap) return { ok: false, deleted: true };
+        let forceRestore = false;
+        if (cid in deletedMap) {
+          const delAt = Number(deletedMap[cid]) || 0;
+          const hasLiveTurns = (Number(snap.turnCount) > 0 || (Array.isArray(snap.turns) && snap.turns.length > 0)) &&
+            (Number(snap.charCount) || 0) >= 12;
+          if (hasLiveTurns && (delAt <= 0 || (Date.now() - delAt) >= RECENT_DELETE_TOMBSTONE_GRACE_MS)) {
+            await clearDeletedConversationTombstones([cid]);
+            forceRestore = true;
+          } else {
+            return { ok: false, deleted: true };
+          }
+        }
         if (Number.isFinite(snap.startedAt) && snap.startedAt > 0) {
           void tightenCatalogStartTimesInBackground({ [cid]: snap.startedAt });
         }
         await recordIngestAndNotify("conversation_snapshot", {
           ...snap,
+          forceRestore,
           title: cleanGeminiTitle(snap.title || ""),
           conversationId: cid,
           url: normalizeTargetUrl(snap.url || message.url || sender.tab?.url || "", cid)
@@ -3493,7 +3616,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
   if (message?.source === "gemini-auto-approval-panel" && isPopupSenderUrl(sender.url)) {
     const run = async () => {
-      const stateOpts = { includeBodies: message.includeBodies !== false };
+      const stateOpts = {
+        includeLegacyBodies: message.includeLegacyBodies === true,
+        windowId: Number.isInteger(message.windowId) ? message.windowId : undefined
+      };
       if (message.type === "status") return await autoApprovalPanelState(stateOpts);
       if (message.type === "poll-watched") {
         await runWatchHeartbeat();
@@ -3575,7 +3701,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return { ...(await autoApprovalPanelState(stateOpts)), crawlResult };
       }
       if (message.type === "set-conversation-mode" || message.type === "toggle-conversation") {
-        return await applyConversationModeChange(message);
+        return await applyConversationModeChange(message, stateOpts);
       }
       if (message.type === "add-manual") {
         const config = await getAutoApprovalConfig();
@@ -3612,7 +3738,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           await triggerPatrolForConversation(addedTarget, config, false);
         }
         await syncWatchedEnvironment(config);
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "open-background-tab") {
         const config = await getAutoApprovalConfig();
@@ -3629,7 +3755,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           await triggerPatrolForConversation(targets[0], config, true);
         }
         await syncWatchedEnvironment(config);
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-watch-strategy") {
         const config = await getAutoApprovalConfig();
@@ -3641,7 +3767,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           schedulePatrolTick(200);
         }
         await syncWatchedEnvironment(config);
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-patrol-auto-hibernate") {
         const config = await getAutoApprovalConfig();
@@ -3652,26 +3778,26 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         patrolRuntime.lastActiveSignalAt = Date.now();
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         await reconcileWatchedTabsAndGroups(config);
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-auto-open") {
         const config = await getAutoApprovalConfig();
         config.autoOpenBackgroundTab = message.enabled === true;
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-single-tab-focus") {
         const config = await getAutoApprovalConfig();
         config.singleTabFocusMode = message.enabled === true;
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         await reconcileWatchedTabsAndGroups(config);
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-desktop-app-url") {
         const config = await getAutoApprovalConfig();
         config.desktopAppUrl = normalizeDesktopAppUrl(message.url);
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "focus-conversation") {
         await focusConversationInSingleTabSlot({
@@ -3679,7 +3805,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           tabId: typeof message.tabId === "number" ? message.tabId : null,
           url: message.url || ""
         });
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-master-paused") {
         const config = await getAutoApprovalConfig();
@@ -3696,15 +3822,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           }
         }
         await syncWatchedEnvironment(config);
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "clear-history") {
         await chrome.storage.local.set({ [autoApprovalHistoryKey]: [] });
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-sound-enabled") {
         await chrome.storage.local.set({ [soundEnabledKey]: message.enabled === true });
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "update-task-taxonomy") {
         const cid = extractConversationId(message.id || "");
@@ -3900,7 +4026,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           });
         }
 
-        const state = await autoApprovalPanelState();
+        const state = await autoApprovalPanelState(stateOpts);
         return {
           ...state,
           pinSync: {
@@ -3913,7 +4039,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const current = await getWatchViewPrefs();
         const next = normalizeWatchViewPrefs({ ...current, ...(message.prefs || {}) });
         await chrome.storage.local.set({ [watchViewPrefsKey]: next });
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "create-project") {
         const projects = await getProjects();
@@ -3995,18 +4121,18 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         });
         await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         await broadcastAutoApprovalConfig(config);
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "update-quota-config") {
         const current = await getQuotaConfig();
         const next = normalizeQuotaConfig({ ...current, ...(message.quotaConfig || {}) });
         await chrome.storage.local.set({ [quotaConfigKey]: next });
         await reconcileQuotaResumeAlarm(null, next);
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "check-quota-now") {
         await runQuotaResumeCycle(true);
-        return await autoApprovalPanelState();
+        return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "open-gemini-usage") {
         const tabs = await queryGeminiTasks();
@@ -4018,7 +4144,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           source: "gemini-auto-approval",
           type: "open-usage-modal"
         }).catch(() => ({ opened: false }));
-        return { ...(await autoApprovalPanelState()), usageModalOpened: Boolean(res?.opened) };
+        return { ...(await autoApprovalPanelState(stateOpts)), usageModalOpened: Boolean(res?.opened) };
       }
       throw new Error("未対応の操作です。");
     };

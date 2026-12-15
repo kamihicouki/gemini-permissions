@@ -172,7 +172,7 @@
     const nowCid = extractConversationId(location.href);
     if (nowCid) {
       const sbNow = extractSidebarConversations();
-      const navRoot = document.querySelector(sidebarNavSelector);
+      const navRoot = resolveSidebarNavRoot();
       const scrollEl = findSidebarScrollContainer(navRoot);
       const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
       activeConvEntryWatch = {
@@ -199,7 +199,7 @@
         if (Date.now() - lastUserHistoryNavAt <= 4500) return;
         const hasBanner = hasDeletedOrNotFoundBanner();
         const sb = extractSidebarConversations();
-        const navRoot = document.querySelector(sidebarNavSelector);
+        const navRoot = resolveSidebarNavRoot();
         const scrollEl = findSidebarScrollContainer(navRoot);
         const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
         const vanishedFromTopSidebar = Boolean(
@@ -859,7 +859,7 @@
   const deleteModalTitlePattern = /(チャットを削除|会話を削除|タスクを削除|このチャットを削除|アクティビティ.*削除|delete\s+(?:this\s+)?(?:chat|conversation|activity)|chat\s+will\s+be\s+deleted)/i;
   const deleteBtnLabelPattern = /^(?:削除|削除する|delete)$/i;
   const cancelBtnLabelPattern = /^(?:キャンセル|cancel)$/i;
-  const notFoundBannerPattern = /(このチャットは削除されました|会話が見つかりません|チャットを読み込めませんでした|会話の読み込みに失敗|couldn['’]t\s+load\s+(?:this\s+)?chat|conversation\s+not\s+found|(?:this\s+)?chat\s+(?:was|has\s+been)\s+deleted)/i;
+  const notFoundBannerPattern = /(このチャットは削除されました|この会話は削除されました|会話が見つかりません|conversation\s+not\s+found|(?:this\s+)?(?:chat|conversation)\s+(?:was|has\s+been)\s+deleted)/i;
   const newChatActionPattern = /(?:新しいチャット|チャットを新規作成|新規チャット|new\s+chat)/i;
   const moveToNotebookPattern = /(?:ノートブックに移動|ノートブックに追加|move\s+to\s+notebook|add\s+to\s+notebook)/i;
   const removeFromNotebookPattern = /(?:ノートブックから削除|remove\s+from\s+notebook)/i;
@@ -893,23 +893,40 @@
   function scanNotebookContextInPage() {
     const cid = extractConversationId(location.href);
     if (!cid) return;
-    // 1. 開いているメニューに「ノートブックから削除 / Remove from notebook」が表示されていればノートブック所属確定
-    const menuItems = document.querySelectorAll("[role='menuitem'], .mat-mdc-menu-item, button.mat-mdc-menu-item");
-    for (const item of menuItems) {
-      const txt = (item.textContent || "").replace(/\s+/g, " ").trim();
-      if (txt && removeFromNotebookPattern.test(txt)) {
-        const targetCid = (Date.now() - lastActionMenuTarget.at < 60_000 && lastActionMenuTarget.cid) ? lastActionMenuTarget.cid : cid;
-        reportNotebookMembershipToBackground(targetCid, true, "menu-has-remove-from-notebook");
-        return;
-      }
-    }
-    // 2. 公式サイドバーに存在するなら通常会話（ノートブック外）として復帰
     const sb = extractSidebarConversations();
-    if (sb.length > 0 && sb.some((x) => x.id === cid)) {
+    const inOfficialSidebar = sb.length > 0 && sb.some((x) => x.id === cid);
+    // 1. 公式サイドバー（すべて一覧）に存在するなら通常会話（ノートブック外）として確定
+    if (inOfficialSidebar) {
       if (reportedNotebookState.get(cid) === true) {
         reportNotebookMembershipToBackground(cid, false, "visible-in-official-sidebar");
+      } else {
+        reportedNotebookState.set(cid, false);
       }
       return;
+    }
+    // 2. 開いている可視メニューに「ノートブックから削除」のみが存在し（「ノートブックに移動」が同時表示されておらず）、かつ対象会話が公式サイドバーに存在しない場合のみノートブック所属と判定
+    const openMenus = getOpenOverlayMenus();
+    if (openMenus.length > 0) {
+      const targetCid = (Date.now() - lastActionMenuTarget.at < 60_000 && lastActionMenuTarget.cid) ? lastActionMenuTarget.cid : cid;
+      const targetInSidebar = sb.length > 0 && sb.some((x) => x.id === targetCid);
+      if (!targetInSidebar) {
+        let hasRemove = false;
+        let hasMove = false;
+        for (const menu of openMenus) {
+          const menuItems = menu.querySelectorAll("[role='menuitem'], .mat-mdc-menu-item, button.mat-mdc-menu-item");
+          for (const item of menuItems) {
+            if (!(item instanceof HTMLElement) || !isElementVisibleForOverlay(item)) continue;
+            const txt = (item.textContent || "").replace(/\s+/g, " ").trim();
+            if (!txt) continue;
+            if (removeFromNotebookPattern.test(txt)) hasRemove = true;
+            if (moveToNotebookPattern.test(txt)) hasMove = true;
+          }
+        }
+        if (hasRemove && !hasMove && sb.length > 0) {
+          reportNotebookMembershipToBackground(targetCid, true, "menu-has-only-remove-from-notebook");
+          return;
+        }
+      }
     }
     // 3. 公式サイドバーに存在せず、ヘッダーにノートブック戻る導線がある場合はノートブック内会話とみなす
     if (sb.length > 0) {
@@ -1009,13 +1026,15 @@
 
   function hasDeletedOrNotFoundBanner() {
     const nodes = document.querySelectorAll(
-      "mat-snack-bar-container, simple-snack-bar, .mdc-snackbar, [role='alert'], [role='status']"
+      "mat-snack-bar-container, simple-snack-bar, .mdc-snackbar, .cdk-overlay-container [role='alert'], .cdk-overlay-container [role='status']"
     );
     for (const node of nodes) {
       if (!(node instanceof HTMLElement)) continue;
+      if (node.classList.contains("cdk-visually-hidden")) continue;
+      if (node.closest("main, [role='main'], chat-window, .cdk-visually-hidden")) continue;
       if (!node.checkVisibility?.({ visibilityProperty: true, opacityProperty: false })) continue;
       const text = (node.textContent || "").replace(/\s+/g, " ").trim();
-      if (text && notFoundBannerPattern.test(text)) return true;
+      if (text && text.length <= 240 && notFoundBannerPattern.test(text)) return true;
     }
     return false;
   }
@@ -1064,12 +1083,6 @@
         const absentAfterModalClose = !modalOpen && !nowIds.has(primaryCid) && nowActiveCid !== primaryCid;
         if (vanishedFromSidebar || redirectedFromActive || absentAfterModalClose) {
           confirmedCid = primaryCid;
-        }
-      }
-      if (!confirmedCid && sidebarIdsBefore.size > 0 && nowSidebar.length > 0) {
-        const vanished = Array.from(sidebarIdsBefore).filter((id) => !nowIds.has(id));
-        if (vanished.length === 1) {
-          confirmedCid = vanished[0];
         }
       }
 
@@ -1192,9 +1205,14 @@
         if (reportedDeletedConvIds.has(cid)) return;
         const curCid = extractConversationId(location.href);
         if (curCid && curCid !== cid) return;
+        if (hasRenderedTurnsInMain()) return;
         if (!hasDeletedOrNotFoundBanner()) return;
         const sb = extractSidebarConversations();
-        if (!sb.some((x) => x.id === cid)) {
+        if (sb.length === 0) return;
+        const navRoot = resolveSidebarNavRoot();
+        const scrollEl = findSidebarScrollContainer(navRoot);
+        const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+        if (unScrolled && !sb.some((x) => x.id === cid)) {
           reportConversationDeletedToBackground(cid, "not-found-banner");
         }
       }, delay);
@@ -2155,13 +2173,26 @@
     return s.slice(0, maxLen);
   }
 
-  function extractCleanTextFromSidebarLink(link) {
+  function stripSidebarRowNoiseText(el) {
+    if (!el) return "";
+    const clone = el.cloneNode(true);
+    for (const junk of clone.querySelectorAll(
+      "mat-icon, .mat-icon, .material-icons, .material-symbols-outlined, .google-symbols, svg, button, [role='button'], [aria-hidden='true']"
+    )) {
+      junk.remove();
+    }
+    return (clone.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function extractCleanTextFromSidebarLink(link, row = null) {
     if (!link) return "";
-    const titleNode = link.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
+    const titleSel = "[data-test-id='conversation-title'], .conversation-title, [class*='conversation-title' i], [class*='title'], [data-test-id*='title']";
+    const titleNode = link.querySelector(titleSel) || (row && row !== link ? row.querySelector(titleSel) : null);
     const candidates = [
-      titleNode?.textContent || "",
-      link.getAttribute("aria-label") || "",
-      link.textContent || ""
+      titleNode ? stripSidebarRowNoiseText(titleNode) || titleNode.textContent || "" : "",
+      link.getAttribute?.("aria-label") || "",
+      stripSidebarRowNoiseText(link),
+      row && row !== link ? stripSidebarRowNoiseText(row) : ""
     ];
     for (const cand of candidates) {
       const cleaned = cleanExtractedConversationTitle(cand, 160);
@@ -2342,7 +2373,7 @@
         lastDeepSnapshotFingerprints.delete(lastDeepSnapshotFingerprints.keys().next().value);
       }
 
-      void chrome.runtime.sendMessage({
+      return chrome.runtime.sendMessage({
         source: "gemini-auto-approval-content",
         type: "conversation-deep-snapshot",
         url,
@@ -2396,7 +2427,51 @@
     "設定",
     "ヘルプ"
   ]);
-  const sidebarNavSelector = "bard-sidenav, side-navigation-content, nav, [role='navigation']";
+  const dedicatedSidebarRootSelector = "bard-sidenav, side-navigation-content, side-navigation-v2, conversations-list";
+  const fallbackSidebarRootSelector = "nav, [role='navigation']";
+  const sidebarNavSelector = `${dedicatedSidebarRootSelector}, ${fallbackSidebarRootSelector}`;
+
+  function resolveSidebarNavRoot() {
+    const convHintSel = "a[href*='/app/'], [data-test-id='conversation'], .conversations-container, .conversation-items-container";
+    const dedicated = Array.from(document.querySelectorAll(dedicatedSidebarRootSelector));
+    for (const el of dedicated) {
+      if (el.querySelector(convHintSel)) return el;
+    }
+    if (dedicated.length > 0) return dedicated[0];
+    const fallbacks = Array.from(document.querySelectorAll(fallbackSidebarRootSelector));
+    for (const el of fallbacks) {
+      if (el.querySelector(convHintSel)) return el;
+    }
+    return fallbacks[0] || null;
+  }
+
+  function extractConversationIdFromSidebarNode(node) {
+    if (!(node instanceof Element)) return { id: "", absUrl: "" };
+    const href = node.getAttribute("href") || ("href" in node ? node.href : "") || "";
+    if (href) {
+      try {
+        const absUrl = new URL(href, location.origin).href;
+        const id = extractConversationId(absUrl);
+        if (id) return { id, absUrl };
+      } catch {}
+    }
+    const attrId = (
+      node.getAttribute("data-conversation-id") ||
+      node.getAttribute("data-conv-id") ||
+      ""
+    ).replace(/^c_/i, "").trim();
+    if (/^[0-9a-f]{12,32}$/i.test(attrId)) {
+      const id = attrId.toLowerCase();
+      return { id, absUrl: new URL(`/app/${id}`, location.origin).href };
+    }
+    const jslog = node.getAttribute("jslog") || "";
+    const m = jslog.match(/(?:^|[^A-Za-z0-9_])c_([0-9a-f]{12,32})(?:$|[^A-Za-z0-9_])/i);
+    if (m) {
+      const id = m[1].toLowerCase();
+      return { id, absUrl: new URL(`/app/${id}`, location.origin).href };
+    }
+    return { id: "", absUrl: "" };
+  }
 
   function getSidebarRowContainer(a, knownCid = "") {
     if (!a) return a;
@@ -2504,30 +2579,32 @@
   }
 
   function extractSidebarConversations() {
-    const navRoot = document.querySelector(sidebarNavSelector);
+    const navRoot = resolveSidebarNavRoot();
     if (!navRoot) return [];
     const currentCid = extractConversationId(location.href);
-    const links = navRoot.querySelectorAll("a[href*='/app/']");
+    const candidates = navRoot.querySelectorAll(
+      "a[href*='/app/'], [data-test-id='conversation'], .conversation-items-container [jslog*='c_'], .conversations-container [jslog*='c_']"
+    );
     const items = [];
     const seen = new Set();
-    for (const a of links) {
-      const href = a.href || a.getAttribute("href") || "";
-      if (!href) continue;
-      let absUrl = href;
-      try { absUrl = new URL(href, location.origin).href; } catch { continue; }
-      const id = extractConversationId(absUrl);
-      if (!id || seen.has(id)) continue;
-      const rawTitle = extractCleanTextFromSidebarLink(a);
+    for (const node of candidates) {
+      if (!(node instanceof Element)) continue;
+      if (node.tagName !== "A" && node.querySelector("a[href*='/app/']")) continue;
+      if (node.closest("[role='menu'], [data-test-id*='notebook' i], [class*='notebook-list' i], [class*='notebooks-section' i]")) continue;
+      const { id, absUrl } = extractConversationIdFromSidebarNode(node);
+      if (!id || !absUrl || seen.has(id)) continue;
+      const row = getSidebarRowContainer(node, id);
+      const rawTitle = extractCleanTextFromSidebarLink(node, row);
       if (!rawTitle) continue;
       seen.add(id);
-      const row = getSidebarRowContainer(a, id);
-      const nativePinned = detectSidebarNativePin(a, row) || Boolean(row?.closest?.("[data-test-id*='pinned' i], [class*='pinned-conversations' i]"));
-      const nativeStatus = detectSidebarNativeStatus(a, row);
-      const aCls = typeof a.className === "string" ? a.className.toLowerCase() : "";
+      const nativePinned = detectSidebarNativePin(node, row) || Boolean(row?.closest?.("[data-test-id*='pinned' i], [class*='pinned-conversations' i]"));
+      const nativeStatus = detectSidebarNativeStatus(node, row);
+      const aCls = typeof node.className === "string" ? node.className.toLowerCase() : "";
       const rowCls = typeof row?.className === "string" ? row.className.toLowerCase() : "";
       const isActiveDom =
-        a.getAttribute("aria-current") === "page" ||
-        a.getAttribute("aria-selected") === "true" ||
+        node.getAttribute("aria-current") === "page" ||
+        node.getAttribute("aria-selected") === "true" ||
+        row?.getAttribute?.("aria-selected") === "true" ||
         /\bselected\b|\bactive\b/.test(aCls) ||
         /\bselected\b|\bactive\b/.test(rowCls) ||
         (Boolean(currentCid) && id === currentCid);
@@ -2567,11 +2644,11 @@
   }
 
   function ensureSidebarObserver() {
-    const navRoot = document.querySelector(sidebarNavSelector);
+    const navRoot = resolveSidebarNavRoot();
     if (!navRoot) {
       if (!sidebarBootObserver && document.documentElement) {
         sidebarBootObserver = new MutationObserver(() => {
-          if (document.querySelector(sidebarNavSelector)) {
+          if (resolveSidebarNavRoot()) {
             try { sidebarBootObserver.disconnect(); } catch {}
             sidebarBootObserver = null;
             ensureSidebarObserver();
@@ -2628,9 +2705,9 @@
 
   function scanAndReportSidebarConversations(force = false) {
     ensureSidebarObserver();
-    const navRoot = document.querySelector(sidebarNavSelector);
+    const navRoot = resolveSidebarNavRoot();
     const items = extractSidebarConversations();
-    if (items.length === 0) return;
+    if (items.length === 0) return Promise.resolve(null);
 
     const scrollEl = findSidebarScrollContainer(navRoot);
     const isScrolledDown = Boolean(scrollEl && scrollEl.scrollTop > 40);
@@ -2676,9 +2753,9 @@
     const fp = `${partialScan ? "P" : "F"}|` + mergedItems
       .map((x) => `${x.sidebarIndex}:${x.id}:${x.nativePinned ? 1 : 0}:${x.nativeStatus}:${x.isActiveDom ? 1 : 0}:${x.title}`)
       .join("|");
-    if (!force && fp === lastSidebarCatalogFp) return;
+    if (!force && fp === lastSidebarCatalogFp) return Promise.resolve(null);
     lastSidebarCatalogFp = fp;
-    void chrome.runtime.sendMessage({
+    return chrome.runtime.sendMessage({
       source: "gemini-auto-approval-content",
       type: "sidebar-conversations",
       url: location.href,
@@ -2701,14 +2778,14 @@
     ensureSidebarObserver();
     let openedTemporarily = false;
     let toggleBtn = null;
-    let navRoot = document.querySelector(sidebarNavSelector);
+    let navRoot = resolveSidebarNavRoot();
     if (!navRoot || !isElementVisibleForOverlay(navRoot)) {
       toggleBtn = findSidebarMenuToggleButton();
       if (toggleBtn) {
         triggerRealisticApprovalClick(toggleBtn);
         openedTemporarily = true;
         await sleepMs(260);
-        navRoot = document.querySelector(sidebarNavSelector);
+        navRoot = resolveSidebarNavRoot();
       }
     }
     if (!navRoot) return { ok: false, reason: "sidebar-not-found", items: [] };
@@ -3310,7 +3387,7 @@
   }
 
   function findSidebarLinkById(cid) {
-    const navRoot = document.querySelector(sidebarNavSelector);
+    const navRoot = resolveSidebarNavRoot();
     if (!navRoot) return null;
     const links = navRoot.querySelectorAll("a[href*='/app/']");
     for (const a of links) {
@@ -3766,17 +3843,21 @@
       return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "scan-sidebar-now") {
-      try { scanAndReportSidebarConversations(true); } catch {}
-      respond({ ok: true, url: location.href, sidebarCount: knownSidebarCache.size });
-      return;
+      void Promise.resolve()
+        .then(() => scanAndReportSidebarConversations(true))
+        .catch(() => {})
+        .then(() => respond({ ok: true, url: location.href, sidebarCount: knownSidebarCache.size }));
+      return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "force-sync-now") {
-      let res = null;
-      try { res = scanAndReportConversationResources(); } catch {}
-      try { scanAndReportConversationBody(true, res); } catch {}
-      try { scanAndReportSidebarConversations(true); } catch {}
-      respond({ ok: true, url: location.href, sidebarCount: knownSidebarCache.size });
-      return;
+      void (async () => {
+        await Promise.resolve().then(() => scanAndReportSidebarConversations(true)).catch(() => {});
+        let res = null;
+        try { res = scanAndReportConversationResources(); } catch {}
+        await Promise.resolve().then(() => scanAndReportConversationBody(true, res)).catch(() => {});
+        return { ok: true, url: location.href, sidebarCount: knownSidebarCache.size };
+      })().then(respond, () => respond({ ok: false, url: location.href, sidebarCount: 0 }));
+      return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "crawl-full-sidebar") {
       void crawlFullOfficialSidebar()
@@ -3865,7 +3946,7 @@
         const inSidebar = Boolean(targetCid && sb.some((x) => x.id === targetCid));
         const hasBanner = hasDeletedOrNotFoundBanner();
         const explicitlyArmed = Boolean(targetCid && (pendingDeleteArmedMap.get(targetCid) || 0) > Date.now());
-        const navRoot = document.querySelector(sidebarNavSelector);
+        const navRoot = resolveSidebarNavRoot();
         const scrollEl = findSidebarScrollContainer(navRoot);
         const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
         const watchedMatch = activeConvEntryWatch.cid === targetCid ? activeConvEntryWatch : null;

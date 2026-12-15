@@ -325,7 +325,8 @@ export class GeminiSqliteEngine {
           "SELECT title, url, sidebar_index, in_official_list, native_pinned, native_status, is_active_dom, first_seen_at, deleted_at FROM conversations WHERE id = ?",
           [id]
         );
-        if (prev && prev.deleted_at !== null && prev.deleted_at !== undefined && item.forceRestore !== true) {
+        const wasDeleted = Boolean(prev && prev.deleted_at !== null && prev.deleted_at !== undefined);
+        if (wasDeleted && item.forceRestore !== true) {
           continue;
         }
 
@@ -346,6 +347,7 @@ export class GeminiSqliteEngine {
             : (prevFirstSeen || now);
           const titleChanged = prev.title !== title;
           const changed =
+            wasDeleted ||
             titleChanged ||
             prev.url !== url ||
             prev.sidebar_index !== sidebarIndex ||
@@ -363,7 +365,17 @@ export class GeminiSqliteEngine {
                 WHERE id = ?`,
               bind: [url, title, sidebarIndex, nativePinned, nativeStatus, isActiveDom, nextFirstSeen, now, id]
             });
-            if (titleChanged) {
+            if (wasDeleted) {
+              const meta = this._buildConversationMetaText(id);
+              this._reindexConversationHeader(id);
+              const existingTurns = this.db.selectObjects(
+                "SELECT turn_key, role, content FROM turns WHERE conv_id = ? ORDER BY turn_index ASC",
+                [id]
+              );
+              for (const t of existingTurns) {
+                this._reindexTurn(id, title, meta, t);
+              }
+            } else if (titleChanged) {
               this._reindexConversationHeader(id);
             }
             updated += 1;
@@ -404,9 +416,13 @@ export class GeminiSqliteEngine {
 
     this.db.transaction(() => {
       const prev = this.db.selectObject(
-        "SELECT id, url, title, turn_count, char_count, code_langs, attachments, has_canvas, last_user_preview, last_model_preview, first_seen_at FROM conversations WHERE id = ?",
+        "SELECT id, url, title, turn_count, char_count, code_langs, attachments, has_canvas, last_user_preview, last_model_preview, first_seen_at, deleted_at FROM conversations WHERE id = ?",
         [convId]
       );
+      const wasDeleted = Boolean(prev && prev.deleted_at !== null && prev.deleted_at !== undefined);
+      if (wasDeleted && snapshot.forceRestore !== true) {
+        return;
+      }
 
       const url = cleanString(snapshot.url || prev?.url || `https://gemini.google.com/app/${convId}`, 320);
       const cleanedIncomingTitle = cleanConversationTitleString(snapshot.title || "", 200);
@@ -489,7 +505,7 @@ export class GeminiSqliteEngine {
             SET url = ?, title = CASE WHEN ? != '' THEN ? ELSE title END,
                 turn_count = ?, char_count = ?, code_langs = ?, attachments = ?,
                 has_canvas = ?, last_user_preview = ?, last_model_preview = ?,
-                first_seen_at = ?, last_synced_at = ?
+                first_seen_at = ?, last_synced_at = ?, deleted_at = NULL
             WHERE id = ?`,
           bind: [
             url, title, title,
@@ -532,7 +548,7 @@ export class GeminiSqliteEngine {
         const tCanvas = t.hasCanvas ? 1 : 0;
         const hash = t.contentHash || quickHash(`${role}|${tLangs}|${tAtts}|${tCanvas}|${content}`);
 
-        if (existingHashes.get(turnKey) === hash) continue;
+        if (!wasDeleted && existingHashes.get(turnKey) === hash) continue;
 
         this.db.exec({
           sql: `INSERT INTO turns

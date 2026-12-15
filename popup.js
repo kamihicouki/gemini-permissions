@@ -757,10 +757,12 @@ const sqliteUiState = {
 };
 
 async function autoApprovalAction(type, details = {}) {
+  const currentWinId = await windowId.catch(() => null);
   const response = await chrome.runtime.sendMessage({
     source: "gemini-auto-approval-panel",
     type,
-    includeBodies: !sqliteUiState.ready,
+    includeLegacyBodies: false,
+    windowId: Number.isInteger(currentWinId) ? currentWinId : undefined,
     ...details
   });
   if (response?.error) throw new Error(response.error);
@@ -4401,6 +4403,11 @@ applyI18n();
 connectPanelKeepalive();
 
 void refreshAutoApproval();
+void autoApprovalAction("sync-official-sidebar-now")
+  .then((res) => {
+    if (res?.config) renderAutoApproval(res);
+  })
+  .catch(() => {});
 setInterval(() => {
   if (!document.hidden && !modeMenuState.open && !listInteractionState.pointerDownInList && !listInteractionState.focusInFlight) {
     void pollWatchedConversations();
