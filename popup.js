@@ -76,8 +76,55 @@ const modeMenuState = {
   targetConv: null
 };
 
+let feedbackAutoClearTimer = null;
+let feedbackAutoClearTarget = null;
+
+function clearFeedbackAutoClearTimer() {
+  if (feedbackAutoClearTimer !== null) {
+    clearTimeout(feedbackAutoClearTimer);
+    feedbackAutoClearTimer = null;
+  }
+  feedbackAutoClearTarget = null;
+}
+
 function showText(element, text) {
-  if (element && element.textContent !== text) element.textContent = text;
+  if (feedbackAutoClearTimer !== null && element === feedbackAutoClearTarget) {
+    clearFeedbackAutoClearTimer();
+  }
+  if (element && (element.childElementCount > 0 || element.textContent !== text)) {
+    element.textContent = text;
+  }
+}
+
+function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
+  if (!autoFeedback) return;
+  clearFeedbackAutoClearTimer();
+  const nodes = [document.createTextNode(text)];
+  if (typeof onUndo === "function") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "g-feedback-undo-btn";
+    btn.textContent = "元に戻す";
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      clearFeedbackAutoClearTimer();
+      autoFeedback.textContent = "";
+      try {
+        await onUndo();
+      } catch (err) {
+        showText(autoFeedback, err?.message || "元に戻せませんでした。");
+      }
+    });
+    nodes.push(btn);
+  }
+  autoFeedback.replaceChildren(...nodes);
+  if (autoHideMs > 0) {
+    feedbackAutoClearTarget = autoFeedback;
+    feedbackAutoClearTimer = setTimeout(() => {
+      clearFeedbackAutoClearTimer();
+      if (autoFeedback) autoFeedback.textContent = "";
+    }, autoHideMs);
+  }
 }
 
 showText(devVersionLabel, "v" + manifestVersion);
@@ -416,7 +463,7 @@ function createTaskRow(task, kind) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "task-title";
-  button.textContent = task.title.replace(/ - Google Gemini$/, "");
+  button.textContent = cleanDisplayConversationTitle(task.title) || task.title.replace(/\s*[-–—|]\s*Google\s+Gemini$/i, "").trim() || "Gemini";
   button.addEventListener("click", async () => {
     try {
       const tab = await chrome.tabs.update(task.id, { active: true });
@@ -553,12 +600,23 @@ function queueSidebarAwareAutoApprovalRefresh() {
   autoApprovalStorageRefreshTimer = setTimeout(() => {
     autoApprovalStorageRefreshTimer = null;
     void refreshAutoApproval();
-  }, 120);
+  }, 60);
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && "dashboardEnabled" in changes) queueDashboardRefresh();
-  if (area === "local" && ("autoApprovalConfig" in changes || "autoApprovalHistory" in changes || "geminiConversationResources" in changes || "geminiSidebarCatalog" in changes)) {
+  if (area === "local" && (
+    "autoApprovalConfig" in changes ||
+    "autoApprovalHistory" in changes ||
+    "geminiConversationResources" in changes ||
+    "geminiSidebarCatalog" in changes ||
+    "geminiTaskTaxonomy" in changes ||
+    "geminiProjects" in changes ||
+    "geminiWatchViewPrefs" in changes ||
+    "geminiDeletedConversations" in changes ||
+    "geminiNotebookConversations" in changes ||
+    "geminiQuotaState" in changes
+  )) {
     queueSidebarAwareAutoApprovalRefresh();
   }
   if (area === "local" && ("devReloadEnabled" in changes || "lastActivated" in changes || "lastReload" in changes)) {
@@ -662,7 +720,7 @@ const uiState = {
   filterQuery: "",
   watchFilterQuery: "",
   expandedConvIds: new Set(),
-  usagePanelOpen: false,
+  usagePanelOpen: true,
   lastPayload: null
 };
 
@@ -683,10 +741,28 @@ function renderMasterPauseButton(paused) {
   }
 }
 
+const sqliteUiState = {
+  client: null,
+  ready: false,
+  failed: false,
+  stats: null,
+  summaries: {},
+  searchQuery: "",
+  searchHits: null, // Map<convId, hit> | null
+  searchElapsedMs: 0,
+  searchEngineLabel: "",
+  searchTimer: null,
+  searchSeq: 0,
+  seededLegacy: false
+};
+
 async function autoApprovalAction(type, details = {}) {
+  const currentWinId = await windowId.catch(() => null);
   const response = await chrome.runtime.sendMessage({
     source: "gemini-auto-approval-panel",
     type,
+    includeLegacyBodies: false,
+    windowId: Number.isInteger(currentWinId) ? currentWinId : undefined,
     ...details
   });
   if (response?.error) throw new Error(response.error);
@@ -1051,10 +1127,6 @@ function createModePillButton(conv, masterPaused) {
 
 document.addEventListener("click", () => {
   closeFloatingModeMenuImmediate();
-  if (watchViewPopover && !watchViewPopover.hidden) {
-    watchViewPopover.hidden = true;
-    watchViewPillBtn?.setAttribute("aria-expanded", "false");
-  }
 });
 
 modeMenuEl?.addEventListener("click", (event) => {
@@ -1142,6 +1214,8 @@ function setUiTab(tab) {
 const watchGroupBySelect = document.querySelector("#watch-group-by");
 const watchViewPillBtn = document.querySelector("#watch-view-pill");
 const watchViewPillLabel = document.querySelector("#watch-view-pill-label");
+const watchViewModalBackdrop = document.querySelector("#watch-view-modal-backdrop");
+const watchViewModalCloseBtn = document.querySelector("#watch-view-modal-close");
 const watchViewPopover = document.querySelector("#watch-view-popover");
 const watchViewGroupChips = document.querySelector("#watch-view-group-chips");
 const watchViewSortChips = document.querySelector("#watch-view-sort-chips");
@@ -1161,6 +1235,7 @@ const watchFilterClearBtn = document.querySelector("#watch-filter-clear");
 const taskMetaPopover = document.querySelector("#task-meta-popover");
 const taskMetaTitleEl = document.querySelector("#task-meta-title");
 const taskMetaPinBtn = document.querySelector("#task-meta-pin");
+const taskMetaArchiveBtn = document.querySelector("#task-meta-archive");
 const taskMetaStatusEl = document.querySelector("#task-meta-status");
 const taskMetaCatBtns = Array.from(document.querySelectorAll("[data-meta-cat]"));
 const taskMetaTagsList = document.querySelector("#task-meta-tags-list");
@@ -1174,6 +1249,338 @@ const taskMetaState = {
   targetConv: null,
   tagBarOpen: false
 };
+
+const panelWatchEl = document.querySelector("#panel-watch");
+const watchAutofollowToggle = document.querySelector("#watch-autofollow-toggle");
+const watchTurboFilterToggle = document.querySelector("#watch-turbo-filter-toggle");
+const watchArchiveFilterToggle = document.querySelector("#watch-archive-filter-toggle");
+const watchArchiveBtnDot = document.querySelector("#watch-archive-btn-dot");
+const watchDensityToggle = document.querySelector("#watch-density-toggle");
+const watchProjectPillsEl = document.querySelector("#watch-project-pills");
+const watchSubtagBarEl = document.querySelector("#watch-subtag-bar");
+const watchAutoassignBarEl = document.querySelector("#watch-autoassign-bar");
+const watchAutoassignTextEl = document.querySelector("#watch-autoassign-text");
+const watchAutoassignApplyBtn = document.querySelector("#watch-autoassign-apply");
+const watchAutoassignDismissBtn = document.querySelector("#watch-autoassign-dismiss");
+
+const activeTaskDockEl = document.querySelector("#active-task-dock");
+const activeTaskDockBar = document.querySelector("#active-task-dock-bar");
+const activeTaskDockSheet = document.querySelector("#active-task-dock-sheet");
+const dockBarTitle = document.querySelector("#dock-bar-title");
+const dockBarProject = document.querySelector("#dock-bar-project");
+const dockBarTags = document.querySelector("#dock-bar-tags");
+const dockSheetTitle = document.querySelector("#dock-sheet-title");
+const dockSheetTurboBtn = document.querySelector("#dock-sheet-turbo");
+const dockSheetPinBtn = document.querySelector("#dock-sheet-pin");
+const dockSheetArchiveBtn = document.querySelector("#dock-sheet-archive");
+const dockMetaArchiveBtn = document.querySelector("#dock-meta-archive-btn");
+const dockMetaRemoveBtn = document.querySelector("#dock-meta-remove-btn");
+const dockSheetCloseBtn = document.querySelector("#dock-sheet-close");
+const dockNewProjectBtn = document.querySelector("#dock-new-project-btn");
+const dockProjectChips = document.querySelector("#dock-project-chips");
+const dockTagsList = document.querySelector("#dock-tags-list");
+const dockTagForm = document.querySelector("#dock-tag-form");
+const dockTagInput = document.querySelector("#dock-tag-input");
+const dockLinksSection = document.querySelector("#dock-links-section");
+const dockLinksList = document.querySelector("#dock-links-list");
+
+const taskMetaProjectsEl = document.querySelector("#task-meta-projects");
+const taskMetaNewProjectBtn = document.querySelector("#task-meta-new-project");
+
+const projectModalBackdrop = document.querySelector("#project-modal-backdrop");
+const projectModalHeading = document.querySelector("#project-modal-heading");
+const projectModalClose = document.querySelector("#project-modal-close");
+const projectModalForm = document.querySelector("#project-modal-form");
+const projectModalName = document.querySelector("#project-modal-name");
+const projectModalColors = document.querySelector("#project-modal-colors");
+const projectModalRules = document.querySelector("#project-modal-rules");
+const projectModalDelete = document.querySelector("#project-modal-delete");
+const projectModalCancel = document.querySelector("#project-modal-cancel");
+
+const PROJECT_PALETTE = [
+  "#2563eb",
+  "#7c3aed",
+  "#059669",
+  "#d97706",
+  "#dc2626",
+  "#0891b2",
+  "#db2777",
+  "#4f46e5"
+];
+
+const projectUiState = {
+  lastAutoFollowConvId: "",
+  lastActiveTabId: "",
+  dockOpen: true,
+  dockTab: "meta",
+  selectedDetailConvId: "",
+  dismissedAutoAssignSig: "",
+  editingProjectId: null,
+  selectedModalColor: PROJECT_PALETTE[0],
+  assignAfterCreateConvId: null,
+  currentSuggestions: []
+};
+
+function matchProjectClient(conv, projects) {
+  if (!conv || !Array.isArray(projects) || projects.length === 0) return null;
+  const hayParts = [
+    conv.title || "",
+    ...(Array.isArray(conv.tags) ? conv.tags : []),
+    ...(Array.isArray(conv.resources?.repos) ? conv.resources.repos.flatMap((r) => [r.label || "", r.shortName || ""]) : []),
+    ...(Array.isArray(conv.resources?.drives) ? conv.resources.drives.map((d) => d.label || "") : []),
+    ...(Array.isArray(conv.resources?.hosts) ? conv.resources.hosts.map((h) => h.label || "") : [])
+  ];
+  const haystack = hayParts.join(" ").toLowerCase();
+  if (!haystack.trim()) return null;
+  for (const proj of projects) {
+    const rules = Array.isArray(proj.rules) && proj.rules.length > 0
+      ? proj.rules
+      : [String(proj.name || "").trim().toLowerCase()].filter((x) => x.length >= 2);
+    for (const rule of rules) {
+      if (rule && haystack.includes(rule)) {
+        return { projectId: proj.id, projectName: proj.name, matchedRule: rule };
+      }
+    }
+  }
+  return null;
+}
+
+function computeAutoAssignSuggestionsClient(conversations, projects) {
+  const matches = [];
+  if (!Array.isArray(conversations) || !Array.isArray(projects) || projects.length === 0) {
+    return { totalCount: 0, matches };
+  }
+  const projectSet = new Set(projects.map((p) => p.id));
+  for (const conv of conversations) {
+    if (!conv?.id) continue;
+    if (conv.projectId && projectSet.has(conv.projectId)) continue;
+    const hit = matchProjectClient(conv, projects);
+    if (hit) {
+      matches.push({
+        id: conv.id,
+        projectId: hit.projectId,
+        projectName: hit.projectName,
+        matchedRule: hit.matchedRule
+      });
+    }
+  }
+  return { totalCount: matches.length, matches };
+}
+
+function renderProjectColorSwatches() {
+  if (!projectModalColors) return;
+  projectModalColors.replaceChildren(...PROJECT_PALETTE.map((hex) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "g-color-swatch" + (projectUiState.selectedModalColor === hex ? " is-selected" : "");
+    btn.style.background = hex;
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", String(projectUiState.selectedModalColor === hex));
+    btn.setAttribute("aria-label", hex);
+    btn.addEventListener("click", () => {
+      projectUiState.selectedModalColor = hex;
+      renderProjectColorSwatches();
+    });
+    return btn;
+  }));
+}
+
+function openProjectModal({ project = null, assignConvId = null, prefillName = "", prefillRules = "" } = {}) {
+  if (!projectModalBackdrop) return;
+  closeTaskMetaPopover();
+  projectUiState.editingProjectId = project?.id || null;
+  projectUiState.assignAfterCreateConvId = assignConvId || null;
+  projectUiState.selectedModalColor = project?.color || PROJECT_PALETTE[(uiState.lastPayload?.projects?.length || 0) % PROJECT_PALETTE.length];
+
+  if (projectModalHeading) {
+    projectModalHeading.textContent = project ? "プロジェクトを編集" : "新規プロジェクト";
+  }
+  if (projectModalName) {
+    projectModalName.value = project ? project.name : prefillName;
+  }
+  if (projectModalRules) {
+    projectModalRules.value = project && Array.isArray(project.rules) ? project.rules.join(", ") : prefillRules;
+  }
+  if (projectModalDelete) {
+    projectModalDelete.hidden = !project;
+  }
+  renderProjectColorSwatches();
+  projectModalBackdrop.hidden = false;
+  setTimeout(() => projectModalName?.focus(), 20);
+}
+
+function closeProjectModal() {
+  if (!projectModalBackdrop) return;
+  projectModalBackdrop.hidden = true;
+  projectUiState.editingProjectId = null;
+  projectUiState.assignAfterCreateConvId = null;
+}
+
+function createProjectDotEl(color) {
+  const dot = document.createElement("span");
+  dot.className = "g-proj-dot";
+  dot.style.background = color || PROJECT_PALETTE[0];
+  return dot;
+}
+
+const ATTRIBUTE_FILTER_ICONS = {
+  desktop: "💻",
+  repo: "📦",
+  drive: "📄",
+  host: "🖥",
+  tag: "#",
+  category: "🏷"
+};
+
+function getActiveAttributeFilters(prefs = uiState.lastPayload?.watchViewPrefs) {
+  return Array.isArray(prefs?.activeFilters) ? prefs.activeFilters : [];
+}
+
+function isAttributeFilterActive(type, value, prefs = uiState.lastPayload?.watchViewPrefs) {
+  const normType = String(type || "").trim().toLowerCase();
+  const normVal = String(value || "").trim().toLowerCase();
+  if (!normType || !normVal) return false;
+  return getActiveAttributeFilters(prefs).some(
+    (f) => String(f.type || "").toLowerCase() === normType && String(f.value || "").toLowerCase() === normVal
+  );
+}
+
+async function toggleAttributeFilter(type, value, label = "") {
+  const normType = String(type || "").trim().toLowerCase();
+  const normVal = String(value || "").trim();
+  if (!normType || !normVal) return;
+  const current = getActiveAttributeFilters();
+  const key = `${normType}:${normVal.toLowerCase()}`;
+  const exists = current.some((f) => `${String(f.type || "").toLowerCase()}:${String(f.value || "").toLowerCase()}` === key);
+  const next = exists
+    ? current.filter((f) => `${String(f.type || "").toLowerCase()}:${String(f.value || "").toLowerCase()}` !== key)
+    : [...current, { type: normType, value: normVal, label: String(label || normVal).trim() || normVal }].slice(0, 12);
+  try {
+    const nextPayload = await autoApprovalAction("update-watch-view-prefs", {
+      prefs: { activeFilters: next }
+    });
+    listInteractionState.lastTaskListRenderSig = "";
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    showText(autoFeedback, error?.message || "フィルタの更新に失敗しました。");
+  }
+}
+
+function matchesAttributeFilter(conv, filter) {
+  if (!conv || !filter?.type || !filter?.value) return true;
+  const type = String(filter.type).toLowerCase();
+  const target = String(filter.value).trim().toLowerCase();
+  if (!target) return true;
+  const res = conv.resources ?? { repos: [], drives: [], hosts: [], desktops: [] };
+  if (type === "desktop") {
+    return (res.desktops ?? []).some((d) => String(d?.label || "").trim().toLowerCase() === target);
+  }
+  if (type === "repo") {
+    return (res.repos ?? []).some((r) => {
+      const lbl = String(r?.label || "").trim().toLowerCase();
+      const shortName = String(r?.shortName || "").trim().toLowerCase();
+      return lbl === target || shortName === target;
+    });
+  }
+  if (type === "drive") {
+    return (res.drives ?? []).some((d) => {
+      const lbl = String(d?.label || "").trim().toLowerCase();
+      const url = String(d?.url || "").trim().toLowerCase();
+      return lbl === target || url === target;
+    });
+  }
+  if (type === "host") {
+    return (res.hosts ?? []).some((h) => {
+      const lbl = String(h?.label || "").trim().toLowerCase();
+      const detail = String(h?.detail || "").trim().toLowerCase();
+      return lbl === target || detail === target;
+    });
+  }
+  if (type === "tag") {
+    return (conv.tags ?? []).some((t) => String(t || "").trim().toLowerCase() === target);
+  }
+  if (type === "category") {
+    return String(conv.effectiveCategory || "").trim().toLowerCase() === target;
+  }
+  return true;
+}
+
+function formatAttributeFilterChipText(filter) {
+  const type = String(filter?.type || "").toLowerCase();
+  const lbl = String(filter?.label || filter?.value || "").trim();
+  if (type === "tag") return lbl.startsWith("#") ? lbl : `#${lbl}`;
+  const icon = ATTRIBUTE_FILTER_ICONS[type] || "🔎";
+  return `${icon} ${lbl}`;
+}
+
+function renderDetectedLinksInto(container, conv) {
+  if (!container) return 0;
+  const res = conv?.resources ?? { repos: [], drives: [], hosts: [], desktops: [] };
+  const entries = [
+    ...(res.desktops ?? []).map((d) => ({ type: "desktop", kind: "desktop", filterValue: d.label, filterLabel: d.label, label: `ローカル接続: ${d.label}`, url: "", copyText: d.label })),
+    ...(res.repos ?? []).map((r) => ({ type: "repo", kind: r.provider, filterValue: r.label, filterLabel: r.shortName || r.label, label: r.label, url: r.url, copyText: r.url || r.label })),
+    ...(res.drives ?? []).map((d) => ({ type: "drive", kind: d.kind, filterValue: d.label, filterLabel: d.label, label: d.label, url: d.url, copyText: d.url || d.label })),
+    ...(res.hosts ?? []).map((h) => ({ type: "host", kind: h.kind, filterValue: h.label, filterLabel: h.label, label: `${h.kind}: ${h.label}`, url: "", copyText: h.detail || h.label }))
+  ];
+  if (entries.length === 0) {
+    const empty = document.createElement("span");
+    empty.className = "g-muted";
+    empty.textContent = "会話内の GitHub / Drive / SSH を自動検出します";
+    container.replaceChildren(empty);
+    return 0;
+  }
+  container.replaceChildren(...entries.map((entry) => {
+    const active = isAttributeFilterActive(entry.type, entry.filterValue);
+    const row = document.createElement("div");
+    row.className = "g-meta-link-item is-split" + (active ? " is-filter-active" : "");
+
+    const filterBtn = document.createElement("button");
+    filterBtn.type = "button";
+    filterBtn.className = "g-meta-link-filter-btn";
+    filterBtn.setAttribute("aria-pressed", String(active));
+    filterBtn.title = active
+      ? `「${entry.filterLabel}」の絞り込みを解除`
+      : `「${entry.filterLabel}」で上段一覧を絞り込み`;
+
+    const icon = document.createElement("span");
+    icon.className = "g-meta-link-icon";
+    icon.textContent = resourceKindIcon(entry.type, entry.kind);
+    const lbl = document.createElement("span");
+    lbl.className = "g-meta-link-label";
+    lbl.textContent = entry.label;
+    filterBtn.append(icon, lbl);
+    filterBtn.addEventListener("click", () => {
+      void toggleAttributeFilter(entry.type, entry.filterValue, entry.filterLabel);
+    });
+
+    if (entry.url) {
+      const a = document.createElement("a");
+      a.className = "g-meta-link-ext-btn";
+      a.href = entry.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.title = entry.url;
+      a.textContent = "↗";
+      row.append(filterBtn, a);
+      return row;
+    }
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "g-meta-link-ext-btn";
+    copyBtn.title = "クリックでコピー";
+    copyBtn.textContent = "コピー";
+    copyBtn.addEventListener("click", () => {
+      void navigator.clipboard?.writeText(entry.copyText).then(() => {
+        copyBtn.textContent = "済 ✓";
+        setTimeout(() => { copyBtn.textContent = "コピー"; }, 1200);
+      }).catch(() => {});
+    });
+    row.append(filterBtn, copyBtn);
+    return row;
+  }));
+  return entries.length;
+}
 
 const categoryMetaMap = {
   dev: { label: "開発 · Dev", order: 1 },
@@ -1433,6 +1840,49 @@ function renderTaskMetaPopoverContent(conv) {
   if (taskMetaPinBtn) {
     taskMetaPinBtn.textContent = conv.pinned ? "📌 ピン留め中" : "📌 ピン留め";
   }
+  taskMetaArchiveBtn?.setAttribute("aria-pressed", String(conv.archived === true));
+  if (taskMetaArchiveBtn) {
+    taskMetaArchiveBtn.textContent = conv.archived ? "アーカイブ解除" : "アーカイブ";
+  }
+  if (taskMetaProjectsEl) {
+    const projects = Array.isArray(uiState.lastPayload?.projects) ? uiState.lastPayload.projects : [];
+    const projBtns = [];
+    const noneBtn = document.createElement("button");
+    noneBtn.type = "button";
+    noneBtn.className = "g-chip-btn" + (!conv.projectId ? " is-active" : "");
+    noneBtn.textContent = "未分類";
+    noneBtn.addEventListener("click", async () => {
+      try {
+        const nextPayload = await autoApprovalAction("update-task-taxonomy", {
+          id: conv.id,
+          patch: { projectId: null }
+        });
+        renderAutoApproval(nextPayload);
+      } catch (error) {
+        showText(autoFeedback, error.message);
+      }
+    });
+    projBtns.push(noneBtn);
+    for (const proj of projects) {
+      const pBtn = document.createElement("button");
+      pBtn.type = "button";
+      pBtn.className = "g-chip-btn" + (conv.projectId === proj.id ? " is-active" : "");
+      pBtn.append(createProjectDotEl(proj.color), document.createTextNode(proj.name));
+      pBtn.addEventListener("click", async () => {
+        try {
+          const nextPayload = await autoApprovalAction("update-task-taxonomy", {
+            id: conv.id,
+            patch: { projectId: proj.id }
+          });
+          renderAutoApproval(nextPayload);
+        } catch (error) {
+          showText(autoFeedback, error.message);
+        }
+      });
+      projBtns.push(pBtn);
+    }
+    taskMetaProjectsEl.replaceChildren(...projBtns);
+  }
   for (const btn of taskMetaCatBtns) {
     btn.classList.toggle("is-active", btn.dataset.metaCat === conv.categoryOverride);
   }
@@ -1521,6 +1971,50 @@ function renderTaskMetaPopoverContent(conv) {
       }));
     }
   }
+
+  const deepSection = document.querySelector("#task-meta-deep-section");
+  const deepBody = document.querySelector("#task-meta-deep-body");
+  if (deepSection && deepBody) {
+    const deep = conv.deepSummary || null;
+    if (deep && (deep.turnCount > 0 || deep.charCount > 0 || deep.lastUserPreview || deep.lastModelPreview)) {
+      deepSection.hidden = false;
+      const statsRow = document.createElement("div");
+      statsRow.className = "g-meta-deep-stats";
+      const pills = [
+        `${deep.turnCount || 0} ターン`,
+        `${(deep.charCount || 0).toLocaleString("ja-JP")} 文字`
+      ];
+      if (deep.codeLangs?.length) pills.push(`コード: ${deep.codeLangs.slice(0, 4).join(", ")}`);
+      if (deep.attachments?.length) pills.push(`添付 ${deep.attachments.length}`);
+      if (deep.hasCanvas) pills.push("Canvas");
+      for (const text of pills) {
+        const span = document.createElement("span");
+        span.className = "g-deep-pill";
+        span.textContent = text;
+        statsRow.append(span);
+      }
+      const nodes = [statsRow];
+      if (deep.lastUserPreview) {
+        const uBox = document.createElement("div");
+        uBox.className = "g-meta-deep-preview";
+        const strong = document.createElement("strong");
+        strong.textContent = "質問:";
+        uBox.append(strong, document.createTextNode(deep.lastUserPreview.slice(0, 140)));
+        nodes.push(uBox);
+      }
+      if (deep.lastModelPreview) {
+        const mBox = document.createElement("div");
+        mBox.className = "g-meta-deep-preview";
+        const strong = document.createElement("strong");
+        strong.textContent = "応答:";
+        mBox.append(strong, document.createTextNode(deep.lastModelPreview.slice(0, 140)));
+        nodes.push(mBox);
+      }
+      deepBody.replaceChildren(...nodes);
+    } else {
+      deepSection.hidden = true;
+    }
+  }
 }
 
 function openTaskMetaPopover(anchorEl, conv) {
@@ -1551,16 +2045,43 @@ function openTaskMetaPopover(anchorEl, conv) {
   taskMetaPopover.style.top = `${Math.round(top)}px`;
 }
 
-function sortConversations(list, sortBy) {
+function sortConversations(list, sortBy, archiveView = false) {
   const copy = [...list];
   copy.sort((a, b) => {
+    if (archiveView && sortBy === "sidebar") {
+      const aArch = a.archivedAt || 0;
+      const bArch = b.archivedAt || 0;
+      if (bArch !== aArch) return bArch - aArch;
+    }
     if (sortBy === "sidebar") {
+      const aLive = a.inOfficialSidebar && Number.isInteger(a.sidebarIndex);
+      const bLive = b.inOfficialSidebar && Number.isInteger(b.sidebarIndex);
+      if (aLive && bLive && a.sidebarIndex !== b.sidebarIndex) return a.sidebarIndex - b.sidebarIndex;
+      if (aLive !== bLive) return aLive ? -1 : 1;
       const aHas = Number.isInteger(a.sidebarIndex);
       const bHas = Number.isInteger(b.sidebarIndex);
       if (aHas && bHas && a.sidebarIndex !== b.sidebarIndex) return a.sidebarIndex - b.sidebarIndex;
       if (aHas !== bHas) return aHas ? -1 : 1;
+      const aSeen = a.sidebarSeenAt || 0;
+      const bSeen = b.sidebarSeenAt || 0;
+      if (bSeen !== aSeen) return bSeen - aSeen;
       if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
       if (Number(b.watching) !== Number(a.watching)) return Number(b.watching) - Number(a.watching);
+      return a.title.localeCompare(b.title, "ja");
+    }
+    if (sortBy === "created-desc" || sortBy === "created-asc") {
+      const aStart = Number.isFinite(a.startedAt) && a.startedAt > 0 ? a.startedAt : 0;
+      const bStart = Number.isFinite(b.startedAt) && b.startedAt > 0 ? b.startedAt : 0;
+      if (aStart !== bStart) {
+        if (aStart === 0) return 1;
+        if (bStart === 0) return -1;
+        return sortBy === "created-desc" ? (bStart - aStart) : (aStart - bStart);
+      }
+      const aHas = Number.isInteger(a.sidebarIndex);
+      const bHas = Number.isInteger(b.sidebarIndex);
+      if (aHas && bHas && a.sidebarIndex !== b.sidebarIndex) {
+        return sortBy === "created-desc" ? (a.sidebarIndex - b.sidebarIndex) : (b.sidebarIndex - a.sidebarIndex);
+      }
       return a.title.localeCompare(b.title, "ja");
     }
     if (sortBy === "count") {
@@ -1591,14 +2112,31 @@ function groupConversations(list, groupBy) {
     return groups;
   }
   if (groupBy === "status") {
-    const active = list.filter((c) => c.watching && c.openInTab && c.approvedCount > 0);
-    const idle = list.filter((c) => c.watching && c.openInTab && c.approvedCount === 0);
-    const closed = list.filter((c) => !c.openInTab);
-    const review = list.filter((c) => !c.watching && c.openInTab);
+    const quotaState = uiState.lastPayload?.quotaState;
+    const isQuotaWaiting = (c) => Boolean(c.watching && quotaState?.limited && quotaState.draftConversations?.[c.id]?.hasDraft);
+    const attention = [];
+    const running = [];
+    const unread = [];
+    const turboIdle = [];
+    const review = [];
+    for (const c of list) {
+      if (c.nativeStatus === "attention" || isQuotaWaiting(c)) {
+        attention.push(c);
+      } else if (c.nativeStatus === "running") {
+        running.push(c);
+      } else if (c.nativeStatus === "unread") {
+        unread.push(c);
+      } else if (c.watching) {
+        turboIdle.push(c);
+      } else {
+        review.push(c);
+      }
+    }
     const groups = [];
-    if (active.length) groups.push({ key: "status:active", label: "稼働中（承認実績あり）", items: active });
-    if (idle.length) groups.push({ key: "status:idle", label: "監視待機中", items: idle });
-    if (closed.length) groups.push({ key: "status:closed", label: "タブ外", items: closed });
+    if (attention.length) groups.push({ key: "status:attention", label: "🚩 要確認・承認待ち", items: attention });
+    if (running.length) groups.push({ key: "status:running", label: "● 実行中", items: running });
+    if (unread.length) groups.push({ key: "status:unread", label: "● 未読", items: unread });
+    if (turboIdle.length) groups.push({ key: "status:watching", label: "⚡ Turbo 監視中", items: turboIdle });
     if (review.length) groups.push({ key: "status:review", label: "手動確認", items: review });
     return groups;
   }
@@ -1754,6 +2292,36 @@ function findTokenRangesInOriginal(text, tokens) {
   return merged;
 }
 
+function buildMarkedSnippetFragment(markedText, fallbackTokens = []) {
+  const str = String(markedText || "");
+  if (!str.includes("\u0001")) {
+    return buildHighlightedFragment(str, fallbackTokens);
+  }
+  const frag = document.createDocumentFragment();
+  let cursor = 0;
+  while (cursor < str.length) {
+    const start = str.indexOf("\u0001", cursor);
+    if (start < 0) {
+      frag.append(document.createTextNode(str.slice(cursor)));
+      break;
+    }
+    if (start > cursor) {
+      frag.append(document.createTextNode(str.slice(cursor, start)));
+    }
+    const end = str.indexOf("\u0002", start + 1);
+    if (end < 0) {
+      frag.append(document.createTextNode(str.slice(start + 1)));
+      break;
+    }
+    const mark = document.createElement("mark");
+    mark.className = "g-match-hl";
+    mark.textContent = str.slice(start + 1, end);
+    frag.append(mark);
+    cursor = end + 1;
+  }
+  return frag;
+}
+
 function buildHighlightedFragment(text, tokens) {
   const frag = document.createDocumentFragment();
   const str = String(text || "");
@@ -1790,8 +2358,37 @@ function extractMatchSnippet(sourceText, tokens, maxLen = 96) {
   return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
 }
 
-function matchConversationQuery(conv, tokens) {
-  if (!tokens.length) return null;
+function detectQueryArchiveDirective(rawQuery) {
+  const q = String(rawQuery || "").trim();
+  if (!q) return null;
+  if (/(?:^|\s)-(?:is|has):archived?(?:\s|$)|(?:^|\s)archived?:(?:false|0|no|off)(?:\s|$)/i.test(q)) {
+    return false;
+  }
+  if (/(?:^|\s)(?:is|has):archived?(?:\s|$)|(?:^|\s)archived?:(?:true|1|yes|on)(?:\s|$)/i.test(q)) {
+    return true;
+  }
+  return null;
+}
+
+function matchConversationQuery(conv, rawTokens) {
+  const tokens = [];
+  for (const rawTok of rawTokens || []) {
+    const low = String(rawTok || "").toLowerCase();
+    if (/^-?(?:is|has):archived?$/.test(low) || /^archived?:(?:true|false|1|0|yes|no|on|off)$/.test(low)) {
+      if (low.startsWith("-") || /(?:false|0|no|off)$/.test(low)) {
+        if (conv.archived) return null;
+      } else if (!conv.archived) {
+        return null;
+      }
+      continue;
+    }
+    tokens.push(rawTok);
+  }
+  if (!tokens.length) {
+    return (rawTokens && rawTokens.length > 0)
+      ? { tokens: [], matchedInTitle: false, matchedInBody: false, sourceLabel: "", snippet: "" }
+      : null;
+  }
   const titleNorm = normalizeSearchText(conv.title);
   const bodyNorm = normalizeSearchText(conv.bodyText);
   const tagsRaw = (conv.tags || []).map((tag) => `#${tag}`).join(" ");
@@ -1845,10 +2442,42 @@ function matchConversationQuery(conv, tokens) {
   };
 }
 
+function cleanDisplayConversationTitle(raw) {
+  if (typeof raw !== "string") return "";
+  const normalized = raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normalized) return "";
+  const cleaned = normalized
+    .replace(/^(?:\(\d+\)|[•●])\s*/, "")
+    .replace(/\s*[-–—|·:]\s*(?:Google\s+Gemini|Gemini)\s*$/i, "")
+    .replace(/^(?:Google\s+Gemini|Gemini)\s*[-–—|·:]\s*/i, "")
+    .trim();
+  if (!cleaned) return "";
+  if (/^(?:Google\s+Gemini|Gemini|新しいチャット|new\s+chat|チャットを新規作成|無題のチャット|無題の会話|untitled(?:\s+chat)?)$/i.test(cleaned)) {
+    return "";
+  }
+  if (/^会話\s+[A-Za-z0-9_-]{4,16}$/.test(cleaned)) return "";
+  return cleaned;
+}
+
+function pickBestConversationTitle(id, ...candidates) {
+  for (const cand of candidates) {
+    const cleaned = cleanDisplayConversationTitle(cand);
+    if (cleaned) return cleaned;
+  }
+  return id ? `会話 ${String(id).slice(0, 8)}` : "会話";
+}
+
 function buildMergedConversations(payload) {
-  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [] } = payload;
-  const openMap = new Map(openTabs.map((t) => [t.id, t]));
-  const sidebarList = Array.isArray(sidebarCatalog) ? sidebarCatalog : [];
+  const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [], projects = [], deletedConversations = {}, notebookConversations = {} } = payload;
+  const deletedSet = new Set(Object.keys(deletedConversations || {}));
+  const notebookSet = new Set(Object.keys(notebookConversations || {}));
+  const isHiddenConv = (id) => deletedSet.has(id) || notebookSet.has(id);
+  const projectMap = new Map((Array.isArray(projects) ? projects : []).map((p) => [p.id, p]));
+  const openMap = new Map(openTabs.filter((t) => t?.id && !isHiddenConv(t.id)).map((t) => [t.id, t]));
+  const sidebarList = (Array.isArray(sidebarCatalog) ? sidebarCatalog : []).filter((e) => e?.id && !isHiddenConv(e.id));
   const sidebarMap = new Map();
   for (let i = 0; i < sidebarList.length; i++) {
     const entry = sidebarList[i];
@@ -1886,35 +2515,60 @@ function buildMergedConversations(payload) {
   }
 
   function decorate(base) {
-    const tax = taskTaxonomy[base.id] ?? { pinned: false, category: "auto", tags: [] };
-    const autoCategory = inferAutoCategory(base.title, base.recentHistory);
+    const tax = taskTaxonomy[base.id] ?? { pinned: false, category: "auto", tags: [], projectId: null };
+    const sidebarEntry = sidebarMap.get(base.id) || null;
+    const openEntry = openMap.get(base.id) || null;
+    const deepSummary = sqliteUiState.summaries[base.id] || null;
+    const resolvedTitle = pickBestConversationTitle(
+      base.id,
+      sidebarEntry?.inLatestScan ? sidebarEntry.title : "",
+      sidebarEntry?.title,
+      openEntry?.reliableTitle ? openEntry.title : "",
+      base.title,
+      openEntry?.title,
+      deepSummary?.title,
+      tax.archivedTitle
+    );
+    const resolvedProject = tax.projectId && projectMap.has(tax.projectId) ? projectMap.get(tax.projectId) : null;
+    const projectId = resolvedProject ? resolvedProject.id : null;
+    const autoCategory = inferAutoCategory(resolvedTitle, base.recentHistory);
     const effectiveCategory = tax.category && tax.category !== "auto" ? tax.category : autoCategory;
     const customTags = Array.isArray(tax.tags) ? tax.tags : [];
-    const autoTags = inferAutoTags(base.title, base.recentHistory, effectiveCategory);
+    const autoTags = inferAutoTags(resolvedTitle, base.recentHistory, effectiveCategory);
     const mergedTags = customTags.length > 0 ? customTags : autoTags;
     const lastActivityAt = base.recentHistory[0]?.at ?? base.addedAt ?? 0;
     const convHist = allHistoryMap.get(base.id) ?? base.recentHistory;
-    const inferredRes = extractResourcesFromHistoryAndTitle(base.title, convHist);
+    const inferredRes = extractResourcesFromHistoryAndTitle(resolvedTitle, convHist);
     const resources = mergeConversationResourcesForUi(conversationResources[base.id], inferredRes);
     const bodyEntry = conversationBodies[base.id];
     const commandTexts = searchHistoryMap.get(base.id) ?? convHist.map((h) => h.command || h.detail || "").filter(Boolean);
-    const sidebarEntry = sidebarMap.get(base.id) || null;
     const inOfficialSidebar = Boolean(sidebarEntry?.inLatestScan);
     const nativePinned = sidebarEntry?.nativePinned === true;
     const localPinned = tax.pinned === true;
     const effectivePinned = inOfficialSidebar ? nativePinned : (localPinned || nativePinned);
+    const archived = tax.archived === true;
+    const archivedAt = archived && Number.isFinite(tax.archivedAt) ? tax.archivedAt : 0;
     return {
       ...base,
+      title: resolvedTitle,
+      archived,
+      archivedAt,
       pinned: effectivePinned,
       localPinned,
       nativePinned,
       nativeStatus: sidebarEntry?.nativeStatus || "",
+      isActiveDom: sidebarEntry?.isActiveDom === true,
       sidebarIndex: sidebarEntry && Number.isInteger(sidebarEntry.resolvedIndex) ? sidebarEntry.resolvedIndex : null,
+      sidebarSeenAt: sidebarEntry?.seenAt || 0,
       inOfficialSidebar,
       resources,
-      bodyText: bodyEntry?.text || "",
-      bodyUpdatedAt: bodyEntry?.updatedAt || 0,
+      deepSummary,
+      turnCount: deepSummary?.turnCount || 0,
+      bodyText: bodyEntry?.text || [deepSummary?.lastUserPreview, deepSummary?.lastModelPreview].filter(Boolean).join(" \n ") || "",
+      bodyUpdatedAt: deepSummary?.updatedAt || bodyEntry?.updatedAt || 0,
       commandTexts,
+      projectId,
+      project: resolvedProject,
       categoryOverride: tax.category || "auto",
       autoCategory,
       effectiveCategory,
@@ -1922,6 +2576,18 @@ function buildMergedConversations(payload) {
       autoTags,
       tags: mergedTags,
       hasCustomTags: customTags.length > 0,
+      startedAt: (() => {
+        const candidates = [
+          deepSummary?.firstSeenAt,
+          sidebarEntry?.firstSeenAt,
+          sidebarEntry?.seenAt,
+          base.addedAt,
+          ...(Array.isArray(convHist) ? convHist.map((h) => h?.at) : []),
+          bodyEntry?.updatedAt,
+          deepSummary?.updatedAt
+        ].filter((ts) => Number.isFinite(ts) && ts > 0);
+        return candidates.length > 0 ? Math.min(...candidates) : 0;
+      })(),
       lastActivityAt
     };
   }
@@ -1929,6 +2595,7 @@ function buildMergedConversations(payload) {
   const seen = new Set();
   const merged = [];
   for (const target of config.targets ?? []) {
+    if (!target?.id || isHiddenConv(target.id)) continue;
     seen.add(target.id);
     const open = openMap.get(target.id);
     const mode = target.mode || (target.watching === true ? "turbo" : "review");
@@ -1948,7 +2615,7 @@ function buildMergedConversations(payload) {
     }));
   }
   for (const open of openTabs) {
-    if (seen.has(open.id)) continue;
+    if (!open?.id || seen.has(open.id) || isHiddenConv(open.id)) continue;
     seen.add(open.id);
     merged.push(decorate({
       id: open.id,
@@ -1984,7 +2651,35 @@ function buildMergedConversations(payload) {
       recentHistory: recentMap.get(entry.id) ?? []
     }));
   }
+  for (const [cid, tax] of Object.entries(taskTaxonomy || {})) {
+    if (!cid || seen.has(cid) || isHiddenConv(cid) || tax?.archived !== true) continue;
+    seen.add(cid);
+    const titleFallback = tax.archivedTitle || `会話 ${cid.slice(0, 8)}`;
+    const urlFallback = tax.archivedUrl || `https://gemini.google.com/app/${cid}`;
+    merged.push(decorate({
+      id: cid,
+      url: urlFallback,
+      title: titleFallback,
+      mode: "review",
+      watching: false,
+      openInTab: false,
+      tabId: null,
+      grouped: false,
+      autoDiscardable: true,
+      addedAt: tax.archivedAt || 0,
+      fromArchivedTaxonomy: true,
+      approvedCount: countMap.get(cid) ?? 0,
+      recentHistory: recentMap.get(cid) ?? []
+    }));
+  }
   return merged;
+}
+
+function getScopedConversationsForPayload(payload) {
+  if (!payload) return [];
+  const merged = buildMergedConversations(payload);
+  const showArchived = payload.watchViewPrefs?.showArchived === true;
+  return merged.filter((c) => Boolean(c.archived) === showArchived);
 }
 
 function formatShortTime(ts) {
@@ -2097,8 +2792,75 @@ const M3_SVG_ICONS = {
   drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   host: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
   tag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>',
-  tabClosed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" stroke-dasharray="3 2"/><path d="M9 12h6"/></svg>'
+  tabClosed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" stroke-dasharray="3 2"/><path d="M9 12h6"/></svg>',
+  archive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>',
+  unarchive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M12 17v-6"/><polyline points="9.5 13.5 12 11 14.5 13.5"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>'
 };
+
+function truncateForFeedback(title, max = 22) {
+  const s = String(title || "会話").trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+async function toggleConversationArchive(conv, desiredArchived) {
+  if (!conv?.id) return;
+  hideRichTooltip();
+  if (desiredArchived && projectUiState.selectedDetailConvId === conv.id && !uiState.lastPayload?.watchViewPrefs?.showArchived) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  if (!desiredArchived && projectUiState.selectedDetailConvId === conv.id && uiState.lastPayload?.watchViewPrefs?.showArchived) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  const nextPayload = await autoApprovalAction("set-conversation-archived", {
+    id: conv.id,
+    title: conv.title || "",
+    url: conv.url || "",
+    archived: desiredArchived
+  });
+  listInteractionState.lastTaskListRenderSig = "";
+  renderAutoApproval(nextPayload);
+  const shortTitle = truncateForFeedback(conv.title);
+  showUndoableFeedback(
+    desiredArchived ? `「${shortTitle}」をアーカイブしました` : `「${shortTitle}」を通常一覧に戻しました`,
+    async () => {
+      const reverted = await autoApprovalAction("set-conversation-archived", {
+        id: conv.id,
+        title: conv.title || "",
+        url: conv.url || "",
+        archived: !desiredArchived
+      });
+      listInteractionState.lastTaskListRenderSig = "";
+      renderAutoApproval(reverted);
+    }
+  );
+}
+
+async function removeConversationFromList(conv) {
+  if (!conv?.id) return;
+  hideRichTooltip();
+  if (projectUiState.selectedDetailConvId === conv.id) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  const snapshot = {
+    id: conv.id,
+    title: conv.title || "",
+    url: conv.url || "",
+    wasArchived: conv.archived === true
+  };
+  const nextPayload = await autoApprovalAction("remove-conversation-entry", { id: conv.id });
+  listInteractionState.lastTaskListRenderSig = "";
+  renderAutoApproval(nextPayload);
+  const shortTitle = truncateForFeedback(snapshot.title);
+  showUndoableFeedback(
+    `「${shortTitle}」を一覧から除外しました`,
+    async () => {
+      const restored = await autoApprovalAction("restore-deleted-conversation", snapshot);
+      listInteractionState.lastTaskListRenderSig = "";
+      renderAutoApproval(restored);
+    }
+  );
+}
 
 function createM3MetaIcon(kind, cls, tipTitle, tipSub = "", asButton = false) {
   const el = document.createElement(asButton ? "button" : "span");
@@ -2110,21 +2872,48 @@ function createM3MetaIcon(kind, cls, tipTitle, tipSub = "", asButton = false) {
   return el;
 }
 
-function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, currentGroupBy = "category") {
+function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, currentGroupBy = "none", selectedProjectId = "all") {
   const wrapper = document.createElement("div");
   wrapper.className = "g-conv-item";
 
   const pill = document.createElement("div");
-  pill.className = "g-conv-pill is-m3-card" +
+  pill.className = "g-conv-pill is-dense-row is-pure-row" +
+    (conv.archived ? " is-archived-row" : "") +
     (isWatchingStack ? " is-watching" : "") +
     (isWatchingStack && masterPaused ? " is-paused" : "");
   pill.dataset.convId = conv.id;
   pill.dataset.mode = conv.mode || (conv.watching ? "turbo" : "review");
   pill.dataset.tabState = conv.id === activeConvId ? "active" : (conv.openInTab ? "bg" : "closed");
 
-  // Row 1: Title (+ pin & native status icons) + Mode Pill
-  const topRow = document.createElement("div");
-  topRow.className = "g-conv-top-row";
+  const mainRow = document.createElement("div");
+  mainRow.className = "g-dense-main-row";
+
+  const pinBtn = document.createElement("button");
+  pinBtn.type = "button";
+  pinBtn.className = "g-dense-pin-btn" + (conv.pinned ? " is-pinned" : "");
+  pinBtn.innerHTML = M3_SVG_ICONS.pin;
+  pinBtn.setAttribute("aria-pressed", String(Boolean(conv.pinned)));
+  pinBtn.setAttribute("aria-label", conv.pinned ? "ピン留めを解除" : "ピン留め");
+  pinBtn.title = conv.pinned ? "クリックでピン留めを解除" : "クリックでピン留め";
+  pinBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    if (pinBtn.disabled) return;
+    pinBtn.disabled = true;
+    pinBtn.classList.add("is-syncing");
+    try {
+      const res = await autoApprovalAction("toggle-conversation-pin", {
+        id: conv.id,
+        pinned: !conv.pinned
+      });
+      listInteractionState.lastTaskListRenderSig = "";
+      renderAutoApproval(res);
+    } catch (error) {
+      showText(autoFeedback, error?.message || "ピン留め操作に失敗しました。");
+    } finally {
+      pinBtn.disabled = false;
+      pinBtn.classList.remove("is-syncing");
+    }
+  });
 
   const btn = document.createElement("button");
   btn.type = "button";
@@ -2133,260 +2922,118 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
   if (typeof conv.tabId === "number") btn.dataset.tabId = String(conv.tabId);
   if (conv.url) btn.dataset.convUrl = conv.url;
 
-  const titleRow = document.createElement("div");
-  titleRow.className = "g-conv-title-row";
-  if (conv.pinned) {
-    const pinIcon = createM3MetaIcon(
-      "pin",
-      "is-pinned",
-      conv.nativePinned ? "本家サイドバー固定中" : "拡張機能でピン留め中",
-      conv.nativePinned ? "Gemini本家の左サイドバーと双方向同期されています" : "右下のピンアイコンから解除できます",
-      false
-    );
-    titleRow.append(pinIcon);
+  if (selectedProjectId === "all") {
+    const dot = document.createElement("span");
+    dot.className = "g-dense-proj-dot" + (conv.project ? "" : " is-empty");
+    if (conv.project) {
+      dot.style.background = conv.project.color;
+    }
+    btn.append(dot);
   }
 
   const titleEl = document.createElement("span");
-  titleEl.className = "g-conv-title";
-  titleEl.dataset.tipTitle = conv.title;
-  titleEl.dataset.tipSub = conv.openInTab ? "クリックで1タブ表示スロットへ切替" : "クリックで会話タブを開く";
+  titleEl.className = "g-dense-title";
   if (conv.searchMatch?.matchedInTitle) {
     titleEl.replaceChildren(buildHighlightedFragment(conv.title, conv.searchMatch.tokens));
   } else {
     titleEl.textContent = conv.title;
   }
-  titleRow.append(titleEl);
+  btn.append(titleEl);
+
+  const statusCluster = document.createElement("span");
+  statusCluster.className = "g-dense-status-cluster";
 
   if (conv.nativeStatus === "attention") {
-    const flag = createM3MetaIcon("flag", "is-flag", "Gemini本家で確認・フラグあり", "承認待ちまたは通知フラグが付いています", false);
-    titleRow.append(flag);
+    const flag = createM3MetaIcon("flag", "is-flag", "", "", false);
+    statusCluster.append(flag);
   } else if (conv.nativeStatus === "running") {
     const run = document.createElement("span");
     run.className = "g-native-badge is-running";
+    run.setAttribute("aria-label", "実行中");
     run.textContent = "●";
-    run.dataset.tipTitle = "Gemini本家で実行中";
-    run.dataset.tipSub = "応答またはツール処理が進行中です";
-    titleRow.append(run);
+    statusCluster.append(run);
   } else if (conv.nativeStatus === "unread") {
     const unread = document.createElement("span");
     unread.className = "g-native-badge is-unread";
+    unread.setAttribute("aria-label", "未読");
     unread.textContent = "●";
-    unread.dataset.tipTitle = "Gemini本家で未読更新あり";
-    unread.dataset.tipSub = "新しい応答が到着しています";
-    titleRow.append(unread);
+    statusCluster.append(unread);
   }
 
-  btn.append(titleRow);
-  const modePill = createModePillButton(conv, masterPaused);
-  topRow.append(btn, modePill);
-
-  // Row 2: Clean Icon Meta Row + Hover Quick Actions
-  const bottomRow = document.createElement("div");
-  bottomRow.className = "g-conv-bottom-row";
-
-  const metaIconsRow = document.createElement("div");
-  metaIconsRow.className = "g-meta-icons-row";
-
-  if (conv.id === activeConvId) {
-    const activePill = document.createElement("span");
-    activePill.className = "g-status-pill is-active-tab";
-    activePill.textContent = t("badgeActive", "表示中");
-    activePill.dataset.tipTitle = "現在表示中のタブ";
-    activePill.dataset.tipSub = "1タブ集中モードの表示スロットでアクティブです";
-    metaIconsRow.append(activePill);
-  } else if (!conv.openInTab) {
-    const closedIcon = createM3MetaIcon(
-      "tabClosed",
-      "is-closed",
-      "タブ外（未起動）",
-      "会話タイトルをクリックすると1タブスロットで開きます",
-      false
-    );
-    metaIconsRow.append(closedIcon);
-  }
-
-  const recent = conv.recentHistory ?? [];
-  const latestItem = recent[0] ?? null;
-  const isExpanded = recent.length > 0 && uiState.expandedConvIds.has(conv.id);
   const quotaState = uiState.lastPayload?.quotaState;
   const draftInfo = quotaState?.limited ? quotaState.draftConversations?.[conv.id] : null;
-
   if (conv.watching && quotaState?.limited && draftInfo?.hasDraft) {
     const waitChip = document.createElement("span");
-    waitChip.className = "g-wait-chip";
-    waitChip.textContent = "⏳ 再開待機";
-    waitChip.dataset.tipTitle = "クォータ回復後に自動再開予定";
-    waitChip.dataset.tipSub = `下書き「${draftInfo.draftPreview}」が待機中`;
-    metaIconsRow.append(waitChip);
-  } else if (latestItem) {
-    const countChip = document.createElement("button");
-    countChip.type = "button";
-    countChip.className = "g-count-chip";
-    countChip.setAttribute("aria-expanded", String(isExpanded));
-    countChip.dataset.tipTitle = `自動承認 ${conv.approvedCount} 回`;
-    countChip.dataset.tipSub = `最終承認 ${formatFullTime(latestItem.at)} · クリックで直近履歴を展開`;
-    const countLabel = document.createElement("span");
-    countLabel.textContent = `✓ ${conv.approvedCount}`;
-    const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    chev.setAttribute("viewBox", "0 0 20 20");
-    chev.setAttribute("fill", "currentColor");
-    chev.setAttribute("aria-hidden", "true");
-    chev.setAttribute("class", "g-count-chev");
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("fill-rule", "evenodd");
-    path.setAttribute("clip-rule", "evenodd");
-    path.setAttribute("d", "M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z");
-    chev.append(path);
-    countChip.append(countLabel, chev);
-    countChip.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (uiState.expandedConvIds.has(conv.id)) {
-        uiState.expandedConvIds.delete(conv.id);
-      } else {
-        uiState.expandedConvIds.add(conv.id);
-      }
-      if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
-    });
-    metaIconsRow.append(countChip);
+    waitChip.className = "g-dense-wait";
+    waitChip.textContent = "⏳";
+    statusCluster.append(waitChip);
+  } else if ((conv.approvedCount || 0) > 0) {
+    const cntSpan = document.createElement("span");
+    cntSpan.className = "g-pure-count-badge";
+    cntSpan.textContent = `✓${conv.approvedCount}`;
+    statusCluster.append(cntSpan);
   }
 
-  // Resource icons (Desktop / Repo / Drive / Host) with rich Hover Tips
-  const res = conv.resources;
-  if (res) {
-    if (res.primaryDesktop && currentGroupBy !== "desktop") {
-      const desktopBtn = createM3MetaIcon(
-        "laptop",
-        "is-desktop",
-        `接続端末: ${res.primaryDesktop.label}`,
-        "クリックで接続先リンク一覧を表示",
-        true
-      );
-      desktopBtn.addEventListener("click", (event) => {
-        event.stopPropagation();
-        openTaskMetaPopover(desktopBtn, conv);
-      });
-      metaIconsRow.append(desktopBtn);
-    }
-    if (res.primaryRepo && currentGroupBy !== "repo") {
-      const repoBtn = createM3MetaIcon(
-        "repo",
-        "is-repo",
-        `リポジトリ: ${res.primaryRepo.label}`,
-        "クリックでリポジトリリンクを表示",
-        true
-      );
-      repoBtn.addEventListener("click", (event) => {
-        event.stopPropagation();
-        openTaskMetaPopover(repoBtn, conv);
-      });
-      metaIconsRow.append(repoBtn);
-    }
-    if (res.primaryDrive && currentGroupBy !== "resource") {
-      const driveBtn = createM3MetaIcon(
-        "drive",
-        "is-drive",
-        `Drive: ${res.primaryDrive.label}`,
-        "クリックで Google Drive リンクを表示",
-        true
-      );
-      driveBtn.addEventListener("click", (event) => {
-        event.stopPropagation();
-        openTaskMetaPopover(driveBtn, conv);
-      });
-      metaIconsRow.append(driveBtn);
-    }
-    if (res.primaryHost && !res.primaryDesktop) {
-      const hostBtn = createM3MetaIcon(
-        "host",
-        "is-host",
-        `接続先: ${res.primaryHost.kind} ${res.primaryHost.label}`,
-        "クリックで接続先詳細を表示",
-        true
-      );
-      hostBtn.addEventListener("click", (event) => {
-        event.stopPropagation();
-        openTaskMetaPopover(hostBtn, conv);
-      });
-      metaIconsRow.append(hostBtn);
-    }
+  if ((conv.mode || (conv.watching ? "turbo" : "review")) === "turbo") {
+    const turboBadge = document.createElement("span");
+    turboBadge.className = "g-pure-turbo-badge" + (masterPaused ? " is-paused" : "");
+    turboBadge.textContent = "⚡";
+    statusCluster.append(turboBadge);
   }
 
-  // Tag & Meta Popover Icon Button
-  const tagText = conv.tags.length ? conv.tags.map((x) => `#${x}`).join(" ") : "未分類";
-  const tagIconBtn = createM3MetaIcon(
-    "tag",
-    "is-tag" + (conv.hasCustomTags ? " is-custom" : ""),
-    `分類・タグ: ${tagText}`,
-    "クリックでカテゴリ・タグ・ピン留めを編集",
-    true
-  );
-  tagIconBtn.addEventListener("click", (event) => {
+  if (statusCluster.childElementCount > 0) {
+    btn.append(statusCluster);
+  }
+
+  const hoverActions = document.createElement("div");
+  hoverActions.className = "g-row-hover-actions";
+
+  const archBtn = document.createElement("button");
+  archBtn.type = "button";
+  archBtn.className = "g-row-action-btn";
+  archBtn.innerHTML = conv.archived ? M3_SVG_ICONS.unarchive : M3_SVG_ICONS.archive;
+  archBtn.setAttribute("aria-label", conv.archived ? "アーカイブを解除" : "アーカイブ");
+  archBtn.dataset.tipTitle = conv.archived ? "アーカイブ解除" : "アーカイブ";
+  archBtn.dataset.tipSub = conv.archived ? "通常のタスク一覧へ戻します" : "通常一覧から隠してアーカイブへ移動";
+  archBtn.addEventListener("click", (event) => {
     event.stopPropagation();
-    openTaskMetaPopover(tagIconBtn, conv);
+    void toggleConversationArchive(conv, !conv.archived).catch((err) => {
+      showText(autoFeedback, err?.message || "アーカイブ操作に失敗しました。");
+    });
   });
-  metaIconsRow.append(tagIconBtn);
+  hoverActions.append(archBtn);
 
-  // Right-side Quick Actions (Hover reveal: 1-click official pin toggle + optional open-bg)
-  const quickActions = document.createElement("div");
-  quickActions.className = "g-card-hover-actions";
-
-  if (conv.watching && !conv.openInTab) {
-    const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = "g-open-bg-btn";
-    openBtn.textContent = "裏で開く";
-    openBtn.dataset.tipTitle = "監視グループに裏タブ起動";
-    openBtn.dataset.tipSub = "現在の表示タブを切り替えずにバックグラウンドで開きます";
-    openBtn.addEventListener("click", async (event) => {
+  if (conv.archived || !conv.inOfficialSidebar) {
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "g-row-action-btn is-danger";
+    rmBtn.innerHTML = M3_SVG_ICONS.trash;
+    rmBtn.setAttribute("aria-label", "一覧から除外");
+    rmBtn.dataset.tipTitle = "一覧から除外";
+    rmBtn.dataset.tipSub = "拡張サイドバーからこの項目を消去します";
+    rmBtn.addEventListener("click", (event) => {
       event.stopPropagation();
-      openBtn.disabled = true;
-      try {
-        renderAutoApproval(await autoApprovalAction("open-background-tab", { id: conv.id }));
-      } catch (error) {
-        showText(autoFeedback, error.message);
-      } finally {
-        openBtn.disabled = false;
-      }
+      void removeConversationFromList(conv).catch((err) => {
+        showText(autoFeedback, err?.message || "一覧からの除外に失敗しました。");
+      });
     });
-    quickActions.append(openBtn);
+    hoverActions.append(rmBtn);
   }
 
-  const quickPinBtn = createM3MetaIcon(
-    "pin",
-    "g-quick-pin-btn" + (conv.pinned ? " is-on" : ""),
-    conv.pinned ? "本家の固定を解除" : "本家サイドバーに固定",
-    "1クリックで Gemini 本家の左サイドバーと連動します",
-    true
-  );
-  quickPinBtn.addEventListener("click", async (event) => {
-    event.stopPropagation();
-    const nextPinned = !conv.pinned;
-    quickPinBtn.disabled = true;
-    quickPinBtn.classList.add("is-syncing");
-    try {
-      const res = await autoApprovalAction("toggle-conversation-pin", {
-        id: conv.id,
-        pinned: nextPinned
-      });
-      renderAutoApproval(res);
-      if (res?.pinSync?.syncedOfficial) {
-        showText(autoFeedback, nextPinned ? "本家サイドバーに固定しました。" : "本家サイドバーの固定を解除しました。");
-      } else if (res?.pinSync?.appliedLocalFallback) {
-        showText(autoFeedback, nextPinned ? "拡張機能側でピン留めしました。" : "拡張機能側のピン留めを解除しました。");
-      } else {
-        showText(autoFeedback, `固定操作に失敗しました (${res?.pinSync?.reason || "unknown"})`);
-      }
-    } catch (error) {
-      showText(autoFeedback, error.message);
-    } finally {
-      quickPinBtn.disabled = false;
-      quickPinBtn.classList.remove("is-syncing");
+  mainRow.append(pinBtn, btn, hoverActions);
+  pill.append(mainRow);
+
+  // v4.5.0: No hover detail card on tasks; clicking selects task & updates lower square panel
+  btn.addEventListener("click", () => {
+    projectUiState.selectedDetailConvId = conv.id;
+    if (uiState.lastPayload) {
+      const mergedNow = buildMergedConversations(uiState.lastPayload);
+      const projectsNow = Array.isArray(uiState.lastPayload.projects) ? uiState.lastPayload.projects : [];
+      const pausedNow = uiState.lastPayload.config?.masterPaused === true;
+      const selectedNow = mergedNow.find((c) => c.id === conv.id) || conv;
+      renderActiveTaskDock(selectedNow, projectsNow, pausedNow, mergedNow);
     }
   });
-  quickActions.append(quickPinBtn);
-
-  bottomRow.append(metaIconsRow, quickActions);
-  pill.append(topRow, bottomRow);
 
   if (conv.searchMatch?.snippet) {
     const snip = document.createElement("div");
@@ -2394,17 +3041,16 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
     if (conv.searchMatch.sourceLabel) {
       const badge = document.createElement("span");
       badge.className = "g-match-badge";
-      badge.textContent = conv.searchMatch.sourceLabel;
+      badge.textContent = conv.searchMatch.hitCount > 1
+        ? `${conv.searchMatch.sourceLabel} ×${conv.searchMatch.hitCount}`
+        : conv.searchMatch.sourceLabel;
       snip.append(badge);
     }
-    snip.append(buildHighlightedFragment(conv.searchMatch.snippet, conv.searchMatch.tokens));
+    snip.append(buildMarkedSnippetFragment(conv.searchMatch.snippet, conv.searchMatch.tokens));
     pill.append(snip);
   }
 
   wrapper.append(pill);
-  if (isExpanded) {
-    wrapper.append(renderMiniDrawer(conv));
-  }
   return wrapper;
 }
 
@@ -2777,6 +3423,12 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
     masterPaused ? "1" : "0",
     prefs.groupBy || "",
     prefs.sortBy || "",
+    prefs.selectedProjectId || "all",
+    prefs.turboOnly ? "1" : "0",
+    prefs.showArchived ? "A" : "N",
+    prefs.compactDensity ? "1" : "0",
+    prefs.fontScale || "normal",
+    prefs.wrapTitles ? "1" : "0",
     Array.isArray(prefs.collapsedGroups) ? prefs.collapsedGroups.join(",") : "",
     activeFilterTag || "",
     queryRaw || "",
@@ -2791,10 +3443,10 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
       const draft = quotaState?.limited && quotaState.draftConversations?.[c.id]?.hasDraft ? "1" : "0";
       const res = c.resources || {};
       const resSig = [
-        res.desktop ? "d" : "",
-        Array.isArray(res.repos) ? res.repos.join(",") : "",
+        res.primaryDesktop?.key || "",
+        Array.isArray(res.repos) ? res.repos.map((r) => r.key || r.label).join(",") : "",
         Array.isArray(res.drives) ? res.drives.length : 0,
-        Array.isArray(res.hosts) ? res.hosts.join(",") : ""
+        Array.isArray(res.hosts) ? res.hosts.map((h) => h.key || h.label).join(",") : ""
       ].join("|");
       parts.push([
         c.id,
@@ -2803,16 +3455,23 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
         c.watching ? "1" : "0",
         c.openInTab ? "1" : "0",
         c.tabId ?? "",
+        c.archived ? "1" : "0",
+        c.archivedAt || 0,
         c.pinned ? "1" : "0",
         c.nativePinned ? "1" : "0",
         c.nativeStatus || "",
+        c.isActiveDom ? "1" : "0",
+        c.turnCount || 0,
         c.approvedCount ?? 0,
         latestAt,
         expanded,
         draft,
+        c.projectId || "",
+        c.project?.color || "",
         (c.tags || []).join(","),
         resSig,
-        c.searchMatch?.matchedInTitle ? "m" : ""
+        c.searchMatch?.matchedInTitle ? "m" : "",
+        c.searchMatch?.snippet || ""
       ].join("~"));
     }
   }
@@ -2821,6 +3480,7 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
 
 function renderAutoApproval(payload) {
   if (!payload?.config) return;
+  autoApprovalRenderSeq += 1;
   if (listInteractionState.pointerDownInList) {
     listInteractionState.pendingPayload = payload;
     return;
@@ -2836,8 +3496,10 @@ function renderAutoApproval(payload) {
   const { config, history = [], activeTab = null } = payload;
   const masterPaused = config.masterPaused === true;
   const merged = buildMergedConversations(payload);
-  const watchingList = merged.filter((c) => c.watching);
-  const offList = merged.filter((c) => !c.watching);
+  const activeMerged = merged.filter((c) => !c.archived);
+  const archivedMerged = merged.filter((c) => c.archived);
+  const watchingList = activeMerged.filter((c) => c.watching);
+  const offList = activeMerged.filter((c) => !c.watching);
 
   renderMasterPauseButton(masterPaused);
   showText(tabWatchBadge, masterPaused ? "停止" : String(watchingList.length));
@@ -2854,6 +3516,20 @@ function renderAutoApproval(payload) {
     const singleTabOn = config.singleTabFocusMode !== false;
     singleTabFocusCheckbox.setAttribute("aria-checked", String(singleTabOn));
   }
+  const activeStrategy = config.watchStrategy === "multi-tab" ? "multi-tab" : "patrol";
+  document.querySelectorAll("[data-watch-strategy]").forEach((btn) => {
+    const selected = btn.dataset.watchStrategy === activeStrategy;
+    btn.classList.toggle("is-selected", selected);
+    btn.setAttribute("aria-checked", String(selected));
+  });
+  const patrolHibernateSwitch = document.querySelector("#patrol-auto-hibernate");
+  const patrolHibernateRow = document.querySelector("#patrol-hibernate-row");
+  if (patrolHibernateSwitch) {
+    patrolHibernateSwitch.setAttribute("aria-checked", String(config.patrolAutoHibernate === true));
+  }
+  if (patrolHibernateRow) {
+    patrolHibernateRow.hidden = activeStrategy !== "patrol";
+  }
   const desktopAppUrl = typeof config.desktopAppUrl === "string" && config.desktopAppUrl.trim()
     ? config.desktopAppUrl.trim()
     : "gemini://";
@@ -2866,9 +3542,21 @@ function renderAutoApproval(payload) {
     openDesktopAppBtn.dataset.tipTitle = "Gemini Desktop App を開く";
     openDesktopAppBtn.dataset.tipSub = `起動先: ${resolvedDesktopUrl}`;
   }
+  const patrolStatus = payload.patrolStatus || null;
+  const computeNeedsBgOpen = () => {
+    if (watchingList.length === 0 || masterPaused) return false;
+    if (activeStrategy === "multi-tab") {
+      return watchingList.some((c) => !c.openInTab);
+    }
+    const nonActiveWatched = watchingList.filter((c) => !activeTab || c.id !== activeTab.id);
+    if (nonActiveWatched.length === 0) return false;
+    if (patrolStatus?.patrolTabOpen || patrolStatus?.hibernated) return false;
+    return (patrolStatus?.attentionCount || 0) > 0 || (patrolStatus?.hotCount || 0) > 0;
+  };
+  const needsBgOpen = computeNeedsBgOpen();
   if (openMissingBtn) {
-    const hasMissing = watchingList.some((c) => !c.openInTab);
-    openMissingBtn.hidden = !hasMissing;
+    openMissingBtn.hidden = !needsBgOpen;
+    openMissingBtn.textContent = activeStrategy === "patrol" ? "巡回タブを起動" : "裏で開く";
   }
 
   // 最上部「現在開いている会話」行（同じく4モードピルで操作可能）
@@ -2901,12 +3589,75 @@ function renderAutoApproval(payload) {
   // 互換カウント＆未オープン監視タブ行
   showText(activeCountEl, String(watchingList.length));
   if (offCountEl) showText(offCountEl, String(offList.length));
+  const hasMissingWatching = needsBgOpen;
   if (watchMissingRowEl) {
-    watchMissingRowEl.hidden = !watchingList.some((c) => !c.openInTab);
+    watchMissingRowEl.hidden = !hasMissingWatching;
+  }
+  const topBgOpenBtn = document.querySelector("#watch-bg-open-icon-btn");
+  if (topBgOpenBtn) {
+    topBgOpenBtn.hidden = !hasMissingWatching;
+    topBgOpenBtn.dataset.tipTitle = activeStrategy === "patrol"
+      ? "巡回ワーカータブを起動"
+      : "未オープンの監視中タスクを裏で開く";
+  }
+  const usageStripSub = document.querySelector("#usage-strip-sub");
+  if (usageStripSub) {
+    if (activeStrategy === "patrol") {
+      const pState = patrolStatus?.hibernated
+        ? "休眠中 (🚩で自動復帰)"
+        : (patrolStatus?.patrolTabOpen ? "巡回ワーカー稼働中 (裏1タブ)" : "シグナル待機中 (裏0タブ)");
+      usageStripSub.textContent = `省メモリ巡回 · ${pState}`;
+      usageStripSub.hidden = false;
+    } else {
+      usageStripSub.textContent = "従来方式 · 1タスク1タブ常駐";
+      usageStripSub.hidden = false;
+    }
   }
 
-  // 案C: ツールバー・タグフィルター・ピン留め＋折りたたみグルーピング描画
-  const prefs = payload.watchViewPrefs ?? { groupBy: "category", sortBy: "sidebar", filterTag: "all", collapsedGroups: [] };
+  // v4.3.0: 案C プロジェクトピル・自動追従・超高密度・下部属性ドック
+  const projects = Array.isArray(payload.projects) ? payload.projects : [];
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
+  const rawPrefs = payload.watchViewPrefs ?? {
+    groupBy: "none",
+    sortBy: "sidebar",
+    filterTag: "all",
+    selectedProjectId: "all",
+    autoFollowProject: false,
+    compactDensity: false,
+    fontScale: "normal",
+    wrapTitles: false,
+    turboOnly: false,
+    showArchived: false,
+    collapsedGroups: []
+  };
+
+  let effectiveProjectId = rawPrefs.selectedProjectId || "all";
+  if (effectiveProjectId !== "all" && effectiveProjectId !== "inbox" && !projectMap.has(effectiveProjectId)) {
+    effectiveProjectId = "all";
+  }
+
+  // v4.6.0: 開いている Gemini タスクが切り替わったら下段パネル（関連・詳細）を自動追従させる
+  const activeConvObj = activeTab?.id ? merged.find((c) => c.id === activeTab.id) : null;
+  if (activeTab?.id && activeTab.id !== projectUiState.lastActiveTabId) {
+    projectUiState.lastActiveTabId = activeTab.id;
+    projectUiState.selectedDetailConvId = activeTab.id;
+  }
+
+  // 上段の一覧フィルタ自動追従はオプトイン（autoFollowProject === true のときのみ）
+  if (rawPrefs.autoFollowProject === true && activeTab?.id && activeTab.id !== projectUiState.lastAutoFollowConvId) {
+    projectUiState.lastAutoFollowConvId = activeTab.id;
+    const targetProjectId = activeConvObj?.projectId && projectMap.has(activeConvObj.projectId)
+      ? activeConvObj.projectId
+      : "all";
+    if (targetProjectId !== effectiveProjectId) {
+      effectiveProjectId = targetProjectId;
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { selectedProjectId: targetProjectId, filterTag: "all" }
+      }).catch(() => {});
+    }
+  }
+
+  const prefs = { ...rawPrefs, selectedProjectId: effectiveProjectId };
   const collapsedSet = new Set(prefs.collapsedGroups ?? []);
 
   if (watchGroupBySelect && watchGroupBySelect.value !== prefs.groupBy) {
@@ -2917,9 +3668,180 @@ function renderAutoApproval(payload) {
   }
   renderWatchViewControls(prefs);
 
-  // 全タグを収集してタグフィルターバーを構築
+  const activeFontScale = ["compact", "normal", "large"].includes(prefs.fontScale)
+    ? prefs.fontScale
+    : (prefs.compactDensity === true ? "compact" : "normal");
+  const wrapOn = prefs.wrapTitles === true;
+  if (panelWatchEl) {
+    panelWatchEl.classList.toggle("is-ultra-compact", activeFontScale === "compact");
+    panelWatchEl.classList.toggle("is-font-large", activeFontScale === "large");
+    panelWatchEl.classList.toggle("is-wrap-titles", wrapOn);
+  }
+  document.querySelectorAll("[data-font-scale]").forEach((btn) => {
+    const on = btn.dataset.fontScale === activeFontScale;
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  });
+  const wrapToggleEl = document.querySelector("#watch-wrap-titles-toggle");
+  if (wrapToggleEl) {
+    wrapToggleEl.classList.toggle("is-active", wrapOn);
+    wrapToggleEl.setAttribute("aria-pressed", String(wrapOn));
+  }
+  if (watchAutofollowToggle) {
+    const afOn = prefs.autoFollowProject === true;
+    watchAutofollowToggle.classList.toggle("is-active", afOn);
+    watchAutofollowToggle.setAttribute("aria-pressed", String(afOn));
+  }
+  if (watchTurboFilterToggle) {
+    const turboOn = prefs.turboOnly === true;
+    watchTurboFilterToggle.classList.toggle("is-active", turboOn);
+    watchTurboFilterToggle.setAttribute("aria-pressed", String(turboOn));
+  }
+  const queryDirectiveArchived = detectQueryArchiveDirective(uiState.watchFilterQuery || "");
+  const effectiveShowArchived = queryDirectiveArchived !== null
+    ? queryDirectiveArchived
+    : (prefs.showArchived === true);
+  const scopedConvs = effectiveShowArchived ? archivedMerged : activeMerged;
+  if (watchArchiveFilterToggle) {
+    const archViewOn = prefs.showArchived === true;
+    watchArchiveFilterToggle.classList.toggle("is-active", archViewOn);
+    watchArchiveFilterToggle.setAttribute("aria-pressed", String(archViewOn));
+    watchArchiveFilterToggle.dataset.tipTitle = archViewOn
+      ? "アーカイブ表示中（クリックで通常一覧へ）"
+      : `アーカイブ済みを表示 (${archivedMerged.length}件)`;
+    watchArchiveFilterToggle.dataset.tipSub = archViewOn
+      ? "通常のタスク一覧に戻ります"
+      : "アーカイブした会話一覧に切り替えます";
+  }
+  if (watchArchiveBtnDot) {
+    watchArchiveBtnDot.hidden = archivedMerged.length === 0 || prefs.showArchived === true;
+    watchArchiveBtnDot.style.background = "var(--g-muted)";
+  }
+  if (projectUiState.selectedDetailConvId && !merged.some((c) => c.id === projectUiState.selectedDetailConvId)) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  if (watchDensityToggle) {
+    const denseOn = activeFontScale === "compact";
+    watchDensityToggle.classList.toggle("is-active", denseOn);
+    watchDensityToggle.setAttribute("aria-pressed", String(denseOn));
+  }
+
+  // プロジェクトピルバーを描画
+  if (watchProjectPillsEl) {
+    const projectCounts = new Map();
+    let inboxCount = 0;
+    for (const conv of scopedConvs) {
+      if (conv.projectId && projectMap.has(conv.projectId)) {
+        projectCounts.set(conv.projectId, (projectCounts.get(conv.projectId) ?? 0) + 1);
+      } else {
+        inboxCount += 1;
+      }
+    }
+    const pillNodes = [];
+
+    const allPill = document.createElement("button");
+    allPill.type = "button";
+    allPill.role = "tab";
+    allPill.className = "g-proj-pill" + (effectiveProjectId === "all" ? " is-active" : "");
+    allPill.setAttribute("aria-selected", String(effectiveProjectId === "all"));
+    const allLbl = document.createElement("span");
+    allLbl.textContent = "すべて";
+    const allCnt = document.createElement("span");
+    allCnt.className = "g-proj-pill-count";
+    allCnt.textContent = String(scopedConvs.length);
+    allPill.append(allLbl, allCnt);
+    allPill.addEventListener("click", () => {
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { selectedProjectId: "all", filterTag: "all" }
+      }).then(renderAutoApproval);
+    });
+    pillNodes.push(allPill);
+
+    for (const proj of projects) {
+      const cnt = projectCounts.get(proj.id) ?? 0;
+      const pBtn = document.createElement("button");
+      pBtn.type = "button";
+      pBtn.role = "tab";
+      pBtn.className = "g-proj-pill" + (effectiveProjectId === proj.id ? " is-active" : "");
+      pBtn.setAttribute("aria-selected", String(effectiveProjectId === proj.id));
+      const lbl = document.createElement("span");
+      lbl.textContent = proj.name;
+      const cntEl = document.createElement("span");
+      cntEl.className = "g-proj-pill-count";
+      cntEl.textContent = String(cnt);
+      const editSpan = document.createElement("span");
+      editSpan.className = "g-proj-pill-edit";
+      editSpan.textContent = "✎";
+      editSpan.title = "プロジェクトを編集";
+      editSpan.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openProjectModal({ project: proj });
+      });
+      pBtn.append(createProjectDotEl(proj.color), lbl, cntEl, editSpan);
+      pBtn.addEventListener("click", () => {
+        void autoApprovalAction("update-watch-view-prefs", {
+          prefs: { selectedProjectId: proj.id, filterTag: "all" }
+        }).then(renderAutoApproval);
+      });
+      pillNodes.push(pBtn);
+    }
+
+    if (projects.length > 0) {
+      const inboxPill = document.createElement("button");
+      inboxPill.type = "button";
+      inboxPill.role = "tab";
+      inboxPill.className = "g-proj-pill" + (effectiveProjectId === "inbox" ? " is-active" : "");
+      inboxPill.setAttribute("aria-selected", String(effectiveProjectId === "inbox"));
+      const inboxLbl = document.createElement("span");
+      inboxLbl.textContent = "未分類";
+      const inboxCnt = document.createElement("span");
+      inboxCnt.className = "g-proj-pill-count";
+      inboxCnt.textContent = String(inboxCount);
+      inboxPill.append(inboxLbl, inboxCnt);
+      inboxPill.addEventListener("click", () => {
+        void autoApprovalAction("update-watch-view-prefs", {
+          prefs: { selectedProjectId: "inbox", filterTag: "all" }
+        }).then(renderAutoApproval);
+      });
+      pillNodes.push(inboxPill);
+    }
+
+    const addProjBtn = document.createElement("button");
+    addProjBtn.type = "button";
+    addProjBtn.className = "g-proj-pill is-add";
+    addProjBtn.textContent = "＋ プロジェクト";
+    addProjBtn.addEventListener("click", () => openProjectModal());
+    pillNodes.push(addProjBtn);
+
+    watchProjectPillsEl.replaceChildren(...pillNodes);
+  }
+
+  // 自動プロジェクト提案バー
+  if (watchAutoassignBarEl) {
+    const suggestionResult = computeAutoAssignSuggestionsClient(activeMerged, projects);
+    projectUiState.currentSuggestions = suggestionResult.matches;
+    const sugSig = suggestionResult.matches.map((m) => `${m.id}:${m.projectId}`).join(",");
+    if (suggestionResult.totalCount > 0 && sugSig !== projectUiState.dismissedAutoAssignSig) {
+      watchAutoassignBarEl.hidden = false;
+      if (watchAutoassignTextEl) {
+        watchAutoassignTextEl.textContent = `✨ ${suggestionResult.totalCount}件の未分類タスクにプロジェクト候補が見つかりました`;
+      }
+    } else {
+      watchAutoassignBarEl.hidden = true;
+    }
+  }
+
+  // アーカイブスコープ & プロジェクト & Turbo 絞り込み
+  const projectFilteredConvs = scopedConvs.filter((c) => {
+    if (!effectiveShowArchived && prefs.turboOnly && !c.watching) return false;
+    if (effectiveProjectId === "inbox") return !c.projectId;
+    if (effectiveProjectId !== "all") return c.projectId === effectiveProjectId;
+    return true;
+  });
+
+  // 選択中プロジェクト内のタグを収集してサブタグバー＆タグフィルターを構築
   const tagCounts = new Map();
-  for (const conv of merged) {
+  for (const conv of projectFilteredConvs) {
     for (const tag of conv.tags) {
       tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
     }
@@ -2927,6 +3849,11 @@ function renderAutoApproval(payload) {
   const activeFilterTag = prefs.filterTag && prefs.filterTag !== "all" && tagCounts.has(prefs.filterTag)
     ? prefs.filterTag
     : "all";
+
+  if (watchSubtagBarEl) {
+    watchSubtagBarEl.hidden = true;
+    watchSubtagBarEl.replaceChildren();
+  }
 
   if (watchTagFilterToggle) {
     watchTagFilterToggle.classList.toggle("is-active", activeFilterTag !== "all" || taskMetaState.tagBarOpen);
@@ -2942,7 +3869,7 @@ function renderAutoApproval(payload) {
       const allBtn = document.createElement("button");
       allBtn.type = "button";
       allBtn.className = "g-chip-btn" + (activeFilterTag === "all" ? " is-active" : "");
-      allBtn.textContent = `すべて (${merged.length})`;
+      allBtn.textContent = `すべて (${scopedConvs.length})`;
       allBtn.addEventListener("click", () => {
         void autoApprovalAction("update-watch-view-prefs", { prefs: { filterTag: "all" } }).then(renderAutoApproval);
       });
@@ -2964,23 +3891,69 @@ function renderAutoApproval(payload) {
   }
 
   const tagFilteredConvs = activeFilterTag === "all"
-    ? merged
-    : merged.filter((c) => c.tags.includes(activeFilterTag));
+    ? projectFilteredConvs
+    : projectFilteredConvs.filter((c) => c.tags.includes(activeFilterTag));
+
+  const activeAttrFilters = getActiveAttributeFilters(prefs);
+  const attrFilteredConvs = activeAttrFilters.length === 0
+    ? tagFilteredConvs
+    : tagFilteredConvs.filter((c) => activeAttrFilters.every((f) => matchesAttributeFilter(c, f)));
 
   const queryRaw = uiState.watchFilterQuery || "";
+  const queryTrimmed = queryRaw.trim();
   const queryTokens = tokenizeSearchQuery(queryRaw);
-  const filteredConvs = queryTokens.length === 0
-    ? tagFilteredConvs.map((c) => ({ ...c, searchMatch: null }))
-    : tagFilteredConvs
-        .map((c) => {
-          const match = matchConversationQuery(c, queryTokens);
-          return match ? { ...c, searchMatch: match } : null;
-        })
-        .filter(Boolean);
+  const useSqliteHits = Boolean(
+    queryTrimmed &&
+    sqliteUiState.ready &&
+    sqliteUiState.searchHits instanceof Map &&
+    sqliteUiState.searchQuery === queryTrimmed
+  );
+
+  let filteredConvs;
+  if (!queryTrimmed) {
+    filteredConvs = attrFilteredConvs.map((c) => ({ ...c, searchMatch: null }));
+  } else if (useSqliteHits) {
+    const highlightTokens = queryTokens.filter((tok) => !/^[a-z]+:/i.test(tok) && !tok.startsWith("-"));
+    filteredConvs = attrFilteredConvs
+      .map((c) => {
+        const hit = sqliteUiState.searchHits.get(c.id);
+        if (!hit) {
+          // Also match local-only command history / open tab titles not yet in SQLite
+          if (highlightTokens.length > 0 && !/[a-z]+:/i.test(queryTrimmed)) {
+            const fallback = matchConversationQuery(c, highlightTokens);
+            return fallback ? { ...c, searchMatch: fallback } : null;
+          }
+          return null;
+        }
+        return {
+          ...c,
+          searchMatch: {
+            tokens: highlightTokens,
+            matchedInTitle: hit.matchedInTitle,
+            matchedInBody: hit.matchedInBody,
+            sourceLabel: hit.sourceLabel || "SQLite",
+            snippet: hit.snippet || "",
+            hitCount: hit.hitCount || 1,
+            score: hit.score
+          }
+        };
+      })
+      .filter(Boolean);
+  } else {
+    filteredConvs = attrFilteredConvs
+      .map((c) => {
+        const match = matchConversationQuery(c, queryTokens);
+        return match ? { ...c, searchMatch: match } : null;
+      })
+      .filter(Boolean);
+  }
 
   if (watchFilterCountEl) {
-    if (queryTokens.length > 0) {
-      watchFilterCountEl.textContent = `${filteredConvs.length}/${tagFilteredConvs.length}`;
+    if (queryTrimmed) {
+      const msHint = useSqliteHits && Number.isFinite(sqliteUiState.searchElapsedMs)
+        ? ` · ${sqliteUiState.searchElapsedMs}ms`
+        : "";
+      watchFilterCountEl.textContent = `${filteredConvs.length}/${attrFilteredConvs.length}${msHint}`;
       watchFilterCountEl.hidden = false;
     } else {
       watchFilterCountEl.hidden = true;
@@ -2994,17 +3967,39 @@ function renderAutoApproval(payload) {
     if (filteredConvs.length === 0) {
       const empty = document.createElement("div");
       empty.className = "g-empty-box";
+      const matchingArchivedCount = (!effectiveShowArchived && queryTokens.length > 0)
+        ? archivedMerged.filter((c) => Boolean(useSqliteHits ? sqliteUiState.searchHits.get(c.id) : matchConversationQuery(c, queryTokens))).length
+        : 0;
       if (queryTokens.length > 0) {
-        empty.textContent = `「${queryRaw.trim()}」に一致するタスクはありません（タブ外の未閲覧会話は一度開くと本文が検索対象になります）`;
+        empty.textContent = effectiveShowArchived
+          ? `アーカイブ済みに「${queryRaw.trim()}」と一致する会話はありません`
+          : `「${queryRaw.trim()}」に一致するタスクはありません（タブ外の未閲覧会話は一度開くと本文が検索対象になります）`;
+      } else if (effectiveShowArchived) {
+        empty.textContent = "アーカイブ済みの会話はありません（タスク行の右端アイコンまたは下段パネルから整理できます）";
+      } else if (activeAttrFilters.length > 0) {
+        empty.textContent = `${activeAttrFilters.map(formatAttributeFilterChipText).join(" + ")} に一致する会話はありません`;
       } else {
         empty.textContent = activeFilterTag === "all"
-          ? "監視対象の会話はまだありません"
+          ? "表示できる会話はありません"
           : `#${activeFilterTag} に一致する会話はありません`;
       }
-      const emptySig = `EMPTY:${activeFilterTag}:${queryRaw.trim()}`;
+      const emptyNodes = [empty];
+      if (matchingArchivedCount > 0) {
+        const archHintBtn = document.createElement("button");
+        archHintBtn.type = "button";
+        archHintBtn.className = "g-archived-search-hint";
+        archHintBtn.textContent = `アーカイブ済みに ${matchingArchivedCount}件の一致があります — 表示`;
+        archHintBtn.addEventListener("click", () => {
+          void autoApprovalAction("update-watch-view-prefs", {
+            prefs: { showArchived: true }
+          }).then(renderAutoApproval);
+        });
+        emptyNodes.push(archHintBtn);
+      }
+      const emptySig = `EMPTY:${effectiveShowArchived ? "A" : "N"}:${matchingArchivedCount}:${effectiveProjectId}:${prefs.turboOnly ? "1" : "0"}:${activeFilterTag}:${activeAttrFilters.map((f) => `${f.type}:${f.value}`).join(",")}:${queryRaw.trim()}`;
       if (listInteractionState.lastTaskListRenderSig !== emptySig) {
         listInteractionState.lastTaskListRenderSig = emptySig;
-        watchGroupedContainer.replaceChildren(empty);
+        watchGroupedContainer.replaceChildren(...emptyNodes);
         if (richTooltipAnchor && !richTooltipAnchor.isConnected) hideRichTooltip();
       }
     } else {
@@ -3012,12 +4007,12 @@ function renderAutoApproval(payload) {
       if (prefs.groupBy === "none" && prefs.sortBy === "sidebar") {
         sections.push({
           key: "all",
-          label: "すべてのタスク（本家順）",
-          items: sortConversations(filteredConvs, "sidebar")
+          label: effectiveShowArchived ? "アーカイブ済み" : "すべてのタスク（本家順）",
+          items: sortConversations(filteredConvs, "sidebar", effectiveShowArchived)
         });
       } else {
-        const pinnedItems = sortConversations(filteredConvs.filter((c) => c.pinned), prefs.sortBy);
-        const normalItems = sortConversations(filteredConvs.filter((c) => !c.pinned), prefs.sortBy);
+        const pinnedItems = sortConversations(filteredConvs.filter((c) => c.pinned), prefs.sortBy, effectiveShowArchived);
+        const normalItems = sortConversations(filteredConvs.filter((c) => !c.pinned), prefs.sortBy, effectiveShowArchived);
         if (pinnedItems.length > 0) {
           sections.push({ key: "pinned", label: "📌 ピン留め", items: pinnedItems });
         }
@@ -3035,6 +4030,13 @@ function renderAutoApproval(payload) {
       );
       if (nextTaskListSig !== listInteractionState.lastTaskListRenderSig) {
         listInteractionState.lastTaskListRenderSig = nextTaskListSig;
+        if (sections.length === 1 && sections[0].key === "all") {
+          const listEl = document.createElement("div");
+          listEl.className = "g-pill-list";
+          listEl.append(...sections[0].items.map((c) => renderConvPill(c, c.watching, activeTab?.id, masterPaused, prefs.groupBy, effectiveProjectId)));
+          watchGroupedContainer.replaceChildren(listEl);
+          if (richTooltipAnchor && !richTooltipAnchor.isConnected) hideRichTooltip();
+        } else {
         const groupNodes = sections.map((sec) => {
         const details = document.createElement("details");
         details.className = "g-task-group";
@@ -3078,13 +4080,14 @@ function renderAutoApproval(payload) {
 
         const listEl = document.createElement("div");
         listEl.className = "g-pill-list";
-        listEl.append(...sec.items.map((c) => renderConvPill(c, c.watching, activeTab?.id, masterPaused, prefs.groupBy)));
+        listEl.append(...sec.items.map((c) => renderConvPill(c, c.watching, activeTab?.id, masterPaused, prefs.groupBy, effectiveProjectId)));
 
         details.append(summary, listEl);
         return details;
       });
         watchGroupedContainer.replaceChildren(...groupNodes);
         if (richTooltipAnchor && !richTooltipAnchor.isConnected) hideRichTooltip();
+        }
       }
     }
   }
@@ -3099,6 +4102,36 @@ function renderAutoApproval(payload) {
       closeTaskMetaPopover();
     }
   }
+
+  // v4.4.0 / v4.11.0: オブジェクトアイコン状態・アクティブフィルタチップ・モーダル・ホバーカード同期
+  renderObjectBarAndFilters(scopedConvs, projects, effectiveProjectId, activeFilterTag, prefs, archivedMerged.length, effectiveShowArchived);
+  syncOpenObjectModalsAndHoverCard(scopedConvs, merged, projects, effectiveProjectId, activeFilterTag, masterPaused);
+
+  // v4.12.0: 下部パネルは常に現在表示中のタスク・会話（activeTab）とデータ同期する
+  if (payload.activeTab?.id) {
+    projectUiState.selectedDetailConvId = payload.activeTab.id;
+  }
+  const dockFallbackConv = activeConvObj || (payload.activeTab?.id
+    ? {
+        id: payload.activeTab.id,
+        title: payload.activeTab.title || "会話",
+        url: payload.activeTab.url || `https://gemini.google.com/app/${payload.activeTab.id}`,
+        tabId: payload.activeTab.tabId ?? null,
+        open: true,
+        active: true,
+        watching: false,
+        permissionMode: "off",
+        tags: [],
+        customTags: [],
+        repos: [],
+        resources: [],
+        recentLogs: [],
+        allHistory: [],
+        archived: false,
+        archivedAt: 0
+      }
+    : (scopedConvs[0] || null));
+  renderActiveTaskDock(dockFallbackConv, projects, masterPaused, merged);
 
   // 各監視カード内へ最新ログ＋ミニタイムライン展開を統合したため、下部の単発カードは非表示
   if (latestJumpBtn) latestJumpBtn.hidden = true;
@@ -3116,7 +4149,7 @@ function renderAutoApproval(payload) {
         : null);
     const nextAnchor = openMenuCtx.inCurrentRow
       ? currentRow.querySelector(".g-mode-pill")
-      : document.querySelector(`.g-conv-pill[data-conv-id="${CSS.escape(openMenuCtx.convId)}"] .g-mode-pill`);
+      : document.querySelector(`.g-conv-pill[data-conv-id="${CSS.escape(openMenuCtx.convId)}"] :is(.g-mode-pill, .g-dense-mode-btn)`);
     if (updatedConv && nextAnchor) {
       modeMenuState.anchorEl = nextAnchor;
       modeMenuState.targetConv = updatedConv;
@@ -3127,17 +4160,26 @@ function renderAutoApproval(payload) {
   }
 }
 
+let autoApprovalRenderSeq = 0;
+
 async function refreshAutoApproval() {
+  const seq = ++autoApprovalRenderSeq;
   try {
-    renderAutoApproval(await autoApprovalAction("status"));
+    const payload = await autoApprovalAction("status");
+    if (seq < autoApprovalRenderSeq) return;
+    renderAutoApproval(payload);
   } catch {
+    if (seq < autoApprovalRenderSeq) return;
     showText(autoFeedback, "自動承認の状態を取得できませんでした。");
   }
 }
 
 async function pollWatchedConversations() {
+  const seq = ++autoApprovalRenderSeq;
   try {
-    renderAutoApproval(await autoApprovalAction("poll-watched"));
+    const payload = await autoApprovalAction("poll-watched");
+    if (seq < autoApprovalRenderSeq) return;
+    renderAutoApproval(payload);
   } catch {
     // 一時的な通信失敗は次回サイクルで再取得
   }
@@ -3148,6 +4190,7 @@ tabDashboardBtn?.addEventListener("click", () => setUiTab("dashboard"));
 tabLogsBtn.addEventListener("click", () => setUiTab("logs"));
 tabSettingsBtn?.addEventListener("click", () => setUiTab(uiState.activeTab === "settings" ? (uiState.prevNonSettingsTab || "watch") : "settings"));
 watchAddToggleBtn?.addEventListener("click", () => {
+  closeWatchViewModal();
   if (!manualForm) return;
   manualForm.hidden = !manualForm.hidden;
   if (!manualForm.hidden) manualUrlInput?.focus();
@@ -3264,6 +4307,29 @@ if (desktopAppUrlSaveBtn && desktopAppUrlInput) {
   });
 }
 
+document.querySelectorAll("[data-watch-strategy]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const strategy = btn.dataset.watchStrategy === "multi-tab" ? "multi-tab" : "patrol";
+    try {
+      const nextPayload = await autoApprovalAction("set-watch-strategy", { strategy });
+      renderAutoApproval(nextPayload);
+    } catch (error) {
+      showText(autoFeedback, error.message);
+    }
+  });
+});
+
+document.querySelector("#patrol-auto-hibernate")?.addEventListener("click", async (event) => {
+  const sw = event.currentTarget;
+  const currentlyOn = sw.getAttribute("aria-checked") === "true";
+  try {
+    const nextPayload = await autoApprovalAction("set-patrol-auto-hibernate", { enabled: !currentlyOn });
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
 if (openMissingBtn) {
   openMissingBtn.addEventListener("click", async () => {
     openMissingBtn.disabled = true;
@@ -3312,11 +4378,29 @@ historyClearBtn.addEventListener("click", async () => {
   }
 });
 
-// サイドパネル表示中は Service Worker と持続ポートを接続し、裏タブの即時ウェイクアップを維持する
+// サイドパネル表示中は Service Worker と持続ポートを接続し、裏タブの即時ウェイクアップ＋リアルタイム差分プッシュを維持する
 let panelKeepalivePort = null;
 function connectPanelKeepalive() {
   try {
     panelKeepalivePort = chrome.runtime.connect({ name: "gemini-panel-keepalive" });
+    panelKeepalivePort.onMessage.addListener((msg) => {
+      if (msg?.source !== "gemini-gravity-sync") return;
+      queueSidebarAwareAutoApprovalRefresh();
+      if (sqliteUiState.ready && sqliteUiState.client) {
+        void sqliteUiState.client.drain().then((res) => {
+          if (res?.stats) {
+            sqliteUiState.stats = res.stats;
+            sqliteUiState.summaries = res.summaries || sqliteUiState.summaries;
+            renderSqliteStatusUi();
+            if (uiState.watchFilterQuery?.trim()) {
+              scheduleSqliteSearch(uiState.watchFilterQuery);
+            } else if (res.drained > 0 && uiState.lastPayload) {
+              renderAutoApproval(uiState.lastPayload);
+            }
+          }
+        }).catch(() => {});
+      }
+    });
     panelKeepalivePort.onDisconnect.addListener(() => {
       panelKeepalivePort = null;
       setTimeout(connectPanelKeepalive, 1500);
@@ -3329,11 +4413,16 @@ applyI18n();
 connectPanelKeepalive();
 
 void refreshAutoApproval();
+void autoApprovalAction("sync-official-sidebar-now")
+  .then((res) => {
+    if (res?.config) renderAutoApproval(res);
+  })
+  .catch(() => {});
 setInterval(() => {
   if (!document.hidden && !modeMenuState.open && !listInteractionState.pointerDownInList && !listInteractionState.focusInFlight) {
     void pollWatchedConversations();
   }
-}, 1500);
+}, 4000);
 
 
 usageStripBtn?.addEventListener("click", () => {
@@ -4190,6 +5279,8 @@ const viewGroupOptions = [
 const viewSortOptions = [
   { key: "sidebar", label: "本家順" },
   { key: "recent", label: "最新順" },
+  { key: "created-desc", label: "開始日時 ↓" },
+  { key: "created-asc", label: "開始日時 ↑" },
   { key: "count", label: "回数順" },
   { key: "title", label: "名前順" }
 ];
@@ -4209,8 +5300,7 @@ function renderWatchViewControls(prefs) {
       btn.textContent = opt.label;
       btn.addEventListener("click", async (event) => {
         event.stopPropagation();
-        if (watchViewPopover) watchViewPopover.hidden = true;
-        watchViewPillBtn?.setAttribute("aria-expanded", "false");
+        closeWatchViewModal();
         try {
           renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
             prefs: { groupBy: opt.key }
@@ -4231,8 +5321,7 @@ function renderWatchViewControls(prefs) {
       btn.textContent = opt.label;
       btn.addEventListener("click", async (event) => {
         event.stopPropagation();
-        if (watchViewPopover) watchViewPopover.hidden = true;
-        watchViewPillBtn?.setAttribute("aria-expanded", "false");
+        closeWatchViewModal();
         try {
           renderAutoApproval(await autoApprovalAction("update-watch-view-prefs", {
             prefs: { sortBy: opt.key }
@@ -4246,16 +5335,35 @@ function renderWatchViewControls(prefs) {
   }
 }
 
+function openWatchViewModal() {
+  if (!watchViewModalBackdrop) return;
+  closeProjectsListModal();
+  closeTagsListModal();
+  closeProjectModal();
+  closeTaskHoverCardImmediate();
+  if (watchViewPopover) watchViewPopover.hidden = false;
+  watchViewModalBackdrop.hidden = false;
+  watchViewPillBtn?.setAttribute("aria-expanded", "true");
+}
+
+function closeWatchViewModal() {
+  if (watchViewModalBackdrop) watchViewModalBackdrop.hidden = true;
+  watchViewPillBtn?.setAttribute("aria-expanded", "false");
+}
+
 watchViewPillBtn?.addEventListener("click", (event) => {
   event.stopPropagation();
-  if (!watchViewPopover) return;
-  const nextOpen = watchViewPopover.hidden;
-  watchViewPopover.hidden = !nextOpen;
-  watchViewPillBtn.setAttribute("aria-expanded", String(nextOpen));
+  if (!watchViewModalBackdrop) return;
+  if (watchViewModalBackdrop.hidden) {
+    openWatchViewModal();
+  } else {
+    closeWatchViewModal();
+  }
 });
 
-watchViewPopover?.addEventListener("click", (event) => {
-  event.stopPropagation();
+watchViewModalCloseBtn?.addEventListener("click", closeWatchViewModal);
+watchViewModalBackdrop?.addEventListener("click", (event) => {
+  if (event.target === watchViewModalBackdrop) closeWatchViewModal();
 });
 
 historyFilterToggleBtn?.addEventListener("click", () => {
@@ -4266,10 +5374,332 @@ historyFilterToggleBtn?.addEventListener("click", () => {
   historyFilterToggleBtn.setAttribute("aria-expanded", String(nextOpen));
 });
 
-// ==================== v2.15.0: タスク横断フィルタ入力イベント ====================
+// ==================== v4.2.0: SQLite WASM (OPFS) + FTS5 全文検索 & リアルタイム同期 UI ====================
+const watchSearchMetaEl = document.querySelector("#watch-search-meta");
+const watchSearchEngineBadge = document.querySelector("#watch-search-engine-badge");
+const watchSyncNowBtn = document.querySelector("#watch-sync-now");
+const sqliteModeChip = document.querySelector("#sqlite-mode-chip");
+const sqliteStatsSummaryEl = document.querySelector("#sqlite-stats-summary");
+const sqliteSyncNowBtn = document.querySelector("#sqlite-sync-now");
+const sqliteCrawlSidebarBtn = document.querySelector("#sqlite-crawl-sidebar");
+const sqliteRebuildFtsBtn = document.querySelector("#sqlite-rebuild-fts");
+const sqliteExportBtn = document.querySelector("#sqlite-export-btn");
+const sqliteImportBtn = document.querySelector("#sqlite-import-btn");
+const sqliteImportFileInput = document.querySelector("#sqlite-import-file");
+const sqliteFeedbackEl = document.querySelector("#sqlite-feedback");
+
+function formatBytesJa(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function setSqliteFeedback(msg, isError = false) {
+  if (!sqliteFeedbackEl) return;
+  const text = String(msg || "").trim();
+  sqliteFeedbackEl.hidden = !text;
+  sqliteFeedbackEl.textContent = text;
+  sqliteFeedbackEl.classList.toggle("is-error", Boolean(text && isError));
+}
+
+function renderSqliteStatusUi() {
+  const st = sqliteUiState.stats;
+  if (sqliteModeChip) {
+    if (sqliteUiState.failed) {
+      sqliteModeChip.textContent = "フォールバック";
+      sqliteModeChip.classList.remove("is-ready");
+    } else if (sqliteUiState.ready && st) {
+      sqliteModeChip.textContent = st.storageMode === "opfs-sahpool" ? "OPFS 永続" : "メモリ同期";
+      sqliteModeChip.classList.add("is-ready");
+    } else {
+      sqliteModeChip.textContent = "初期化中";
+      sqliteModeChip.classList.remove("is-ready");
+    }
+  }
+  if (sqliteStatsSummaryEl) {
+    if (sqliteUiState.failed) {
+      sqliteStatsSummaryEl.textContent = `SQLite Worker 利用不可のため標準検索モードで稼働中 (${sqliteUiState.client?.getLastError?.() || ""})`;
+    } else if (st) {
+      const syncedStr = st.lastSyncedAt ? formatShortTime(st.lastSyncedAt) : "未同期";
+      sqliteStatsSummaryEl.textContent =
+        `SQLite ${st.sqliteVersion} · 会話 ${st.conversationsCount}件（本文済 ${st.indexedConversationsCount}件 / ${st.turnsCount}ターン）· ${(st.totalChars || 0).toLocaleString("ja-JP")}文字 · ${formatBytesJa(st.dbSizeBytes)} · 最終同期 ${syncedStr}`;
+    }
+  }
+  if (watchSearchEngineBadge) {
+    if (sqliteUiState.ready && st) {
+      const ms = sqliteUiState.searchQuery && Number.isFinite(sqliteUiState.searchElapsedMs)
+        ? ` · ${sqliteUiState.searchElapsedMs}ms`
+        : "";
+      watchSearchEngineBadge.textContent = `SQLite FTS5 (${st.turnsCount}T${ms})`;
+      watchSearchEngineBadge.classList.add("is-ready");
+    } else {
+      watchSearchEngineBadge.textContent = sqliteUiState.failed ? "標準検索" : "SQLite 起動中…";
+      watchSearchEngineBadge.classList.remove("is-ready");
+    }
+  }
+}
+
+function scheduleSqliteSearch(rawQuery) {
+  const trimmed = String(rawQuery || "").trim();
+  if (sqliteUiState.searchTimer !== null) {
+    clearTimeout(sqliteUiState.searchTimer);
+    sqliteUiState.searchTimer = null;
+  }
+  if (!trimmed) {
+    sqliteUiState.searchQuery = "";
+    sqliteUiState.searchHits = null;
+    sqliteUiState.searchElapsedMs = 0;
+    renderSqliteStatusUi();
+    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    return;
+  }
+  if (!sqliteUiState.ready || !sqliteUiState.client) {
+    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    return;
+  }
+  const reqSeq = ++sqliteUiState.searchSeq;
+  sqliteUiState.searchTimer = setTimeout(async () => {
+    sqliteUiState.searchTimer = null;
+    try {
+      const res = await sqliteUiState.client.search(trimmed, 300);
+      if (reqSeq !== sqliteUiState.searchSeq) return;
+      const map = new Map();
+      for (const hit of res?.results || []) {
+        if (hit?.convId) map.set(hit.convId, hit);
+      }
+      sqliteUiState.searchQuery = trimmed;
+      sqliteUiState.searchHits = map;
+      sqliteUiState.searchElapsedMs = Number.isFinite(res?.elapsedMs) ? res.elapsedMs : 0;
+      sqliteUiState.searchEngineLabel = res?.engine || "sqlite-fts5";
+      renderSqliteStatusUi();
+      if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    } catch {
+      if (reqSeq !== sqliteUiState.searchSeq) return;
+      sqliteUiState.searchHits = null;
+      if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    }
+  }, 45);
+}
+
+async function initSqliteEngineClient() {
+  try {
+    const mod = await import(chrome.runtime.getURL("storage/db-client.mjs"));
+    sqliteUiState.client = mod.createSqliteClient({
+      onUpdated: (msg) => {
+        if (msg?.stats) sqliteUiState.stats = msg.stats;
+        if (msg?.summaries) sqliteUiState.summaries = msg.summaries;
+        renderSqliteStatusUi();
+        if (uiState.watchFilterQuery?.trim()) {
+          scheduleSqliteSearch(uiState.watchFilterQuery);
+        } else if (uiState.lastPayload) {
+          renderAutoApproval(uiState.lastPayload);
+        }
+      }
+    });
+    const initRes = await sqliteUiState.client.init();
+    sqliteUiState.ready = true;
+    sqliteUiState.failed = false;
+    sqliteUiState.stats = initRes?.stats || null;
+    sqliteUiState.summaries = initRes?.summaries || {};
+
+    // One-time seed from legacy chrome.storage.local cache so existing conversations are immediately searchable
+    if (!sqliteUiState.seededLegacy) {
+      sqliteUiState.seededLegacy = true;
+      try {
+        const legacy = await chrome.runtime.sendMessage({
+          source: "gemini-auto-approval-panel",
+          type: "get-legacy-seed-data"
+        });
+        if (legacy && !legacy.error) {
+          const seeded = await sqliteUiState.client.seedLegacy(legacy);
+          if (seeded?.stats) sqliteUiState.stats = seeded.stats;
+          if (seeded?.summaries) sqliteUiState.summaries = seeded.summaries;
+          if (legacy.conversationBodies && Object.keys(legacy.conversationBodies).length > 0) {
+            void chrome.runtime.sendMessage({
+              source: "gemini-auto-approval-panel",
+              type: "purge-legacy-bodies"
+            }).catch(() => {});
+          }
+        }
+      } catch {}
+    }
+
+    renderSqliteStatusUi();
+    if (uiState.watchFilterQuery?.trim()) {
+      scheduleSqliteSearch(uiState.watchFilterQuery);
+    } else if (uiState.lastPayload) {
+      renderAutoApproval(uiState.lastPayload);
+    }
+  } catch (err) {
+    sqliteUiState.failed = true;
+    sqliteUiState.ready = false;
+    console.warn("[Gemini Gravity] SQLite worker init failed:", err?.message || err);
+    renderSqliteStatusUi();
+  }
+}
+
+void initSqliteEngineClient();
+
+async function triggerRealtimeSidebarSync(fullCrawl = false) {
+  const btn = fullCrawl ? sqliteCrawlSidebarBtn : watchSyncNowBtn;
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add("is-syncing");
+  }
+  if (sqliteSyncNowBtn && !fullCrawl) sqliteSyncNowBtn.disabled = true;
+  setSqliteFeedback(fullCrawl ? "公式サイドバーを末尾まで自動走査しています…" : "公式サイドバーと会話内容を同期中…");
+  try {
+    const res = await autoApprovalAction(fullCrawl ? "crawl-official-sidebar" : "sync-official-sidebar-now");
+    renderAutoApproval(res);
+    if (sqliteUiState.ready && sqliteUiState.client) {
+      const drained = await sqliteUiState.client.drain();
+      if (drained?.stats) sqliteUiState.stats = drained.stats;
+      if (drained?.summaries) sqliteUiState.summaries = drained.summaries;
+      renderSqliteStatusUi();
+      renderAutoApproval(res);
+    }
+    if (fullCrawl) {
+      const cnt = res?.crawlResult?.count ?? 0;
+      const msg = res?.crawlResult?.ok
+        ? `公式サイドバー全件同期が完了しました（${cnt} 件取得）。`
+        : `全件同期を実行できませんでした（${res?.crawlResult?.reason || "Gemini タブを開いてください"}）。`;
+      setSqliteFeedback(msg, !res?.crawlResult?.ok);
+      showText(autoFeedback, msg);
+    } else {
+      const n = res?.syncedTabs ?? 0;
+      const msg = n > 0 ? `Gemini タブ ${n} 件から最新状態を同期しました。` : "開いている Gemini タブがありません。";
+      setSqliteFeedback(msg, n === 0);
+      showText(autoFeedback, msg);
+    }
+  } catch (error) {
+    setSqliteFeedback(error.message, true);
+    showText(autoFeedback, error.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove("is-syncing");
+    }
+    if (sqliteSyncNowBtn) sqliteSyncNowBtn.disabled = false;
+  }
+}
+
+watchSyncNowBtn?.addEventListener("click", () => {
+  void triggerRealtimeSidebarSync(false);
+});
+sqliteSyncNowBtn?.addEventListener("click", () => {
+  void triggerRealtimeSidebarSync(false);
+});
+sqliteCrawlSidebarBtn?.addEventListener("click", () => {
+  void triggerRealtimeSidebarSync(true);
+});
+
+sqliteRebuildFtsBtn?.addEventListener("click", async () => {
+  if (!sqliteUiState.ready || !sqliteUiState.client) {
+    setSqliteFeedback("SQLite エンジンが未準備です。", true);
+    return;
+  }
+  sqliteRebuildFtsBtn.disabled = true;
+  setSqliteFeedback("FTS5 二段インデックスを再構築中…");
+  try {
+    const res = await sqliteUiState.client.rebuildFts();
+    if (res?.stats) sqliteUiState.stats = res.stats;
+    if (res?.summaries) sqliteUiState.summaries = res.summaries;
+    renderSqliteStatusUi();
+    setSqliteFeedback("FTS5 インデックスを再構築しました。");
+  } catch (error) {
+    setSqliteFeedback(error.message, true);
+  } finally {
+    sqliteRebuildFtsBtn.disabled = false;
+  }
+});
+
+sqliteExportBtn?.addEventListener("click", async () => {
+  if (!sqliteUiState.ready || !sqliteUiState.client) {
+    setSqliteFeedback("SQLite エンジンが未準備です。", true);
+    return;
+  }
+  sqliteExportBtn.disabled = true;
+  setSqliteFeedback("SQLite データベースを書き出し中…");
+  try {
+    const res = await sqliteUiState.client.exportDb();
+    const blob = new Blob([res.buffer], { type: "application/x-sqlite3" });
+    const url = URL.createObjectURL(blob);
+    const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `gemini-gravity-${ts}.sqlite3`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    setSqliteFeedback(`.sqlite3 ファイルを書き出しました（${formatBytesJa(res.byteLength)}）。`);
+  } catch (error) {
+    setSqliteFeedback(error.message, true);
+  } finally {
+    sqliteExportBtn.disabled = false;
+  }
+});
+
+sqliteImportBtn?.addEventListener("click", () => {
+  sqliteImportFileInput?.click();
+});
+
+sqliteImportFileInput?.addEventListener("change", async () => {
+  const file = sqliteImportFileInput.files?.[0];
+  sqliteImportFileInput.value = "";
+  if (!file) return;
+  if (!sqliteUiState.ready || !sqliteUiState.client) {
+    setSqliteFeedback("SQLite エンジンが未準備です。", true);
+    return;
+  }
+  sqliteImportBtn.disabled = true;
+  setSqliteFeedback(`${file.name} をインポートして FTS5 インデックスを更新中…`);
+  try {
+    const buf = await file.arrayBuffer();
+    const res = await sqliteUiState.client.importDb(buf);
+    if (res?.stats) sqliteUiState.stats = res.stats;
+    if (res?.summaries) sqliteUiState.summaries = res.summaries;
+    renderSqliteStatusUi();
+    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    setSqliteFeedback(`インポート完了: 会話 ${res.importedConvs}件 / ターン ${res.importedTurns}件 を統合しました。`);
+  } catch (error) {
+    setSqliteFeedback(error.message, true);
+  } finally {
+    sqliteImportBtn.disabled = false;
+  }
+});
+
+function updateSearchMetaVisibility(forceShow = false) {
+  if (!watchSearchMetaEl) return;
+  const active = forceShow || Boolean(uiState.watchFilterQuery?.trim()) || document.activeElement === watchFilterQueryInput;
+  watchSearchMetaEl.hidden = !active;
+}
+
+for (const chip of document.querySelectorAll("[data-insert-op]")) {
+  chip.addEventListener("mousedown", (event) => event.preventDefault());
+  chip.addEventListener("click", () => {
+    if (!watchFilterQueryInput) return;
+    const op = chip.getAttribute("data-insert-op") || "";
+    const cur = watchFilterQueryInput.value || "";
+    const sep = cur && !cur.endsWith(" ") ? " " : "";
+    watchFilterQueryInput.value = `${cur}${sep}${op}`;
+    uiState.watchFilterQuery = watchFilterQueryInput.value;
+    watchFilterQueryInput.focus();
+    scheduleSqliteSearch(uiState.watchFilterQuery);
+  });
+}
+
+// ==================== v2.15.0 + v4.2.0: タスク横断フィルタ入力イベント ====================
+watchFilterQueryInput?.addEventListener("focus", () => updateSearchMetaVisibility(true));
+watchFilterQueryInput?.addEventListener("blur", () => {
+  setTimeout(() => updateSearchMetaVisibility(false), 140);
+});
+
 watchFilterQueryInput?.addEventListener("input", () => {
   uiState.watchFilterQuery = watchFilterQueryInput.value;
-  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+  updateSearchMetaVisibility(true);
+  scheduleSqliteSearch(uiState.watchFilterQuery);
 });
 
 watchFilterQueryInput?.addEventListener("keydown", (event) => {
@@ -4277,7 +5707,8 @@ watchFilterQueryInput?.addEventListener("keydown", (event) => {
     event.preventDefault();
     watchFilterQueryInput.value = "";
     uiState.watchFilterQuery = "";
-    if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+    scheduleSqliteSearch("");
+    updateSearchMetaVisibility(false);
   }
 });
 
@@ -4287,7 +5718,8 @@ watchFilterClearBtn?.addEventListener("click", () => {
     watchFilterQueryInput.focus();
   }
   uiState.watchFilterQuery = "";
-  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+  scheduleSqliteSearch("");
+  updateSearchMetaVisibility(true);
 });
 
 
@@ -4702,3 +6134,1743 @@ void (async () => {
   }
   await refreshAgyState();
 })();
+
+
+// =====================================================================
+// v4.3.0: Bottom Active Task Context Dock & Project Modal Controllers
+// =====================================================================
+
+function getSelectedDetailConv(payload, fallbackActiveConv = null, preMerged = null) {
+  const merged = Array.isArray(preMerged) ? preMerged : (payload ? buildMergedConversations(payload) : []);
+  const activeId = payload?.activeTab?.id;
+  if (activeId) {
+    const activeFound = merged.find((c) => c.id === activeId);
+    if (activeFound) return activeFound;
+    if (fallbackActiveConv && fallbackActiveConv.id === activeId) return fallbackActiveConv;
+    return {
+      id: activeId,
+      title: payload.activeTab.title || "会話",
+      url: payload.activeTab.url || `https://gemini.google.com/app/${activeId}`,
+      tabId: payload.activeTab.tabId ?? null,
+      open: true,
+      active: true,
+      watching: false,
+      permissionMode: "off",
+      tags: [],
+      customTags: [],
+      repos: [],
+      resources: [],
+      recentLogs: [],
+      allHistory: [],
+      archived: false,
+      archivedAt: 0
+    };
+  }
+  if (projectUiState.selectedDetailConvId) {
+    const found = merged.find((c) => c.id === projectUiState.selectedDetailConvId);
+    if (found) return found;
+  }
+  if (fallbackActiveConv) return fallbackActiveConv;
+  return merged[0] || null;
+}
+
+function syncDockSubtabsUi() {
+  const activeTab = projectUiState.dockTab || "meta";
+  document.querySelectorAll("[data-dock-tab]").forEach((btn) => {
+    const isAct = btn.dataset.dockTab === activeTab;
+    btn.classList.toggle("is-active", isAct);
+    btn.setAttribute("aria-selected", String(isAct));
+  });
+  const paneRelated = document.querySelector("#dock-pane-related");
+  const paneMeta = document.querySelector("#dock-pane-meta");
+  const paneLinks = document.querySelector("#dock-pane-links");
+  const paneUsage = document.querySelector("#dock-pane-usage");
+  if (paneRelated) paneRelated.hidden = activeTab !== "related";
+  if (paneMeta) paneMeta.hidden = activeTab !== "meta";
+  if (paneLinks) paneLinks.hidden = activeTab !== "links";
+  if (paneUsage) paneUsage.hidden = activeTab !== "usage";
+}
+
+function computeRelatedTasks(targetConv, merged) {
+  if (!targetConv || !Array.isArray(merged)) return [];
+  const targetTags = new Set([
+    ...(Array.isArray(targetConv.customTags) ? targetConv.customTags : []),
+    ...(Array.isArray(targetConv.autoTags) ? targetConv.autoTags : [])
+  ]);
+  const targetRepo = targetConv.resources?.primaryRepo?.shortName || "";
+  const results = [];
+  for (const conv of merged) {
+    if (!conv || conv.id === targetConv.id) continue;
+    if (conv.archived && !targetConv.archived) continue;
+    const sameProject = Boolean(targetConv.projectId && conv.projectId === targetConv.projectId);
+    const convTags = new Set([
+      ...(Array.isArray(conv.customTags) ? conv.customTags : []),
+      ...(Array.isArray(conv.autoTags) ? conv.autoTags : [])
+    ]);
+    const sharedTags = [];
+    for (const tag of targetTags) {
+      if (convTags.has(tag)) sharedTags.push(tag);
+    }
+    const sameRepo = Boolean(targetRepo && conv.resources?.primaryRepo?.shortName === targetRepo);
+    if (!sameProject && sharedTags.length === 0 && !sameRepo) continue;
+    results.push({ conv, sameProject, sharedTags, sameRepo });
+  }
+  results.sort((a, b) => {
+    if (a.sameProject !== b.sameProject) return a.sameProject ? -1 : 1;
+    if (a.sameProject && b.sameProject) {
+      if (Boolean(a.conv.pinned) !== Boolean(b.conv.pinned)) return a.conv.pinned ? -1 : 1;
+      return 0;
+    }
+    const scoreA = a.sharedTags.length * 2 + (a.sameRepo ? 1 : 0);
+    const scoreB = b.sharedTags.length * 2 + (b.sameRepo ? 1 : 0);
+    if (scoreA !== scoreB) return scoreB - scoreA;
+    return 0;
+  });
+  return results;
+}
+
+function renderRelatedTasksIntoLowerDock(targetConv, merged, projects, masterPaused) {
+  const relatedTabBtn = document.querySelector("#dock-tab-btn-related");
+  const contextEl = document.querySelector("#dock-related-context");
+  const listEl = document.querySelector("#dock-related-list");
+  if (!listEl) return;
+
+  if (!targetConv) {
+    if (relatedTabBtn) relatedTabBtn.textContent = "関連";
+    if (contextEl) contextEl.hidden = true;
+    listEl.innerHTML = '<div class="g-empty-box">表示中のタスクがありません</div>';
+    return;
+  }
+
+  const projectMap = new Map((Array.isArray(projects) ? projects : []).map((p) => [p.id, p]));
+  const targetProj = targetConv.projectId ? projectMap.get(targetConv.projectId) || null : null;
+  const related = computeRelatedTasks(targetConv, merged);
+
+  if (relatedTabBtn) {
+    relatedTabBtn.textContent = related.length > 0 ? `関連 (${related.length})` : "関連";
+  }
+
+  if (contextEl) {
+    // v4.14.0: Filtering controls are consolidated in 属性 tab; keep 関連 clean
+    contextEl.hidden = true;
+    contextEl.replaceChildren();
+  }
+
+  if (related.length === 0) {
+    const emptyWrap = document.createElement("div");
+    emptyWrap.className = "g-related-empty";
+    const msg = document.createElement("div");
+    msg.className = "g-empty-box";
+    msg.textContent = "同じプロジェクトや共通タグの関連タスクはまだありません";
+    const goMetaBtn = document.createElement("button");
+    goMetaBtn.type = "button";
+    goMetaBtn.className = "g-chip-btn";
+    goMetaBtn.textContent = "属性でプロジェクト・タグを設定";
+    goMetaBtn.addEventListener("click", () => {
+      projectUiState.dockTab = "meta";
+      syncDockSubtabsUi();
+    });
+    emptyWrap.append(msg, goMetaBtn);
+    listEl.replaceChildren(emptyWrap);
+    return;
+  }
+
+  const sameProjItems = related.filter((r) => r.sameProject);
+  const sharedTagItems = related.filter((r) => !r.sameProject && r.sharedTags.length > 0);
+  const sameRepoItems = related.filter((r) => !r.sameProject && r.sharedTags.length === 0 && r.sameRepo);
+  const nodes = [];
+
+  const createRelatedRow = (item) => {
+    const { conv, sameProject, sharedTags, sameRepo } = item;
+    const pill = document.createElement("div");
+    pill.className = "g-conv-pill is-dense-row is-pure-row is-related-unified";
+    pill.dataset.convId = conv.id;
+
+    const mainRow = document.createElement("div");
+    mainRow.className = "g-dense-main-row";
+
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = "g-dense-pin-btn" + (conv.pinned ? " is-pinned" : "");
+    pinBtn.innerHTML = M3_SVG_ICONS.pin;
+    pinBtn.setAttribute("aria-pressed", String(Boolean(conv.pinned)));
+    pinBtn.setAttribute("aria-label", conv.pinned ? "ピン留めを解除" : "ピン留め");
+    pinBtn.dataset.tipTitle = conv.pinned ? "ピン留めを解除" : "ピン留め";
+    pinBtn.dataset.tipSub = "1クリックでピン留めを切り替えます";
+    pinBtn.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      if (pinBtn.disabled) return;
+      pinBtn.disabled = true;
+      pinBtn.classList.add("is-syncing");
+      try {
+        const res = await autoApprovalAction("toggle-conversation-pin", {
+          id: conv.id,
+          pinned: !conv.pinned
+        });
+        listInteractionState.lastTaskListRenderSig = "";
+        renderAutoApproval(res);
+      } catch (error) {
+        showText(autoFeedback, error?.message || "ピン留め操作に失敗しました。");
+      } finally {
+        pinBtn.disabled = false;
+        pinBtn.classList.remove("is-syncing");
+      }
+    });
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "g-conv-btn";
+    btn.title = conv.title || "";
+
+    const dot = document.createElement("span");
+    dot.className = "g-dense-proj-dot" + (conv.project?.color ? "" : " is-empty");
+    if (conv.project?.color) dot.style.background = conv.project.color;
+    btn.append(dot);
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "g-dense-title";
+    titleSpan.textContent = conv.title || "無題のタスク";
+    btn.append(titleSpan);
+
+    const statusCluster = document.createElement("span");
+    statusCluster.className = "g-dense-status-cluster";
+
+    if (!sameProject) {
+      if (sharedTags.length > 0) {
+        const reasonChip = document.createElement("span");
+        reasonChip.className = "g-related-reason-chip is-tag";
+        reasonChip.textContent = `#${sharedTags[0]}${sharedTags.length > 1 ? ` +${sharedTags.length - 1}` : ""}`;
+        reasonChip.dataset.tipTitle = "共通タグによる関連";
+        reasonChip.dataset.tipSub = `共通タグ: ${sharedTags.map((t) => "#" + t).join(", ")}`;
+        statusCluster.append(reasonChip);
+      } else if (sameRepo) {
+        const repoShort = conv.resources?.primaryRepo?.shortName || "repo";
+        const reasonChip = document.createElement("span");
+        reasonChip.className = "g-related-reason-chip is-repo";
+        reasonChip.textContent = `📦 ${repoShort}`;
+        reasonChip.dataset.tipTitle = "同一リポジトリによる関連";
+        reasonChip.dataset.tipSub = conv.resources?.primaryRepo?.label || repoShort;
+        statusCluster.append(reasonChip);
+      }
+    }
+
+    if (conv.nativeStatus === "attention") {
+      const flag = createM3MetaIcon("flag", "is-flag", "", "", false);
+      statusCluster.append(flag);
+    } else if (conv.nativeStatus === "running") {
+      const run = document.createElement("span");
+      run.className = "g-native-badge is-running";
+      run.setAttribute("aria-label", "実行中");
+      run.textContent = "●";
+      statusCluster.append(run);
+    } else if (conv.nativeStatus === "unread") {
+      const unread = document.createElement("span");
+      unread.className = "g-native-badge is-unread";
+      unread.setAttribute("aria-label", "未読");
+      unread.textContent = "●";
+      statusCluster.append(unread);
+    }
+
+    if ((conv.approvedCount || 0) > 0) {
+      const cnt = document.createElement("span");
+      cnt.className = "g-pure-count-badge";
+      cnt.textContent = `✓${conv.approvedCount}`;
+      statusCluster.append(cnt);
+    }
+
+    if ((conv.mode || (conv.watching ? "turbo" : "review")) === "turbo") {
+      const turbo = document.createElement("span");
+      turbo.className = "g-pure-turbo-badge" + (masterPaused ? " is-paused" : "");
+      turbo.textContent = "⚡";
+      statusCluster.append(turbo);
+    }
+
+    if (statusCluster.childElementCount > 0) {
+      btn.append(statusCluster);
+    }
+
+    btn.addEventListener("click", async () => {
+      projectUiState.selectedDetailConvId = conv.id;
+      pill.classList.add("is-opening");
+      try {
+        const nextPayload = await autoApprovalAction("focus-conversation", {
+          id: conv.id,
+          tabId: Number.isFinite(conv.tabId) ? conv.tabId : null,
+          url: conv.url || ""
+        });
+        listInteractionState.lastTaskListRenderSig = "";
+        renderAutoApproval(nextPayload);
+      } catch (error) {
+        showText(autoFeedback, error?.message || "会話タブを開けませんでした。");
+      } finally {
+        pill.classList.remove("is-opening");
+      }
+    });
+
+    mainRow.append(pinBtn, btn);
+    pill.append(mainRow);
+    return pill;
+  };
+
+  const appendGroupHeader = (labelText, count, badgeNode = null) => {
+    const head = document.createElement("div");
+    head.className = "g-related-group-head";
+    const left = document.createElement("span");
+    left.className = "g-related-group-label";
+    left.textContent = labelText;
+    if (badgeNode) left.append(badgeNode);
+    const cnt = document.createElement("span");
+    cnt.className = "g-related-group-count";
+    cnt.textContent = `${count}件`;
+    head.append(left, cnt);
+    nodes.push(head);
+  };
+
+  if (sameProjItems.length > 0) {
+    let badge = null;
+    if (targetProj) {
+      badge = document.createElement("span");
+      badge.className = "g-related-kind-badge";
+      badge.append(createProjectDotEl(targetProj.color), document.createTextNode(targetProj.name));
+    }
+    appendGroupHeader("同じプロジェクト", sameProjItems.length, badge);
+    for (const item of sameProjItems) nodes.push(createRelatedRow(item));
+  }
+
+  if (sharedTagItems.length > 0) {
+    appendGroupHeader("共通タグで関連", sharedTagItems.length);
+    for (const item of sharedTagItems) nodes.push(createRelatedRow(item));
+  }
+
+  if (sameRepoItems.length > 0) {
+    appendGroupHeader("同じリポジトリを参照", sameRepoItems.length);
+    for (const item of sameRepoItems) nodes.push(createRelatedRow(item));
+  }
+
+  listEl.replaceChildren(...nodes);
+}
+
+function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null) {
+  if (!activeTaskDockEl) return;
+  const allMerged = Array.isArray(merged) ? merged : (uiState.lastPayload ? buildMergedConversations(uiState.lastPayload) : []);
+  const targetConv = getSelectedDetailConv(uiState.lastPayload, activeConv, allMerged);
+  activeTaskDockEl.hidden = false;
+  activeTaskDockEl.classList.add("is-open");
+  if (activeTaskDockSheet) {
+    activeTaskDockSheet.hidden = false;
+  }
+
+  syncDockSubtabsUi();
+
+  if (!targetConv) {
+    if (dockSheetTitle) dockSheetTitle.textContent = "タスクを選択してください";
+    if (dockProjectChips) dockProjectChips.replaceChildren();
+    if (dockTagsList) dockTagsList.replaceChildren();
+    if (dockLinksList) dockLinksList.innerHTML = '<div class="g-empty-box">表示中のタスクがありません</div>';
+    renderRelatedTasksIntoLowerDock(null, allMerged, projects, masterPaused);
+    return;
+  }
+
+  // Keep selectedDetailConvId aligned when tracking active tab
+  if (!projectUiState.selectedDetailConvId && targetConv.id) {
+    projectUiState.selectedDetailConvId = targetConv.id;
+  }
+
+  if (dockSheetTitle) {
+    dockSheetTitle.textContent = targetConv.title || "表示中の会話";
+    dockSheetTitle.title = targetConv.title || "";
+  }
+  if (dockSheetTurboBtn) {
+    const isTurbo = (targetConv.mode || (targetConv.watching ? "turbo" : "review")) === "turbo";
+    dockSheetTurboBtn.setAttribute("aria-pressed", String(isTurbo));
+    dockSheetTurboBtn.textContent = isTurbo ? (masterPaused ? "⚡ 停止中" : "⚡ Turbo ON") : "⚡ Turbo";
+  }
+  if (dockSheetPinBtn) {
+    dockSheetPinBtn.setAttribute("aria-pressed", String(targetConv.pinned === true));
+    dockSheetPinBtn.textContent = targetConv.pinned ? "📌 ピン中" : "📌 ピン";
+  }
+  if (dockSheetArchiveBtn) {
+    const isArch = targetConv.archived === true;
+    dockSheetArchiveBtn.setAttribute("aria-pressed", String(isArch));
+    dockSheetArchiveBtn.innerHTML = isArch ? M3_SVG_ICONS.unarchive : M3_SVG_ICONS.archive;
+    dockSheetArchiveBtn.dataset.tipTitle = isArch ? "アーカイブを解除" : "会話をアーカイブ";
+    dockSheetArchiveBtn.dataset.tipSub = isArch ? "通常のタスク一覧へ戻します" : "通常一覧から隠してアーカイブへ移動";
+  }
+  if (dockMetaArchiveBtn) {
+    dockMetaArchiveBtn.textContent = targetConv.archived ? "アーカイブを解除" : "アーカイブに移動";
+  }
+
+  if (dockProjectChips) {
+    const nodes = [];
+    const noneChip = document.createElement("button");
+    noneChip.type = "button";
+    noneChip.className = "g-chip-btn" + (!targetConv.projectId ? " is-active" : "");
+    noneChip.textContent = "未分類";
+    noneChip.addEventListener("click", async () => {
+      try {
+        const nextPayload = await autoApprovalAction("update-task-taxonomy", {
+          id: targetConv.id,
+          patch: { projectId: null }
+        });
+        renderAutoApproval(nextPayload);
+      } catch (error) {
+        showText(autoFeedback, error.message);
+      }
+    });
+    nodes.push(noneChip);
+
+    for (const proj of projects) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "g-chip-btn" + (targetConv.projectId === proj.id ? " is-active" : "");
+      chip.append(createProjectDotEl(proj.color), document.createTextNode(proj.name));
+      chip.addEventListener("click", async () => {
+        try {
+          let nextPayload = await autoApprovalAction("update-task-taxonomy", {
+            id: targetConv.id,
+            patch: { projectId: proj.id }
+          });
+          if (nextPayload?.watchViewPrefs?.autoFollowProject === true) {
+            nextPayload = await autoApprovalAction("update-watch-view-prefs", {
+              prefs: { selectedProjectId: proj.id, filterTag: "all" }
+            });
+          }
+          renderAutoApproval(nextPayload);
+        } catch (error) {
+          showText(autoFeedback, error.message);
+        }
+      });
+      nodes.push(chip);
+    }
+    dockProjectChips.replaceChildren(...nodes);
+  }
+
+  const dockFilterProjectBtn = document.querySelector("#dock-filter-project-btn");
+  if (dockFilterProjectBtn) {
+    const curProjId = targetConv.projectId || null;
+    const curProj = curProjId ? projects.find((p) => p.id === curProjId) : null;
+    const isProjFilt = Boolean(curProj && uiState.lastPayload?.watchViewPrefs?.selectedProjectId === curProj.id);
+    dockFilterProjectBtn.classList.toggle("is-active", isProjFilt);
+    dockFilterProjectBtn.setAttribute("aria-pressed", String(isProjFilt));
+    dockFilterProjectBtn.dataset.tipTitle = isProjFilt ? "プロジェクト絞り込みを解除" : "このプロジェクトで上段を絞り込み";
+    dockFilterProjectBtn.dataset.tipSub = curProj
+      ? `「${curProj.name}」のタスクだけを上段一覧に表示します`
+      : "プロジェクトを選択すると上段を絞り込めます";
+  }
+
+  const effCat = targetConv.effectiveCategory || "other";
+  const effCatLabel = categoryMetaMap[effCat]?.label || effCat;
+  const dockFilterCategoryBtn = document.querySelector("#dock-filter-category-btn");
+  if (dockFilterCategoryBtn) {
+    const isCatFilt = isAttributeFilterActive("category", effCat);
+    dockFilterCategoryBtn.classList.toggle("is-active", isCatFilt);
+    dockFilterCategoryBtn.setAttribute("aria-pressed", String(isCatFilt));
+    dockFilterCategoryBtn.dataset.tipTitle = isCatFilt ? "カテゴリ絞り込みを解除" : "このカテゴリで上段を絞り込み";
+    dockFilterCategoryBtn.dataset.tipSub = `「${effCatLabel}」のタスクだけを上段一覧に表示します`;
+  }
+
+  const dockFilterTagBtn = document.querySelector("#dock-filter-tag-btn");
+  if (dockFilterTagBtn) {
+    const taskTags = targetConv.tags || [];
+    const anyTagFilt = taskTags.some((t) => isAttributeFilterActive("tag", t));
+    dockFilterTagBtn.classList.toggle("is-active", anyTagFilt);
+    dockFilterTagBtn.setAttribute("aria-pressed", String(anyTagFilt));
+    dockFilterTagBtn.dataset.tipTitle = anyTagFilt ? "タグ絞り込みを解除" : "このタスクのタグで上段を絞り込み";
+    dockFilterTagBtn.dataset.tipSub = taskTags.length > 0
+      ? `${taskTags.map((t) => "#" + t).join(" ")} を上段の絞り込みへ適用・解除します`
+      : "タグを追加すると上段を絞り込めます";
+  }
+
+  const dockCategoryPills = document.querySelector("#dock-category-pills");
+  if (dockCategoryPills) {
+    const builtinOrder = ["dev", "ops", "research", "other"];
+    const catKeys = [...builtinOrder];
+    if (effCat && !catKeys.includes(effCat)) catKeys.push(effCat);
+    const catNodes = catKeys.map((catKey) => {
+      const catLabel = categoryMetaMap[catKey]?.label || catKey;
+      const isAssigned = effCat === catKey;
+      const isFiltered = isAttributeFilterActive("category", catKey);
+      const catBtn = document.createElement("button");
+      catBtn.type = "button";
+      catBtn.className = "g-chip-btn" + (isAssigned ? " is-active" : "") + (isFiltered ? " is-filter-active" : "");
+      catBtn.setAttribute("aria-pressed", String(isAssigned));
+      catBtn.textContent = `🏷 ${catLabel}`;
+      catBtn.dataset.tipTitle = isAssigned ? `カテゴリ: ${catLabel}` : `カテゴリを「${catLabel}」に変更`;
+      catBtn.dataset.tipSub = "クリックで割り当て変更 · 見出し右の絞り込みアイコンで上段を絞り込み";
+      catBtn.addEventListener("click", async () => {
+        try {
+          const nextPayload = await autoApprovalAction("update-task-taxonomy", {
+            id: targetConv.id,
+            patch: { category: catKey }
+          });
+          renderAutoApproval(nextPayload);
+        } catch (error) {
+          showText(autoFeedback, error.message);
+        }
+      });
+      return catBtn;
+    });
+    dockCategoryPills.replaceChildren(...catNodes);
+  }
+
+  if (dockTagsList) {
+    if (targetConv.customTags.length > 0) {
+      dockTagsList.replaceChildren(...targetConv.customTags.map((tag) => {
+        const active = isAttributeFilterActive("tag", tag);
+        const wrap = document.createElement("span");
+        wrap.className = "g-meta-tag-chip" + (active ? " is-filter-active" : "");
+        const filterBtn = document.createElement("button");
+        filterBtn.type = "button";
+        filterBtn.className = "g-meta-tag-filter-btn";
+        filterBtn.setAttribute("aria-pressed", String(active));
+        filterBtn.textContent = `#${tag}`;
+        filterBtn.title = active ? `#${tag} の絞り込みを解除` : `#${tag} で上段一覧を絞り込み`;
+        filterBtn.addEventListener("click", () => {
+          void toggleAttributeFilter("tag", tag, `#${tag}`);
+        });
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "g-meta-tag-x-btn";
+        rmBtn.textContent = "×";
+        rmBtn.setAttribute("aria-label", `#${tag} を削除`);
+        rmBtn.title = "タグを削除";
+        rmBtn.addEventListener("click", async () => {
+          const nextTags = targetConv.customTags.filter((t) => t !== tag);
+          try {
+            const nextPayload = await autoApprovalAction("update-task-taxonomy", {
+              id: targetConv.id,
+              patch: { tags: nextTags }
+            });
+            renderAutoApproval(nextPayload);
+          } catch (error) {
+            showText(autoFeedback, error.message);
+          }
+        });
+        wrap.append(filterBtn, rmBtn);
+        return wrap;
+      }));
+    } else if (targetConv.autoTags.length > 0) {
+      const nodes = targetConv.autoTags.map((tag) => {
+        const active = isAttributeFilterActive("tag", tag);
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = "g-attr-filter-pill" + (active ? " is-filter-active" : "");
+        pill.setAttribute("aria-pressed", String(active));
+        pill.textContent = `#${tag}`;
+        pill.title = active ? `#${tag} の絞り込みを解除` : `#${tag} で上段一覧を絞り込み`;
+        pill.addEventListener("click", () => {
+          void toggleAttributeFilter("tag", tag, `#${tag}`);
+        });
+        return pill;
+      });
+      dockTagsList.replaceChildren(...nodes);
+    } else {
+      const hint = document.createElement("span");
+      hint.className = "g-muted";
+      hint.textContent = "手動タグはまだありません";
+      dockTagsList.replaceChildren(hint);
+    }
+  }
+
+  const dockDeepSection = document.querySelector("#dock-deep-section");
+  const dockDeepBody = document.querySelector("#dock-deep-body");
+  if (dockDeepSection && dockDeepBody) {
+    const deep = targetConv.deepSummary || null;
+    if (deep && (deep.turnCount > 0 || deep.lastUserPreview || deep.lastModelPreview)) {
+      dockDeepSection.hidden = false;
+      const nodes = [];
+      const stats = document.createElement("div");
+      stats.className = "g-meta-deep-stats";
+      const pills = [`${deep.turnCount || 0} ターン`, `${(deep.charCount || 0).toLocaleString("ja-JP")} 文字`];
+      if (deep.codeLangs?.length) pills.push(deep.codeLangs.slice(0, 3).join("/"));
+      for (const txt of pills) {
+        const sp = document.createElement("span");
+        sp.className = "g-deep-pill";
+        sp.textContent = txt;
+        stats.append(sp);
+      }
+      nodes.push(stats);
+      if (deep.lastUserPreview) {
+        const u = document.createElement("div");
+        u.className = "g-meta-deep-preview";
+        const st = document.createElement("strong");
+        st.textContent = "質問: ";
+        u.append(st, document.createTextNode(deep.lastUserPreview.slice(0, 110)));
+        nodes.push(u);
+      }
+      dockDeepBody.replaceChildren(...nodes);
+    } else {
+      dockDeepSection.hidden = true;
+    }
+  }
+
+  renderRelatedTasksIntoLowerDock(targetConv, allMerged, projects, masterPaused);
+
+  const linksTabBtn = document.querySelector("#dock-tab-btn-links");
+  if (dockLinksList) {
+    const linkCount = renderDetectedLinksInto(dockLinksList, targetConv);
+    if (linksTabBtn) {
+      linksTabBtn.textContent = linkCount > 0 ? `リンク (${linkCount})` : "リンク";
+    }
+    if (linkCount === 0) {
+      dockLinksList.innerHTML = '<div class="g-empty-box">この会話から検出されたリンクはありません</div>';
+    }
+  }
+}
+
+watchAutofollowToggle?.addEventListener("click", () => {
+  const current = uiState.lastPayload?.watchViewPrefs?.autoFollowProject === true;
+  const nextVal = !current;
+  if (nextVal) {
+    projectUiState.lastAutoFollowConvId = "";
+  }
+  void autoApprovalAction("update-watch-view-prefs", {
+    prefs: { autoFollowProject: nextVal }
+  }).then(renderAutoApproval);
+});
+
+watchTurboFilterToggle?.addEventListener("click", () => {
+  const current = uiState.lastPayload?.watchViewPrefs?.turboOnly === true;
+  void autoApprovalAction("update-watch-view-prefs", {
+    prefs: { turboOnly: !current, showArchived: !current ? false : uiState.lastPayload?.watchViewPrefs?.showArchived === true }
+  }).then(renderAutoApproval);
+});
+
+watchArchiveFilterToggle?.addEventListener("click", () => {
+  const current = uiState.lastPayload?.watchViewPrefs?.showArchived === true;
+  projectUiState.selectedDetailConvId = "";
+  void autoApprovalAction("update-watch-view-prefs", {
+    prefs: { showArchived: !current }
+  }).then(renderAutoApproval);
+});
+
+watchDensityToggle?.addEventListener("click", () => {
+  const current = uiState.lastPayload?.watchViewPrefs?.fontScale === "compact";
+  const nextScale = current ? "normal" : "compact";
+  void autoApprovalAction("update-watch-view-prefs", {
+    prefs: { fontScale: nextScale, compactDensity: nextScale === "compact" }
+  }).then(renderAutoApproval);
+});
+
+document.querySelectorAll("[data-font-scale]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const scale = btn.dataset.fontScale || "normal";
+    void autoApprovalAction("update-watch-view-prefs", {
+      prefs: { fontScale: scale, compactDensity: scale === "compact" }
+    }).then(renderAutoApproval);
+  });
+});
+
+document.querySelector("#watch-wrap-titles-toggle")?.addEventListener("click", () => {
+  const current = uiState.lastPayload?.watchViewPrefs?.wrapTitles === true;
+  void autoApprovalAction("update-watch-view-prefs", {
+    prefs: { wrapTitles: !current }
+  }).then(renderAutoApproval);
+});
+
+watchAutoassignApplyBtn?.addEventListener("click", async () => {
+  const assignments = projectUiState.currentSuggestions.map((m) => ({ id: m.id, projectId: m.projectId }));
+  if (assignments.length === 0) return;
+  watchAutoassignApplyBtn.disabled = true;
+  try {
+    const res = await autoApprovalAction("bulk-assign-projects", { assignments });
+    renderAutoApproval(res);
+    showText(autoFeedback, `${res?.assignedCount || assignments.length}件のタスクをプロジェクトへ分類しました。`);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  } finally {
+    watchAutoassignApplyBtn.disabled = false;
+  }
+});
+
+watchAutoassignDismissBtn?.addEventListener("click", () => {
+  projectUiState.dismissedAutoAssignSig = projectUiState.currentSuggestions.map((m) => `${m.id}:${m.projectId}`).join(",");
+  if (watchAutoassignBarEl) watchAutoassignBarEl.hidden = true;
+});
+
+activeTaskDockBar?.addEventListener("click", () => {
+  projectUiState.dockOpen = !projectUiState.dockOpen;
+  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+});
+
+dockSheetCloseBtn?.addEventListener("click", () => {
+  projectUiState.dockOpen = false;
+  if (uiState.lastPayload) renderAutoApproval(uiState.lastPayload);
+});
+
+dockSheetTurboBtn?.addEventListener("click", async () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv) return;
+  const nextMode = (conv.mode || (conv.watching ? "turbo" : "review")) === "turbo" ? "review" : "turbo";
+  try {
+    const res = await autoApprovalAction("set-conversation-mode", {
+      id: conv.id,
+      url: conv.url,
+      title: conv.title,
+      mode: nextMode
+    });
+    renderAutoApproval(res);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+dockSheetPinBtn?.addEventListener("click", async () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv) return;
+  try {
+    const res = await autoApprovalAction("toggle-conversation-pin", {
+      id: conv.id,
+      pinned: !conv.pinned
+    });
+    renderAutoApproval(res);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+dockSheetArchiveBtn?.addEventListener("click", async () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv) return;
+  try {
+    await toggleConversationArchive(conv, !conv.archived);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+dockMetaArchiveBtn?.addEventListener("click", async () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv) return;
+  try {
+    await toggleConversationArchive(conv, !conv.archived);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+dockMetaRemoveBtn?.addEventListener("click", async () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv) return;
+  try {
+    await removeConversationFromList(conv);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+taskMetaArchiveBtn?.addEventListener("click", async () => {
+  const conv = taskMetaState.targetConv;
+  if (!conv) return;
+  closeTaskMetaPopover();
+  try {
+    await toggleConversationArchive(conv, !conv.archived);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+dockNewProjectBtn?.addEventListener("click", () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  const repoHint = conv?.resources?.primaryRepo?.shortName || "";
+  openProjectModal({ assignConvId: conv?.id || null, prefillName: repoHint, prefillRules: repoHint });
+});
+
+taskMetaNewProjectBtn?.addEventListener("click", () => {
+  const conv = taskMetaState.targetConv;
+  const repoHint = conv?.resources?.primaryRepo?.shortName || "";
+  openProjectModal({ assignConvId: conv?.id || null, prefillName: repoHint, prefillRules: repoHint });
+});
+
+document.querySelector("#dock-filter-project-btn")?.addEventListener("click", () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv?.projectId) {
+    showText(autoFeedback, "先にプロジェクトを選択してください。");
+    return;
+  }
+  const currentProj = uiState.lastPayload?.watchViewPrefs?.selectedProjectId || "all";
+  const nextProj = currentProj === conv.projectId ? "all" : conv.projectId;
+  void autoApprovalAction("update-watch-view-prefs", {
+    prefs: { selectedProjectId: nextProj }
+  }).then((nextPayload) => {
+    listInteractionState.lastTaskListRenderSig = "";
+    renderAutoApproval(nextPayload);
+  });
+});
+
+document.querySelector("#dock-filter-category-btn")?.addEventListener("click", () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv) return;
+  const effCat = conv.effectiveCategory || "other";
+  const catLabel = categoryMetaMap[effCat]?.label || effCat;
+  void toggleAttributeFilter("category", effCat, catLabel);
+});
+
+const dockCategoryForm = document.querySelector("#dock-category-form");
+const dockCategoryInput = document.querySelector("#dock-category-input");
+const dockNewCategoryBtn = document.querySelector("#dock-new-category-btn");
+const dockNewTagBtn = document.querySelector("#dock-new-tag-btn");
+
+dockNewCategoryBtn?.addEventListener("click", () => {
+  if (!dockCategoryForm) return;
+  const willOpen = dockCategoryForm.hidden;
+  dockCategoryForm.hidden = !willOpen;
+  dockNewCategoryBtn.classList.toggle("is-active", willOpen);
+  dockNewCategoryBtn.setAttribute("aria-expanded", String(willOpen));
+  if (willOpen) dockCategoryInput?.focus();
+});
+
+dockCategoryForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv?.id || !dockCategoryInput) return;
+  const raw = dockCategoryInput.value.trim().slice(0, 24);
+  if (!raw) return;
+  dockCategoryInput.value = "";
+  dockCategoryForm.hidden = true;
+  dockNewCategoryBtn?.classList.remove("is-active");
+  dockNewCategoryBtn?.setAttribute("aria-expanded", "false");
+  try {
+    const nextPayload = await autoApprovalAction("update-task-taxonomy", {
+      id: conv.id,
+      patch: { category: raw }
+    });
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+document.querySelector("#dock-filter-tag-btn")?.addEventListener("click", async () => {
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  const taskTags = conv?.tags || [];
+  if (taskTags.length === 0) {
+    showText(autoFeedback, "このタスクにはタグがありません。");
+    return;
+  }
+  const current = getActiveAttributeFilters();
+  const anyActive = taskTags.some((t) => isAttributeFilterActive("tag", t));
+  let next;
+  if (anyActive) {
+    const lowerSet = new Set(taskTags.map((t) => t.toLowerCase()));
+    next = current.filter((f) => !(String(f.type || "").toLowerCase() === "tag" && lowerSet.has(String(f.value || "").toLowerCase())));
+  } else {
+    next = [...current];
+    for (const t of taskTags) {
+      if (!next.some((f) => String(f.type || "").toLowerCase() === "tag" && String(f.value || "").toLowerCase() === t.toLowerCase())) {
+        next.push({ type: "tag", value: t, label: `#${t}` });
+      }
+    }
+    next = next.slice(0, 12);
+  }
+  try {
+    const nextPayload = await autoApprovalAction("update-watch-view-prefs", {
+      prefs: { activeFilters: next }
+    });
+    listInteractionState.lastTaskListRenderSig = "";
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    showText(autoFeedback, error?.message || "タグ絞り込みの更新に失敗しました。");
+  }
+});
+
+dockNewTagBtn?.addEventListener("click", () => {
+  if (!dockTagForm) return;
+  const willOpen = dockTagForm.hidden;
+  dockTagForm.hidden = !willOpen;
+  dockNewTagBtn.classList.toggle("is-active", willOpen);
+  dockNewTagBtn.setAttribute("aria-expanded", String(willOpen));
+  if (willOpen) dockTagInput?.focus();
+});
+
+dockTagForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const conv = getSelectedDetailConv(uiState.lastPayload);
+  if (!conv?.id || !dockTagInput) return;
+  const raw = dockTagInput.value.trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase().slice(0, 24);
+  if (!raw) return;
+  const nextTags = Array.from(new Set([...(conv.customTags || []), raw])).slice(0, 8);
+  dockTagInput.value = "";
+  dockTagForm.hidden = true;
+  dockNewTagBtn?.classList.remove("is-active");
+  dockNewTagBtn?.setAttribute("aria-expanded", "false");
+  try {
+    const nextPayload = await autoApprovalAction("update-task-taxonomy", {
+      id: conv.id,
+      patch: { tags: nextTags }
+    });
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+projectModalClose?.addEventListener("click", closeProjectModal);
+projectModalCancel?.addEventListener("click", closeProjectModal);
+projectModalBackdrop?.addEventListener("click", (event) => {
+  if (event.target === projectModalBackdrop) closeProjectModal();
+});
+
+projectModalForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = (projectModalName?.value || "").trim();
+  if (!name) return;
+  const rules = (projectModalRules?.value || "").trim();
+  const color = projectUiState.selectedModalColor;
+  const editId = projectUiState.editingProjectId;
+  const assignConvId = projectUiState.assignAfterCreateConvId;
+  try {
+    let nextPayload;
+    if (editId) {
+      nextPayload = await autoApprovalAction("update-project", {
+        id: editId,
+        patch: { name, color, rules }
+      });
+    } else {
+      nextPayload = await autoApprovalAction("create-project", {
+        project: { name, color, rules }
+      });
+      const createdId = nextPayload?.createdProject?.id;
+      if (createdId && assignConvId) {
+        nextPayload = await autoApprovalAction("update-task-taxonomy", {
+          id: assignConvId,
+          patch: { projectId: createdId }
+        });
+      }
+      if (createdId && nextPayload?.watchViewPrefs?.autoFollowProject === true) {
+        nextPayload = await autoApprovalAction("update-watch-view-prefs", {
+          prefs: { selectedProjectId: createdId, filterTag: "all" }
+        });
+      }
+    }
+    closeProjectModal();
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+projectModalDelete?.addEventListener("click", async () => {
+  const editId = projectUiState.editingProjectId;
+  if (!editId) return;
+  try {
+    const nextPayload = await autoApprovalAction("delete-project", { id: editId });
+    closeProjectModal();
+    renderAutoApproval(nextPayload);
+    showText(autoFeedback, "プロジェクトを削除しました。");
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+
+// =====================================================================
+// v4.4.0: Object Modals (Projects / Tags), Active Filter Chips & Hover Inspector
+// =====================================================================
+
+const watchProjectsModalBtn = document.querySelector("#watch-projects-modal-btn");
+const watchProjectsBtnDot = document.querySelector("#watch-projects-btn-dot");
+const watchTagsModalBtn = document.querySelector("#watch-tags-modal-btn");
+const watchActiveFiltersEl = document.querySelector("#watch-active-filters");
+
+const projectsListModalBackdrop = document.querySelector("#projects-list-modal-backdrop");
+const projectsModalCreateBtn = document.querySelector("#projects-modal-create-btn");
+const projectsModalCloseBtn = document.querySelector("#projects-modal-close");
+const projectsModalAutoassignEl = document.querySelector("#projects-modal-autoassign");
+const projectsModalAutoassignText = document.querySelector("#projects-modal-autoassign-text");
+const projectsModalAutoassignApply = document.querySelector("#projects-modal-autoassign-apply");
+const projectsModalListEl = document.querySelector("#projects-modal-list");
+
+const tagsListModalBackdrop = document.querySelector("#tags-list-modal-backdrop");
+const tagsModalCloseBtn = document.querySelector("#tags-modal-close");
+const tagsModalSearchInput = document.querySelector("#tags-modal-search");
+const tagsModalListEl = document.querySelector("#tags-modal-list");
+
+const taskHoverCardEl = document.querySelector("#task-hover-card");
+const hoverCardTitleEl = document.querySelector("#hover-card-title");
+const hoverCardTurboBtn = document.querySelector("#hover-card-turbo");
+const hoverCardPinBtn = document.querySelector("#hover-card-pin");
+const hoverCardArchiveBtn = document.querySelector("#hover-card-archive");
+const hoverCardStatusRow = document.querySelector("#hover-card-status-row");
+const hoverCardNewProjectBtn = document.querySelector("#hover-card-new-project");
+const hoverCardProjectsEl = document.querySelector("#hover-card-projects");
+const hoverCardTagsEl = document.querySelector("#hover-card-tags");
+const hoverCardTagForm = document.querySelector("#hover-card-tag-form");
+const hoverCardTagInput = document.querySelector("#hover-card-tag-input");
+const hoverCardLinksSection = document.querySelector("#hover-card-links-section");
+const hoverCardLinksEl = document.querySelector("#hover-card-links");
+const hoverCardDeepSection = document.querySelector("#hover-card-deep-section");
+const hoverCardDeepBody = document.querySelector("#hover-card-deep-body");
+
+const hoverCardState = {
+  open: false,
+  convId: "",
+  anchorEl: null,
+  openTimer: null,
+  closeTimer: null,
+  pointerInside: false
+};
+
+function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeFilterTag, prefs, archivedCount = 0, effectiveShowArchived = false) {
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
+  const selectedProj = effectiveProjectId !== "all" && effectiveProjectId !== "inbox"
+    ? projectMap.get(effectiveProjectId) || null
+    : null;
+
+  if (watchProjectsModalBtn) {
+    watchProjectsModalBtn.classList.toggle("is-active", effectiveProjectId !== "all");
+  }
+  if (watchProjectsBtnDot) {
+    if (selectedProj) {
+      watchProjectsBtnDot.hidden = false;
+      watchProjectsBtnDot.style.background = selectedProj.color;
+    } else if (effectiveProjectId === "inbox") {
+      watchProjectsBtnDot.hidden = false;
+      watchProjectsBtnDot.style.background = "var(--g-muted)";
+    } else {
+      watchProjectsBtnDot.hidden = true;
+    }
+  }
+  if (watchTagsModalBtn) {
+    watchTagsModalBtn.classList.toggle("is-active", activeFilterTag !== "all");
+  }
+
+  if (!watchActiveFiltersEl) return;
+  const chips = [];
+
+  if (effectiveProjectId !== "all") {
+    const chip = document.createElement("span");
+    chip.className = "g-active-filter-chip";
+    const lblBtn = document.createElement("button");
+    lblBtn.type = "button";
+    lblBtn.className = "g-active-filter-label";
+    if (selectedProj) {
+      lblBtn.append(createProjectDotEl(selectedProj.color), document.createTextNode(selectedProj.name));
+    } else {
+      lblBtn.textContent = "📁 未分類";
+    }
+    lblBtn.addEventListener("click", () => openProjectsListModal());
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "g-active-filter-x";
+    xBtn.textContent = "×";
+    xBtn.setAttribute("aria-label", "プロジェクト絞り込みを解除");
+    xBtn.addEventListener("click", () => {
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { selectedProjectId: "all", filterTag: "all" }
+      }).then(renderAutoApproval);
+    });
+    chip.append(lblBtn, xBtn);
+    chips.push(chip);
+  }
+
+  if (activeFilterTag !== "all") {
+    const chip = document.createElement("span");
+    chip.className = "g-active-filter-chip";
+    const lblBtn = document.createElement("button");
+    lblBtn.type = "button";
+    lblBtn.className = "g-active-filter-label";
+    lblBtn.textContent = `#${activeFilterTag}`;
+    lblBtn.addEventListener("click", () => openTagsListModal());
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "g-active-filter-x";
+    xBtn.textContent = "×";
+    xBtn.setAttribute("aria-label", "タグ絞り込みを解除");
+    xBtn.addEventListener("click", () => {
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { filterTag: "all" }
+      }).then(renderAutoApproval);
+    });
+    chip.append(lblBtn, xBtn);
+    chips.push(chip);
+  }
+
+  if (effectiveShowArchived) {
+    const chip = document.createElement("span");
+    chip.className = "g-active-filter-chip";
+    const lbl = document.createElement("span");
+    lbl.textContent = `アーカイブ済み (${archivedCount})`;
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "g-active-filter-x";
+    xBtn.textContent = "×";
+    xBtn.setAttribute("aria-label", "通常一覧へ戻る");
+    xBtn.addEventListener("click", () => {
+      projectUiState.selectedDetailConvId = "";
+      if (prefs.showArchived) {
+        void autoApprovalAction("update-watch-view-prefs", {
+          prefs: { showArchived: false }
+        }).then(renderAutoApproval);
+      } else if (watchFilterQueryInput) {
+        watchFilterQueryInput.value = (watchFilterQueryInput.value || "")
+          .replace(/(?:^|\s)(?:is|has):archived?(?=\s|$)|(?:^|\s)archived?:(?:true|1|yes|on)(?=\s|$)/gi, " ")
+          .trim();
+        watchFilterQueryInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    chip.append(lbl, xBtn);
+    chips.push(chip);
+  } else if (prefs.turboOnly) {
+    const chip = document.createElement("span");
+    chip.className = "g-active-filter-chip";
+    const lbl = document.createElement("span");
+    lbl.textContent = "⚡ Turbo のみ";
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "g-active-filter-x";
+    xBtn.textContent = "×";
+    xBtn.setAttribute("aria-label", "Turbo 絞り込みを解除");
+    xBtn.addEventListener("click", () => {
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { turboOnly: false }
+      }).then(renderAutoApproval);
+    });
+    chip.append(lbl, xBtn);
+    chips.push(chip);
+  }
+
+  for (const attrFilter of getActiveAttributeFilters(prefs)) {
+    const chip = document.createElement("span");
+    chip.className = "g-active-filter-chip is-attr-filter";
+    const lbl = document.createElement("span");
+    lbl.className = "g-active-filter-label is-static";
+    lbl.textContent = formatAttributeFilterChipText(attrFilter);
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "g-active-filter-x";
+    xBtn.textContent = "×";
+    xBtn.setAttribute("aria-label", `${formatAttributeFilterChipText(attrFilter)} の絞り込みを解除`);
+    xBtn.addEventListener("click", () => {
+      void toggleAttributeFilter(attrFilter.type, attrFilter.value, attrFilter.label);
+    });
+    chip.append(lbl, xBtn);
+    chips.push(chip);
+  }
+
+  if (chips.length >= 2) {
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "g-filter-reset-btn";
+    clearBtn.textContent = "クリア";
+    clearBtn.addEventListener("click", () => {
+      projectUiState.selectedDetailConvId = "";
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { selectedProjectId: "all", filterTag: "all", turboOnly: false, showArchived: false, activeFilters: [] }
+      }).then(renderAutoApproval);
+    });
+    chips.push(clearBtn);
+  }
+  watchActiveFiltersEl.hidden = false;
+  watchActiveFiltersEl.classList.toggle("is-empty", chips.length === 0);
+  if (chips.length === 0) {
+    const wrap = document.createElement("div");
+    wrap.className = "g-filter-shelf-quiet-wrap";
+    const quiet = document.createElement("span");
+    quiet.className = "g-filter-shelf-quiet";
+    quiet.textContent = `すべてのタスク · ${merged.length}件`;
+    wrap.append(quiet);
+    if (archivedCount > 0) {
+      const archLink = document.createElement("button");
+      archLink.type = "button";
+      archLink.className = "g-filter-shelf-archive-link";
+      archLink.textContent = `アーカイブ ${archivedCount}`;
+      archLink.title = "アーカイブ済みの会話を表示";
+      archLink.addEventListener("click", () => {
+        projectUiState.selectedDetailConvId = "";
+        void autoApprovalAction("update-watch-view-prefs", {
+          prefs: { showArchived: true }
+        }).then(renderAutoApproval);
+      });
+      wrap.append(archLink);
+    }
+    watchActiveFiltersEl.replaceChildren(wrap);
+  } else {
+    watchActiveFiltersEl.replaceChildren(...chips);
+  }
+}
+
+function renderProjectsListModal(merged, projects, effectiveProjectId) {
+  if (!projectsModalListEl) return;
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
+  const counts = new Map();
+  let inboxCount = 0;
+  for (const conv of merged) {
+    if (conv.projectId && projectMap.has(conv.projectId)) {
+      counts.set(conv.projectId, (counts.get(conv.projectId) ?? 0) + 1);
+    } else {
+      inboxCount += 1;
+    }
+  }
+
+  if (projectsModalAutoassignEl) {
+    const sug = computeAutoAssignSuggestionsClient(merged, projects);
+    projectUiState.currentSuggestions = sug.matches;
+    if (sug.totalCount > 0) {
+      projectsModalAutoassignEl.hidden = false;
+      if (projectsModalAutoassignText) {
+        projectsModalAutoassignText.textContent = `✨ ${sug.totalCount}件の未分類タスクにルール一致候補`;
+      }
+    } else {
+      projectsModalAutoassignEl.hidden = true;
+    }
+  }
+
+  const rows = [];
+
+  const makeRow = ({ id, name, color = null, count = 0, project = null }) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.role = "option";
+    const selected = effectiveProjectId === id;
+    row.className = "g-obj-row" + (selected ? " is-selected" : "");
+    row.setAttribute("aria-selected", String(selected));
+
+    const left = document.createElement("span");
+    left.className = "g-obj-row-left";
+    if (color) {
+      left.append(createProjectDotEl(color));
+    }
+    const nameEl = document.createElement("span");
+    nameEl.className = "g-obj-row-name";
+    nameEl.textContent = name;
+    left.append(nameEl);
+
+    const right = document.createElement("span");
+    right.className = "g-obj-row-right";
+    const cntEl = document.createElement("span");
+    cntEl.className = "g-obj-row-count";
+    cntEl.textContent = String(count);
+    right.append(cntEl);
+
+    if (project) {
+      const editBtn = document.createElement("span");
+      editBtn.className = "g-obj-row-edit";
+      editBtn.textContent = "✎";
+      editBtn.title = "プロジェクトを編集";
+      editBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeProjectsListModal();
+        openProjectModal({ project });
+      });
+      right.append(editBtn);
+    }
+
+    row.append(left, right);
+    row.addEventListener("click", () => {
+      closeProjectsListModal();
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { selectedProjectId: id, filterTag: "all" }
+      }).then(renderAutoApproval);
+    });
+    return row;
+  };
+
+  rows.push(makeRow({ id: "all", name: "すべてのタスク", count: merged.length }));
+  for (const proj of projects) {
+    rows.push(makeRow({
+      id: proj.id,
+      name: proj.name,
+      color: proj.color,
+      count: counts.get(proj.id) ?? 0,
+      project: proj
+    }));
+  }
+  rows.push(makeRow({ id: "inbox", name: "未分類", count: inboxCount }));
+
+  projectsModalListEl.replaceChildren(...rows);
+}
+
+function openProjectsListModal() {
+  if (!projectsListModalBackdrop || !uiState.lastPayload) return;
+  closeTaskHoverCardImmediate();
+  closeTagsListModal();
+  closeWatchViewModal();
+  const merged = getScopedConversationsForPayload(uiState.lastPayload);
+  const projects = Array.isArray(uiState.lastPayload.projects) ? uiState.lastPayload.projects : [];
+  const effectiveProjectId = uiState.lastPayload.watchViewPrefs?.selectedProjectId || "all";
+  renderProjectsListModal(merged, projects, effectiveProjectId);
+  projectsListModalBackdrop.hidden = false;
+}
+
+function closeProjectsListModal() {
+  if (projectsListModalBackdrop) projectsListModalBackdrop.hidden = true;
+}
+
+function renderTagsListModal(merged, activeFilterTag) {
+  if (!tagsModalListEl) return;
+  const tagCounts = new Map();
+  for (const conv of merged) {
+    for (const tag of conv.tags || []) {
+      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+    }
+  }
+  const q = (tagsModalSearchInput?.value || "").trim().toLowerCase().replace(/^#+/, "");
+  const sorted = Array.from(tagCounts.entries())
+    .filter(([tag]) => !q || tag.toLowerCase().includes(q))
+    .sort((a, b) => b[1] - a[1]);
+
+  const rows = [];
+  if (!q) {
+    const allRow = document.createElement("button");
+    allRow.type = "button";
+    allRow.role = "option";
+    allRow.className = "g-obj-row" + (activeFilterTag === "all" ? " is-selected" : "");
+    allRow.setAttribute("aria-selected", String(activeFilterTag === "all"));
+    const l = document.createElement("span");
+    l.className = "g-obj-row-left";
+    l.textContent = "すべてのタグ";
+    const r = document.createElement("span");
+    r.className = "g-obj-row-count";
+    r.textContent = String(merged.length);
+    allRow.append(l, r);
+    allRow.addEventListener("click", () => {
+      closeTagsListModal();
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { filterTag: "all" }
+      }).then(renderAutoApproval);
+    });
+    rows.push(allRow);
+  }
+
+  for (const [tag, cnt] of sorted) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.role = "option";
+    const selected = activeFilterTag === tag;
+    row.className = "g-obj-row" + (selected ? " is-selected" : "");
+    row.setAttribute("aria-selected", String(selected));
+    const l = document.createElement("span");
+    l.className = "g-obj-row-left";
+    const nameEl = document.createElement("span");
+    nameEl.className = "g-obj-row-name";
+    nameEl.textContent = `#${tag}`;
+    l.append(nameEl);
+    const r = document.createElement("span");
+    r.className = "g-obj-row-count";
+    r.textContent = String(cnt);
+    row.append(l, r);
+    row.addEventListener("click", () => {
+      closeTagsListModal();
+      void autoApprovalAction("update-watch-view-prefs", {
+        prefs: { filterTag: tag }
+      }).then(renderAutoApproval);
+    });
+    rows.push(row);
+  }
+
+  if (rows.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "g-empty-box";
+    empty.textContent = "一致するタグがありません";
+    tagsModalListEl.replaceChildren(empty);
+    return;
+  }
+  tagsModalListEl.replaceChildren(...rows);
+}
+
+function openTagsListModal() {
+  if (!tagsListModalBackdrop || !uiState.lastPayload) return;
+  closeTaskHoverCardImmediate();
+  closeProjectsListModal();
+  closeWatchViewModal();
+  if (tagsModalSearchInput) tagsModalSearchInput.value = "";
+  const merged = getScopedConversationsForPayload(uiState.lastPayload);
+  const activeFilterTag = uiState.lastPayload.watchViewPrefs?.filterTag || "all";
+  renderTagsListModal(merged, activeFilterTag);
+  tagsListModalBackdrop.hidden = false;
+  setTimeout(() => tagsModalSearchInput?.focus(), 20);
+}
+
+function closeTagsListModal() {
+  if (tagsListModalBackdrop) tagsListModalBackdrop.hidden = true;
+}
+
+function renderTaskHoverCardContent(conv, projects, masterPaused) {
+  if (!taskHoverCardEl || !conv) return;
+  if (hoverCardTitleEl) hoverCardTitleEl.textContent = conv.title || "Gemini";
+
+  const isTurbo = (conv.mode || (conv.watching ? "turbo" : "review")) === "turbo";
+  if (hoverCardTurboBtn) {
+    hoverCardTurboBtn.setAttribute("aria-pressed", String(isTurbo));
+    hoverCardTurboBtn.textContent = isTurbo ? (masterPaused ? "⚡ 停止中" : "⚡ Turbo") : "Review";
+  }
+  if (hoverCardPinBtn) {
+    hoverCardPinBtn.setAttribute("aria-pressed", String(conv.pinned === true));
+    hoverCardPinBtn.textContent = conv.pinned ? "📌 ピン中" : "📌";
+  }
+  if (hoverCardArchiveBtn) {
+    hoverCardArchiveBtn.setAttribute("aria-pressed", String(conv.archived === true));
+    hoverCardArchiveBtn.innerHTML = conv.archived ? M3_SVG_ICONS.unarchive : M3_SVG_ICONS.archive;
+    hoverCardArchiveBtn.title = conv.archived ? "アーカイブ解除" : "アーカイブ";
+  }
+
+  if (hoverCardStatusRow) {
+    const badges = [];
+    if (conv.nativeStatus === "running") badges.push("● 実行中");
+    if (conv.nativeStatus === "attention") badges.push("🚩 確認待ち");
+    if (conv.nativeStatus === "unread") badges.push("● 未読更新");
+    if ((conv.approvedCount || 0) > 0) {
+      const latestAt = conv.recentHistory?.[0]?.at;
+      badges.push(`✓ 自動承認 ${conv.approvedCount}回${latestAt ? " · " + formatFullTime(latestAt) : ""}`);
+    }
+    if (conv.openInTab) badges.push("タブ起動中");
+    if (badges.length > 0) {
+      hoverCardStatusRow.hidden = false;
+      hoverCardStatusRow.replaceChildren(...badges.map((txt) => {
+        const s = document.createElement("span");
+        s.className = "g-deep-pill";
+        s.textContent = txt;
+        return s;
+      }));
+    } else {
+      hoverCardStatusRow.hidden = true;
+    }
+  }
+
+  if (hoverCardProjectsEl) {
+    const nodes = [];
+    const noneBtn = document.createElement("button");
+    noneBtn.type = "button";
+    noneBtn.className = "g-chip-btn" + (!conv.projectId ? " is-active" : "");
+    noneBtn.textContent = "未分類";
+    noneBtn.addEventListener("click", async () => {
+      try {
+        const res = await autoApprovalAction("update-task-taxonomy", { id: conv.id, patch: { projectId: null } });
+        renderAutoApproval(res);
+      } catch (error) {
+        showText(autoFeedback, error.message);
+      }
+    });
+    nodes.push(noneBtn);
+
+    for (const proj of projects) {
+      const pBtn = document.createElement("button");
+      pBtn.type = "button";
+      pBtn.className = "g-chip-btn" + (conv.projectId === proj.id ? " is-active" : "");
+      pBtn.append(createProjectDotEl(proj.color), document.createTextNode(proj.name));
+      pBtn.addEventListener("click", async () => {
+        try {
+          const res = await autoApprovalAction("update-task-taxonomy", { id: conv.id, patch: { projectId: proj.id } });
+          renderAutoApproval(res);
+        } catch (error) {
+          showText(autoFeedback, error.message);
+        }
+      });
+      nodes.push(pBtn);
+    }
+    hoverCardProjectsEl.replaceChildren(...nodes);
+  }
+
+  if (hoverCardTagsEl) {
+    if (conv.customTags.length > 0) {
+      hoverCardTagsEl.replaceChildren(...conv.customTags.map((tag) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "g-meta-tag-remove";
+        chip.textContent = `#${tag} ×`;
+        chip.addEventListener("click", async () => {
+          const nextTags = conv.customTags.filter((t) => t !== tag);
+          try {
+            const res = await autoApprovalAction("update-task-taxonomy", { id: conv.id, patch: { tags: nextTags } });
+            renderAutoApproval(res);
+          } catch (error) {
+            showText(autoFeedback, error.message);
+          }
+        });
+        return chip;
+      }));
+    } else {
+      const hint = document.createElement("span");
+      hint.className = "g-muted";
+      hint.textContent = conv.autoTags.length
+        ? `自動タグ: ${conv.autoTags.map((t) => "#" + t).join(" ")}`
+        : "タグなし";
+      hoverCardTagsEl.replaceChildren(hint);
+    }
+  }
+
+  if (hoverCardLinksSection && hoverCardLinksEl) {
+    const linkCount = renderDetectedLinksInto(hoverCardLinksEl, conv);
+    hoverCardLinksSection.hidden = linkCount === 0;
+  }
+
+  if (hoverCardDeepSection && hoverCardDeepBody) {
+    const deep = conv.deepSummary || null;
+    if (deep && (deep.turnCount > 0 || deep.lastUserPreview || deep.lastModelPreview)) {
+      hoverCardDeepSection.hidden = false;
+      const nodes = [];
+      const stats = document.createElement("div");
+      stats.className = "g-meta-deep-stats";
+      const pills = [`${deep.turnCount || 0} ターン`, `${(deep.charCount || 0).toLocaleString("ja-JP")} 文字`];
+      if (deep.codeLangs?.length) pills.push(deep.codeLangs.slice(0, 3).join("/"));
+      for (const txt of pills) {
+        const sp = document.createElement("span");
+        sp.className = "g-deep-pill";
+        sp.textContent = txt;
+        stats.append(sp);
+      }
+      nodes.push(stats);
+      if (deep.lastUserPreview) {
+        const u = document.createElement("div");
+        u.className = "g-meta-deep-preview";
+        const st = document.createElement("strong");
+        st.textContent = "質問: ";
+        u.append(st, document.createTextNode(deep.lastUserPreview.slice(0, 110)));
+        nodes.push(u);
+      }
+      hoverCardDeepBody.replaceChildren(...nodes);
+    } else {
+      hoverCardDeepSection.hidden = true;
+    }
+  }
+}
+
+function positionTaskHoverCard(anchorEl) {
+  if (!taskHoverCardEl || !anchorEl) return;
+  const rect = anchorEl.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const cardW = Math.min(320, vw - 16);
+  const left = Math.max(8, Math.min(vw - cardW - 8, rect.left + 8));
+  taskHoverCardEl.style.left = `${left}px`;
+  taskHoverCardEl.style.top = "0px";
+  const cardH = taskHoverCardEl.offsetHeight || 220;
+  const spaceBelow = vh - rect.bottom - 10;
+  const spaceAbove = rect.top - 10;
+  let top;
+  if (spaceBelow >= cardH || spaceBelow >= spaceAbove) {
+    top = Math.min(vh - cardH - 8, rect.bottom + 4);
+  } else {
+    top = Math.max(8, rect.top - cardH - 4);
+  }
+  taskHoverCardEl.style.top = `${Math.max(8, top)}px`;
+}
+
+function openTaskHoverCardNow(anchorEl, conv) {
+  if (!taskHoverCardEl || !uiState.lastPayload) return;
+  if (!projectsListModalBackdrop?.hidden || !tagsListModalBackdrop?.hidden || !projectModalBackdrop?.hidden || !watchViewModalBackdrop?.hidden) return;
+  hoverCardState.open = true;
+  hoverCardState.convId = conv.id;
+  hoverCardState.anchorEl = anchorEl;
+  const projects = Array.isArray(uiState.lastPayload.projects) ? uiState.lastPayload.projects : [];
+  const masterPaused = uiState.lastPayload.config?.masterPaused === true;
+  renderTaskHoverCardContent(conv, projects, masterPaused);
+  taskHoverCardEl.hidden = false;
+  positionTaskHoverCard(anchorEl);
+}
+
+function scheduleOpenTaskHoverCard(anchorEl, conv) {
+  if (hoverCardState.closeTimer) {
+    clearTimeout(hoverCardState.closeTimer);
+    hoverCardState.closeTimer = null;
+  }
+  if (hoverCardState.openTimer) {
+    clearTimeout(hoverCardState.openTimer);
+    hoverCardState.openTimer = null;
+  }
+  if (hoverCardState.open && hoverCardState.convId === conv.id) return;
+  hoverCardState.openTimer = setTimeout(() => {
+    hoverCardState.openTimer = null;
+    if (!anchorEl.isConnected) return;
+    openTaskHoverCardNow(anchorEl, conv);
+  }, 210);
+}
+
+function scheduleCloseTaskHoverCard(delay = 220) {
+  if (hoverCardState.openTimer) {
+    clearTimeout(hoverCardState.openTimer);
+    hoverCardState.openTimer = null;
+  }
+  if (hoverCardState.closeTimer) clearTimeout(hoverCardState.closeTimer);
+  hoverCardState.closeTimer = setTimeout(() => {
+    hoverCardState.closeTimer = null;
+    if (hoverCardState.pointerInside) return;
+    if (document.activeElement && taskHoverCardEl?.contains(document.activeElement)) return;
+    closeTaskHoverCardImmediate();
+  }, delay);
+}
+
+function closeTaskHoverCardImmediate() {
+  if (hoverCardState.openTimer) {
+    clearTimeout(hoverCardState.openTimer);
+    hoverCardState.openTimer = null;
+  }
+  if (hoverCardState.closeTimer) {
+    clearTimeout(hoverCardState.closeTimer);
+    hoverCardState.closeTimer = null;
+  }
+  hoverCardState.open = false;
+  hoverCardState.convId = "";
+  hoverCardState.anchorEl = null;
+  hoverCardState.pointerInside = false;
+  if (taskHoverCardEl) taskHoverCardEl.hidden = true;
+}
+
+function syncOpenObjectModalsAndHoverCard(scopedConvs, allMerged, projects, effectiveProjectId, activeFilterTag, masterPaused) {
+  if (projectsListModalBackdrop && !projectsListModalBackdrop.hidden) {
+    renderProjectsListModal(scopedConvs, projects, effectiveProjectId);
+  }
+  if (tagsListModalBackdrop && !tagsListModalBackdrop.hidden) {
+    renderTagsListModal(scopedConvs, activeFilterTag);
+  }
+  if (hoverCardState.open && hoverCardState.convId) {
+    const updated = allMerged.find((c) => c.id === hoverCardState.convId);
+    if (updated) {
+      renderTaskHoverCardContent(updated, projects, masterPaused);
+    } else {
+      closeTaskHoverCardImmediate();
+    }
+  }
+}
+
+watchProjectsModalBtn?.addEventListener("click", openProjectsListModal);
+watchTagsModalBtn?.addEventListener("click", openTagsListModal);
+
+document.querySelectorAll("[data-dock-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    projectUiState.dockTab = btn.dataset.dockTab || "meta";
+    if (projectUiState.dockTab === "usage") {
+      uiState.usagePanelOpen = true;
+      if (usagePanelEl) usagePanelEl.hidden = false;
+    }
+    syncDockSubtabsUi();
+  });
+});
+
+document.querySelector("#watch-bg-open-icon-btn")?.addEventListener("click", () => {
+  openMissingBtn?.click();
+});
+
+projectsModalCloseBtn?.addEventListener("click", closeProjectsListModal);
+projectsListModalBackdrop?.addEventListener("click", (event) => {
+  if (event.target === projectsListModalBackdrop) closeProjectsListModal();
+});
+projectsModalCreateBtn?.addEventListener("click", () => {
+  closeProjectsListModal();
+  openProjectModal();
+});
+projectsModalAutoassignApply?.addEventListener("click", async () => {
+  const assignments = projectUiState.currentSuggestions.map((m) => ({ id: m.id, projectId: m.projectId }));
+  if (assignments.length === 0) return;
+  projectsModalAutoassignApply.disabled = true;
+  try {
+    const res = await autoApprovalAction("bulk-assign-projects", { assignments });
+    renderAutoApproval(res);
+    showText(autoFeedback, `${res?.assignedCount || assignments.length}件のタスクをプロジェクトへ分類しました。`);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  } finally {
+    projectsModalAutoassignApply.disabled = false;
+  }
+});
+
+tagsModalCloseBtn?.addEventListener("click", closeTagsListModal);
+tagsListModalBackdrop?.addEventListener("click", (event) => {
+  if (event.target === tagsListModalBackdrop) closeTagsListModal();
+});
+tagsModalSearchInput?.addEventListener("input", () => {
+  if (!uiState.lastPayload) return;
+  const merged = getScopedConversationsForPayload(uiState.lastPayload);
+  const activeFilterTag = uiState.lastPayload.watchViewPrefs?.filterTag || "all";
+  renderTagsListModal(merged, activeFilterTag);
+});
+
+taskHoverCardEl?.addEventListener("mouseenter", () => {
+  hoverCardState.pointerInside = true;
+  if (hoverCardState.closeTimer) {
+    clearTimeout(hoverCardState.closeTimer);
+    hoverCardState.closeTimer = null;
+  }
+});
+taskHoverCardEl?.addEventListener("mouseleave", () => {
+  hoverCardState.pointerInside = false;
+  scheduleCloseTaskHoverCard(220);
+});
+
+hoverCardTurboBtn?.addEventListener("click", async () => {
+  if (!hoverCardState.convId || !uiState.lastPayload) return;
+  const merged = buildMergedConversations(uiState.lastPayload);
+  const conv = merged.find((c) => c.id === hoverCardState.convId);
+  if (!conv) return;
+  const nextMode = (conv.mode || (conv.watching ? "turbo" : "review")) === "turbo" ? "review" : "turbo";
+  try {
+    const res = await autoApprovalAction("set-conversation-mode", {
+      id: conv.id,
+      url: conv.url,
+      title: conv.title,
+      mode: nextMode
+    });
+    renderAutoApproval(res);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+hoverCardPinBtn?.addEventListener("click", async () => {
+  if (!hoverCardState.convId || !uiState.lastPayload) return;
+  const merged = buildMergedConversations(uiState.lastPayload);
+  const conv = merged.find((c) => c.id === hoverCardState.convId);
+  if (!conv) return;
+  try {
+    const res = await autoApprovalAction("toggle-conversation-pin", {
+      id: conv.id,
+      pinned: !conv.pinned
+    });
+    renderAutoApproval(res);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+hoverCardArchiveBtn?.addEventListener("click", async () => {
+  if (!hoverCardState.convId || !uiState.lastPayload) return;
+  const merged = buildMergedConversations(uiState.lastPayload);
+  const conv = merged.find((c) => c.id === hoverCardState.convId);
+  if (!conv) return;
+  closeTaskHoverCardImmediate();
+  try {
+    await toggleConversationArchive(conv, !conv.archived);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+hoverCardNewProjectBtn?.addEventListener("click", () => {
+  if (!hoverCardState.convId || !uiState.lastPayload) return;
+  const merged = buildMergedConversations(uiState.lastPayload);
+  const conv = merged.find((c) => c.id === hoverCardState.convId);
+  const repoHint = conv?.resources?.primaryRepo?.shortName || "";
+  closeTaskHoverCardImmediate();
+  openProjectModal({ assignConvId: conv?.id || null, prefillName: repoHint, prefillRules: repoHint });
+});
+
+hoverCardTagForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!hoverCardState.convId || !hoverCardTagInput || !uiState.lastPayload) return;
+  const raw = hoverCardTagInput.value.trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase().slice(0, 24);
+  if (!raw) return;
+  const merged = buildMergedConversations(uiState.lastPayload);
+  const conv = merged.find((c) => c.id === hoverCardState.convId);
+  const nextTags = Array.from(new Set([...(conv?.customTags || []), raw])).slice(0, 8);
+  hoverCardTagInput.value = "";
+  try {
+    const res = await autoApprovalAction("update-task-taxonomy", {
+      id: hoverCardState.convId,
+      patch: { tags: nextTags }
+    });
+    renderAutoApproval(res);
+  } catch (error) {
+    showText(autoFeedback, error.message);
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeProjectsListModal();
+    closeTagsListModal();
+    closeProjectModal();
+    closeWatchViewModal();
+    closeTaskHoverCardImmediate();
+  }
+});

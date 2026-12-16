@@ -13,8 +13,10 @@
 
   const activeAttr = "data-gemini-permissions-active";
   const wakeupEventName = "gemini-permissions:wakeup";
-  const allowLabelPattern = /^(?:allow|allow\s+once|confirm|許可|許可する|1回だけ許可|承認|承認する|実行|実行する)$/i;
-  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|don't\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|スキップ|スキップする|キャンセル|却下)$/i;
+  const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|常に許可|いつも許可)$/i;
+  const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|今回のみ許可|今回だけ許可|1回だけ許可)$/i;
+  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|always\s+allow|allow\s+always|confirm|continue|proceed|許可|許可する|今回のみ許可|今回だけ許可|1回だけ許可|常に許可|いつも許可|承認|承認する|実行|実行する|続行|続行する|続ける)$/i;
+  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|stop|abort|don['’]t\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|停止|停止する|中止|中止する|スキップ|スキップする|キャンセル|却下)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
 
@@ -56,14 +58,33 @@
   let pendingEvaluate = false;
   const observer = new MutationObserver(onDomMutation);
 
+  const sidebarConvLinkSelector = "a[href*='/app/'], a[href*='/gem/']";
+
   function currentUrl() {
-    return /^(?:\/u\/\d+)?\/app\/[A-Za-z0-9_-]+(?:\/|$)/.test(location.pathname) ? location.href : null;
+    return /^(?:\/u\/\d+)?\/(?:app\/[A-Za-z0-9_-]+|gem\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)(?:\/|$)/.test(location.pathname)
+      ? location.href
+      : null;
   }
 
   function extractConversationId(value) {
-    if (typeof value !== "string" || !URL.canParse(value)) return "";
-    const match = new URL(value).pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
-    return match ? match[1] : "";
+    if (typeof value !== "string") return "";
+    const trimmed = value.trim();
+    if (!trimmed) return "";
+    if (/^[A-Za-z0-9_-]{4,128}$/.test(trimmed)) return trimmed;
+    const pageOrigin = location.origin || (typeof location.href === "string" && URL.canParse(location.href) ? new URL(location.href).origin : "https://gemini.google.com");
+    let url = null;
+    try {
+      if (trimmed.startsWith("/")) {
+        url = new URL(trimmed, pageOrigin);
+      } else if (URL.canParse(trimmed)) {
+        url = new URL(trimmed);
+      }
+    } catch {
+      return "";
+    }
+    if (!url || url.origin !== pageOrigin) return "";
+    const match = url.pathname.match(/^(?:\/u\/\d+)?\/(?:app\/([A-Za-z0-9_-]+)|gem\/[A-Za-z0-9_-]+\/([A-Za-z0-9_-]+))(?:\/|$)/);
+    return match ? (match[1] || match[2] || "") : "";
   }
 
   function currentTargetMode() {
@@ -80,8 +101,12 @@
     return currentTargetMode() === "turbo";
   }
 
+  let isPatrolWorkerTab = false;
+  let patrolHibernating = false;
+  let bypassSidebarInterceptUntil = 0;
+
   function syncPageBridgeState(sendWakeup = false) {
-    const active = isTargetConversation();
+    const active = !patrolHibernating && (isTargetConversation() || isPatrolWorkerTab);
     if (document.documentElement) {
       document.documentElement.setAttribute(activeAttr, active ? "true" : "false");
     }
@@ -135,23 +160,87 @@
       timer = undefined;
       clearTimeout(retryTimer);
       retryTimer = undefined;
-      clearTimeout(resourceScanTimer);
-      resourceScanTimer = undefined;
-      clearInterval(dashboardExtractTimer);
     }
+  }
+
+  function hasRenderedTurnsInMain() {
+    const root = document.querySelector("main, [role='main'], chat-window");
+    if (!root) return false;
+    return Boolean(root.querySelector(bodyTurnSel));
   }
 
   function onUrlChanged() {
     lastObservedHref = location.href;
     lastStatus = undefined;
+    const now = Date.now();
+    const nowCid = extractConversationId(location.href);
+    if (nowCid) {
+      const sbNow = extractSidebarConversations();
+      const navRoot = resolveSidebarNavRoot();
+      const scrollEl = findSidebarScrollContainer(navRoot);
+      const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+      activeConvEntryWatch = {
+        cid: nowCid,
+        enteredAt: now,
+        hadTurns: hasRenderedTurnsInMain(),
+        wasInTopSidebar: Boolean(unScrolled && sbNow.some((x) => x.id === nowCid))
+      };
+      scheduleNotFoundCheckForConversation(nowCid);
+      const sbEntryNow = sbNow.find((x) => x.id === nowCid);
+      void chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "active-url-changed",
+        id: nowCid,
+        url: location.href,
+        title: sbEntryNow?.title || ""
+      }).catch(() => {});
+    } else if (
+      isRootGeminiAppLocation() &&
+      activeConvEntryWatch.cid &&
+      (now - activeConvEntryWatch.enteredAt < 3200) &&
+      (now - lastUserNewChatClickAt > 4500) &&
+      (now - lastUserHistoryNavAt > 4500) &&
+      !isPatrolWorkerTab
+    ) {
+      const watchSnap = { ...activeConvEntryWatch };
+      const bouncedCid = watchSnap.cid;
+      setTimeout(() => {
+        if (reportedDeletedConvIds.has(bouncedCid)) return;
+        if (!isRootGeminiAppLocation()) return;
+        if (Date.now() - lastUserNewChatClickAt <= 4500) return;
+        if (Date.now() - lastUserHistoryNavAt <= 4500) return;
+        const hasBanner = hasDeletedOrNotFoundBanner();
+        const sb = extractSidebarConversations();
+        const navRoot = resolveSidebarNavRoot();
+        const scrollEl = findSidebarScrollContainer(navRoot);
+        const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+        const vanishedFromTopSidebar = Boolean(
+          !watchSnap.hadTurns &&
+          watchSnap.wasInTopSidebar &&
+          unScrolled &&
+          sb.length > 0 &&
+          !sb.some((x) => x.id === bouncedCid)
+        );
+        const explicitlyArmed = (pendingDeleteArmedMap.get(bouncedCid) || 0) > Date.now();
+        if (hasBanner || explicitlyArmed || vanishedFromTopSidebar) {
+          reportConversationDeletedToBackground(bouncedCid, "not-found-redirect");
+        }
+      }, 380);
+    }
     syncObserver(true);
     scheduleReport();
-    scheduleResourceScan(600);
+    scheduleResourceScan(400);
+    scheduleSidebarCatalogScan(60);
+    ensureConversationContentObserver();
   }
 
   function onVisibilityChange() {
     if (dashboardMonitoring || isTargetConversation()) {
       scheduleReport();
+    }
+    if (document.visibilityState === "visible") {
+      scheduleSidebarCatalogScan(120);
+      scheduleResourceScan(400);
     }
   }
 
@@ -285,7 +374,7 @@
       });
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|確認|許可しますか|許可を求める|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
 
   function collectPendingConfirmationCards() {
     const result = [];
@@ -329,11 +418,15 @@
             if (rect.height >= 48 && rect.height <= 680 && txt.length >= 12 && txt.length <= 3500) {
               // テキストが十分にある親カード層（タイトルや引数を含む層）まで 1〜2 段だけ広げる
               let best = container;
-              if (txt.length < 40 && container.parentElement && container.parentElement !== root) {
-                const pRect = container.parentElement.getBoundingClientRect();
-                const pBtns = Array.from(container.parentElement.querySelectorAll("button")).filter((b) => isAvailable(b));
+              for (let up = 0; up < 2 && ((best.textContent || "").trim().length < 100) && best.parentElement && best.parentElement !== root; up++) {
+                const parent = best.parentElement;
+                if (parent.matches?.("model-response, message-content, [data-message-id], [data-response-id]")) break;
+                const pRect = parent.getBoundingClientRect();
+                const pBtns = Array.from(parent.querySelectorAll("button")).filter((b) => isAvailable(b));
                 if (pRect.height <= 680 && pBtns.length <= 6) {
-                  best = container.parentElement;
+                  best = parent;
+                } else {
+                  break;
                 }
               }
               const bestTxt = (best.textContent || "").trim();
@@ -368,12 +461,22 @@
 
     const allowMatches = candidates.filter((btn) => matchesButtonPattern(btn, allowLabelPattern));
     const rejectMatches = candidates.filter((btn) => matchesButtonPattern(btn, rejectLabelPattern));
-    if (allowMatches.length === 1 && rejectMatches.length >= 1 && !rejectMatches.includes(allowMatches[0])) {
-      return {
-        allow: allowMatches[0],
-        reject: rejectMatches[0],
-        knownLabel: true
-      };
+    const nonRejectAllows = allowMatches.filter((btn) => !rejectMatches.includes(btn));
+    if (nonRejectAllows.length >= 1 && rejectMatches.length >= 1) {
+      let selectedAllow = nonRejectAllows.length === 1 ? nonRejectAllows[0] : null;
+      if (!selectedAllow && nonRejectAllows.length >= 2) {
+        selectedAllow =
+          nonRejectAllows.find((btn) => matchesButtonPattern(btn, alwaysAllowLabelPattern)) ||
+          nonRejectAllows.find((btn) => matchesButtonPattern(btn, onceAllowLabelPattern)) ||
+          null;
+      }
+      if (selectedAllow) {
+        return {
+          allow: selectedAllow,
+          reject: rejectMatches[0],
+          knownLabel: true
+        };
+      }
     }
 
     if (group.classList?.contains("button-group")) {
@@ -443,6 +546,9 @@
     autoApprovalConfig = next && typeof next === "object"
       ? {
           masterPaused: next.masterPaused === true,
+          singleTabFocusMode: next.singleTabFocusMode !== false,
+          watchStrategy: next.watchStrategy === "multi-tab" ? "multi-tab" : "patrol",
+          patrolAutoHibernate: next.patrolAutoHibernate === true,
           deleteAssist: {
             autoConfirmEnabled: rawDa?.autoConfirmEnabled === true,
             countdownSeconds: Number.isFinite(secs) ? Math.min(10, Math.max(1, Math.round(secs))) : 3,
@@ -477,7 +583,12 @@
       }
       if (responseId) {
         const cardsInTurn = Array.from(container.querySelectorAll(allCardSelector));
-        const cardIndex = cardsInTurn.indexOf(cardElement);
+        let cardIndex = cardsInTurn.indexOf(cardElement);
+        if (cardIndex < 0 && cardElement.tagName?.includes("-")) {
+          const sameTagCards = Array.from(container.querySelectorAll(cardElement.tagName.toLowerCase()));
+          const tagIdx = sameTagCards.indexOf(cardElement);
+          if (tagIdx >= 0) cardIndex = cardsInTurn.length + tagIdx;
+        }
         return { responseId, cardIndex: cardIndex >= 0 ? cardIndex : 0 };
       }
     }
@@ -756,13 +867,107 @@
 
 
 
-  // ==================== 会話削除モーダル カウントダウン自動確定 & ショートカット (v2.9.0) ====================
-  const deleteModalTitlePattern = /(チャットを削除しますか|会話を削除しますか|タスクを削除しますか|delete chat|delete conversation)/i;
+  // ==================== 会話削除モーダル カウントダウン自動確定 & ショートカット & 削除同期 (v4.11.0) ====================
+  const deleteModalTitlePattern = /(チャットを削除|会話を削除|タスクを削除|このチャットを削除|アクティビティ.*削除|delete\s+(?:this\s+)?(?:chat|conversation|activity)|chat\s+will\s+be\s+deleted)/i;
   const deleteBtnLabelPattern = /^(?:削除|削除する|delete)$/i;
   const cancelBtnLabelPattern = /^(?:キャンセル|cancel)$/i;
+  const notFoundBannerPattern = /(このチャットは削除されました|この会話は削除されました|会話が見つかりません|conversation\s+not\s+found|(?:this\s+)?(?:chat|conversation)\s+(?:was|has\s+been)\s+deleted)/i;
+  const newChatActionPattern = /(?:新しいチャット|チャットを新規作成|新規チャット|new\s+chat)/i;
+  const moveToNotebookPattern = /(?:ノートブックに移動|ノートブックに追加|move\s+to\s+notebook|add\s+to\s+notebook)/i;
+  const removeFromNotebookPattern = /(?:ノートブックから削除|remove\s+from\s+notebook)/i;
+  const reportedNotebookState = new Map();
+
+  function reportNotebookMembershipToBackground(cidRaw, inNotebook, reason = "menu") {
+    const cid = extractConversationId(cidRaw || location.href);
+    if (!cid) return;
+    const desired = Boolean(inNotebook);
+    const prev = reportedNotebookState.get(cid);
+    if (prev === desired) return;
+    reportedNotebookState.set(cid, desired);
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "notebook-membership",
+      id: cid,
+      url: location.href,
+      inNotebook: desired,
+      reason
+    }).then((res) => {
+      if (!res?.ok && reportedNotebookState.get(cid) === desired) {
+        reportedNotebookState.delete(cid);
+      }
+    }).catch(() => {
+      if (reportedNotebookState.get(cid) === desired) {
+        reportedNotebookState.delete(cid);
+      }
+    });
+  }
+
+  function scanNotebookContextInPage() {
+    const cid = extractConversationId(location.href);
+    if (!cid) return;
+    const sb = extractSidebarConversations();
+    const inOfficialSidebar = sb.length > 0 && sb.some((x) => x.id === cid);
+    // 1. 公式サイドバー（すべて一覧）に存在するなら通常会話（ノートブック外）として確定
+    if (inOfficialSidebar) {
+      if (reportedNotebookState.get(cid) === true) {
+        reportNotebookMembershipToBackground(cid, false, "visible-in-official-sidebar");
+      } else {
+        reportedNotebookState.set(cid, false);
+      }
+      return;
+    }
+    // 2. 開いている可視メニューに「ノートブックから削除」のみが存在し（「ノートブックに移動」が同時表示されておらず）、かつ対象会話が公式サイドバーに存在しない場合のみノートブック所属と判定
+    const openMenus = getOpenOverlayMenus();
+    if (openMenus.length > 0) {
+      const targetCid = (Date.now() - lastActionMenuTarget.at < 60_000 && lastActionMenuTarget.cid) ? lastActionMenuTarget.cid : cid;
+      const targetInSidebar = sb.length > 0 && sb.some((x) => x.id === targetCid);
+      if (!targetInSidebar) {
+        let hasRemove = false;
+        let hasMove = false;
+        for (const menu of openMenus) {
+          const menuItems = menu.querySelectorAll("[role='menuitem'], .mat-mdc-menu-item, button.mat-mdc-menu-item");
+          for (const item of menuItems) {
+            if (!(item instanceof HTMLElement) || !isElementVisibleForOverlay(item)) continue;
+            const txt = (item.textContent || "").replace(/\s+/g, " ").trim();
+            if (!txt) continue;
+            if (removeFromNotebookPattern.test(txt)) hasRemove = true;
+            if (moveToNotebookPattern.test(txt)) hasMove = true;
+          }
+        }
+        if (hasRemove && !hasMove && sb.length > 0) {
+          reportNotebookMembershipToBackground(targetCid, true, "menu-has-only-remove-from-notebook");
+          return;
+        }
+      }
+    }
+    // 3. 公式サイドバーに存在せず、ヘッダーにノートブック戻る導線がある場合はノートブック内会話とみなす
+    if (sb.length > 0) {
+      const backBtn = document.querySelector(
+        "header a[href*='/notebook'], header button[aria-label*='ノートブック'], header button[aria-label*='notebook' i], [data-test-id*='notebook' i] button, button[aria-label*='戻る'][aria-label*='ノートブック']"
+      );
+      if (backBtn) {
+        reportNotebookMembershipToBackground(cid, true, "notebook-header");
+      }
+    }
+  }
   const handledDeleteModals = new WeakSet();
   const cancelledDeleteModals = new WeakSet();
   let activeDeleteCountdown = null;
+  let lastActionMenuTarget = { cid: "", source: "", at: 0 };
+  let lastUserNewChatClickAt = 0;
+  let lastUserHistoryNavAt = 0;
+  const pendingDeleteArmedMap = new Map();
+  let activeConvEntryWatch = {
+    cid: extractConversationId(location.href),
+    enteredAt: Date.now(),
+    hadTurns: false,
+    wasInTopSidebar: false
+  };
+  const reportedDeletedConvIds = new Set();
+
+  window.addEventListener("popstate", () => {
+    lastUserHistoryNavAt = Date.now();
+  });
 
   function getDeleteAssistConfig() {
     const da = autoApprovalConfig?.deleteAssist;
@@ -810,13 +1015,220 @@
       if (!deleteModalTitlePattern.test(text)) continue;
 
       const buttons = Array.from(dialog.querySelectorAll("button")).filter((btn) => isAvailable(btn));
-      const deleteBtn = buttons.find((btn) => deleteBtnLabelPattern.test(visibleActionText(btn)));
-      const cancelBtn = buttons.find((btn) => cancelBtnLabelPattern.test(visibleActionText(btn)));
+      const cancelBtn = buttons.find((btn) =>
+        cancelBtnLabelPattern.test(visibleActionText(btn)) ||
+        /cancel|close/i.test(btn.getAttribute("data-test-id") || "")
+      );
+      const deleteBtn = buttons.find((btn) =>
+        btn !== cancelBtn && (
+          deleteBtnLabelPattern.test(visibleActionText(btn)) ||
+          /confirm|delete/i.test(btn.getAttribute("data-test-id") || "")
+        )
+      );
       if (deleteBtn && cancelBtn && deleteBtn !== cancelBtn) {
         return { dialog, deleteBtn, cancelBtn };
       }
     }
     return null;
+  }
+
+  function isRootGeminiAppLocation() {
+    return /^(?:\/u\/\d+)?\/app\/?$/.test(location.pathname) && !extractConversationId(location.href);
+  }
+
+  function hasDeletedOrNotFoundBanner() {
+    const nodes = document.querySelectorAll(
+      "mat-snack-bar-container, simple-snack-bar, .mdc-snackbar, .cdk-overlay-container [role='alert'], .cdk-overlay-container [role='status']"
+    );
+    for (const node of nodes) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (node.classList.contains("cdk-visually-hidden")) continue;
+      if (node.closest("main, [role='main'], chat-window, .cdk-visually-hidden")) continue;
+      if (!node.checkVisibility?.({ visibilityProperty: true, opacityProperty: false })) continue;
+      const text = (node.textContent || "").replace(/\s+/g, " ").trim();
+      if (text && text.length <= 240 && notFoundBannerPattern.test(text)) return true;
+    }
+    return false;
+  }
+
+  function reportConversationDeletedToBackground(rawCid, reason = "gemini-delete") {
+    const cid = extractConversationId(rawCid) || (typeof rawCid === "string" && /^[A-Za-z0-9_-]{4,128}$/.test(rawCid.trim()) ? rawCid.trim() : "");
+    if (!cid) return;
+    reportedDeletedConvIds.add(cid);
+    knownSidebarCache.delete(cid);
+    lastSidebarCatalogFp = "";
+    if (activeConvEntryWatch.cid === cid) {
+      activeConvEntryWatch = { cid: "", enteredAt: 0 };
+    }
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "conversation-deleted",
+      id: cid,
+      url: location.href,
+      reason
+    }).catch(() => {});
+    scheduleSidebarCatalogScan(90);
+  }
+
+  function armPendingConversationDeletion(hintCid = "") {
+    const activeCidBefore = extractConversationId(location.href);
+    const menuCid = (Date.now() - lastActionMenuTarget.at < 60_000) ? lastActionMenuTarget.cid : "";
+    const primaryCid = hintCid || menuCid || activeCidBefore;
+    if (primaryCid) {
+      pendingDeleteArmedMap.set(primaryCid, Date.now() + 15_000);
+    }
+    const sidebarBefore = extractSidebarConversations();
+    const sidebarIdsBefore = new Set(sidebarBefore.map((x) => x.id));
+    let settled = false;
+
+    const verifyStep = () => {
+      if (settled) return;
+      const nowSidebar = extractSidebarConversations();
+      const nowIds = new Set(nowSidebar.map((x) => x.id));
+      const nowActiveCid = extractConversationId(location.href);
+      const modalOpen = Boolean(findDeleteConfirmModal());
+
+      let confirmedCid = "";
+      if (primaryCid) {
+        const vanishedFromSidebar = sidebarIdsBefore.has(primaryCid) && !nowIds.has(primaryCid);
+        const redirectedFromActive = activeCidBefore === primaryCid && nowActiveCid !== primaryCid;
+        const absentAfterModalClose = !modalOpen && !nowIds.has(primaryCid) && nowActiveCid !== primaryCid;
+        if (vanishedFromSidebar || redirectedFromActive || absentAfterModalClose) {
+          confirmedCid = primaryCid;
+        }
+      }
+
+      if (confirmedCid) {
+        settled = true;
+        reportConversationDeletedToBackground(confirmedCid, "gemini-delete-confirmed");
+      }
+    };
+
+    for (const delay of [90, 240, 520, 1000, 1800, 2900]) {
+      setTimeout(verifyStep, delay);
+    }
+  }
+
+  function extractRowCidFromSidebarElement(targetEl) {
+    if (!(targetEl instanceof Element)) return "";
+    const navRoot = targetEl.closest(sidebarNavSelector);
+    if (!navRoot) return "";
+    const directAnchor = targetEl.closest(sidebarConvLinkSelector);
+    if (directAnchor && navRoot.contains(directAnchor)) {
+      try {
+        return extractConversationId(new URL(directAnchor.getAttribute("href") || directAnchor.href || "", location.origin).href);
+      } catch {}
+    }
+    let cur = targetEl;
+    for (let depth = 0; depth < 6 && cur && cur !== navRoot && cur !== document.body; depth++) {
+      const links = cur.querySelectorAll(sidebarConvLinkSelector);
+      const ids = new Set();
+      for (const link of links) {
+        try {
+          const id = extractConversationId(new URL(link.getAttribute("href") || link.href || "", location.origin).href);
+          if (id) ids.add(id);
+        } catch {}
+        if (ids.size > 1) break;
+      }
+      if (ids.size === 1) return Array.from(ids)[0];
+      cur = cur.parentElement;
+    }
+    return "";
+  }
+
+  function isNewChatElement(targetEl) {
+    if (!(targetEl instanceof Element)) return false;
+    const actionable = targetEl.closest("a, button, [role='button'], [role='menuitem']");
+    if (!actionable) return false;
+    const href = actionable.getAttribute("href") || "";
+    if (href) {
+      try {
+        const u = new URL(href, location.origin);
+        if (u.origin === location.origin && /^(?:\/u\/\d+)?\/app\/?$/.test(u.pathname)) {
+          return true;
+        }
+      } catch {}
+    }
+    const testId = (actionable.getAttribute("data-test-id") || "").toLowerCase();
+    if (testId.includes("new-chat") || testId.includes("new-conversation")) return true;
+    const label = `${actionable.getAttribute("aria-label") || ""} ${actionable.getAttribute("title") || ""} ${visibleActionText(actionable)}`.trim();
+    return newChatActionPattern.test(label);
+  }
+
+  function onDocumentPointerDownForDeleteSync(event) {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (isNewChatElement(target)) {
+      lastUserNewChatClickAt = Date.now();
+    }
+    const sidebarRowCid = extractRowCidFromSidebarElement(target);
+    if (sidebarRowCid) {
+      const inRowButton = target.closest("button, [role='button']");
+      if (inRowButton && !inRowButton.matches(sidebarConvLinkSelector)) {
+        lastActionMenuTarget = { cid: sidebarRowCid, source: "sidebar-row", at: Date.now() };
+      }
+      return;
+    }
+    if (!target.closest(sidebarNavSelector) && !target.closest("[role='dialog'], [role='alertdialog'], mat-dialog-container")) {
+      const btn = target.closest("button, [role='button']");
+      const activeCid = extractConversationId(location.href);
+      if (btn && activeCid) {
+        const aria = `${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""} ${btn.getAttribute("data-test-id") || ""}`.toLowerCase();
+        const hasPopup = btn.getAttribute("aria-haspopup");
+        if (hasPopup || /(?:menu|more|actions|options|conversation|chat|その他|メニュー|オプション|操作)/.test(aria)) {
+          lastActionMenuTarget = { cid: activeCid, source: "header-menu", at: Date.now() };
+        }
+      }
+    }
+  }
+
+  function onDocumentClickForDeleteSync(event) {
+    const nbEl = event.target instanceof Element ? event.target.closest("[role='menuitem'], .mat-mdc-menu-item, button") : null;
+    if (nbEl) {
+      const nbTxt = (nbEl.textContent || nbEl.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+      if (nbTxt) {
+        const targetCid = (Date.now() - lastActionMenuTarget.at < 60_000 && lastActionMenuTarget.cid)
+          ? lastActionMenuTarget.cid
+          : extractConversationId(location.href);
+        if (targetCid) {
+          if (moveToNotebookPattern.test(nbTxt)) {
+            reportNotebookMembershipToBackground(targetCid, true, "click-move-to-notebook");
+          } else if (removeFromNotebookPattern.test(nbTxt)) {
+            reportNotebookMembershipToBackground(targetCid, false, "click-remove-from-notebook");
+          }
+        }
+      }
+    }
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (isNewChatElement(target)) {
+      lastUserNewChatClickAt = Date.now();
+    }
+    const modal = findDeleteConfirmModal();
+    if (modal && modal.deleteBtn.contains(target)) {
+      armPendingConversationDeletion();
+    }
+  }
+
+  function scheduleNotFoundCheckForConversation(cid) {
+    if (!cid) return;
+    for (const delay of [1300, 2900]) {
+      setTimeout(() => {
+        if (reportedDeletedConvIds.has(cid)) return;
+        const curCid = extractConversationId(location.href);
+        if (curCid && curCid !== cid) return;
+        if (hasRenderedTurnsInMain()) return;
+        if (!hasDeletedOrNotFoundBanner()) return;
+        const sb = extractSidebarConversations();
+        if (sb.length === 0) return;
+        const navRoot = resolveSidebarNavRoot();
+        const scrollEl = findSidebarScrollContainer(navRoot);
+        const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+        if (unScrolled && !sb.some((x) => x.id === cid)) {
+          reportConversationDeletedToBackground(cid, "not-found-banner");
+        }
+      }, delay);
+    }
   }
 
   function injectCountdownBadge(dialog, deleteBtn, initialSec) {
@@ -898,6 +1310,7 @@
       const currentDa = getDeleteAssistConfig();
       clearActiveDeleteCountdown("");
       if (!currentDa.autoConfirmEnabled) return;
+      armPendingConversationDeletion();
       triggerRealisticApprovalClick(deleteBtn);
     }, totalSec * 1000);
 
@@ -951,6 +1364,7 @@
         event.stopImmediatePropagation();
         cancelledDeleteModals.add(targetModal.dialog);
         clearActiveDeleteCountdown("");
+        armPendingConversationDeletion();
         triggerRealisticApprovalClick(targetModal.deleteBtn);
         return;
       }
@@ -1602,37 +2016,56 @@
     if (!root) return;
 
     const anchors = [];
+    const extraUrls = [];
+    const seenExtraUrls = new Set();
     const linkEls = root.querySelectorAll("a[href]");
-    for (let i = 0; i < linkEls.length && anchors.length < 150; i++) {
+    for (let i = 0; i < linkEls.length && anchors.length < 350; i++) {
       const el = linkEls[i];
       if (el.closest("nav, bard-sidenav, side-navigation-content, [role='navigation']")) continue;
       const href = el.href || el.getAttribute("href") || "";
-      if (!/github\.com|gitlab\.com|drive\.google\.com|docs\.google\.com/i.test(href)) continue;
-      const text = (el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
-      anchors.push({ href, text });
+      if (!href.startsWith("http")) continue;
+      const text = (el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || "").replace(/\s+/g, " ").trim();
+      if (/github\.com|gitlab\.com|drive\.google\.com|docs\.google\.com/i.test(href)) {
+        anchors.push({ href, text });
+      } else if (extraUrls.length < 12 && !/gemini\.google\.com|accounts\.google\.com|support\.google\.com/i.test(href)) {
+        try {
+          const u = new URL(href);
+          const normKey = `url:${u.origin}${u.pathname}`.slice(0, 120).toLowerCase();
+          if (!seenExtraUrls.has(normKey)) {
+            seenExtraUrls.add(normKey);
+            extraUrls.push({
+              key: normKey,
+              host: u.hostname,
+              label: (text || `${u.hostname}${u.pathname}`).slice(0, 80),
+              url: u.href.slice(0, 300)
+            });
+          }
+        } catch {}
+      }
     }
 
     const textChunks = [];
-    const codeEls = root.querySelectorAll("pre, code, remy-confirmation-card-v2, remy-confirmation-card");
-    const startIdx = Math.max(0, codeEls.length - 80);
-    for (let i = startIdx; i < codeEls.length; i++) {
+    const codeEls = root.querySelectorAll("pre, code, remy-confirmation-card-v2, remy-confirmation-card, user-query, model-response");
+    const step = codeEls.length > 350 ? Math.ceil(codeEls.length / 350) : 1;
+    for (let i = 0; i < codeEls.length && textChunks.length < 350; i += step) {
       const el = codeEls[i];
       if (el.closest("nav, bard-sidenav, side-navigation-content, [role='navigation']")) continue;
       const txt = (el.textContent || "").trim();
-      if (txt.length >= 6 && txt.length <= 8000) textChunks.push(txt);
+      if (txt.length >= 6 && txt.length <= 16_000) textChunks.push(txt);
     }
 
     const resources = extractResourcesFromTextAndLinks(anchors, textChunks);
     const desktops = detectMountedDesktopConnections();
     resources.desktops = desktops;
-    const total = resources.repos.length + resources.drives.length + resources.hosts.length + desktops.length;
+    resources.urls = extraUrls;
+    const total = resources.repos.length + resources.drives.length + resources.hosts.length + desktops.length + extraUrls.length;
     const hadPrevious = lastResourceFingerprints.has(conversationId);
-    if (total === 0 && !hadPrevious) return;
+    if (total === 0 && !hadPrevious) return resources;
 
     const fp = JSON.stringify(resources);
-    if (lastResourceFingerprints.get(conversationId) === fp) return;
+    if (lastResourceFingerprints.get(conversationId) === fp) return resources;
     lastResourceFingerprints.set(conversationId, fp);
-    if (lastResourceFingerprints.size > 40) {
+    if (lastResourceFingerprints.size > 60) {
       lastResourceFingerprints.delete(lastResourceFingerprints.keys().next().value);
     }
 
@@ -1643,13 +2076,28 @@
       conversationId,
       resources
     }).catch(() => {});
+    return resources;
   }
 
   const MAX_BODY_CHARS = 16_000;
   const BODY_HEAD_CHARS = 6_000;
   const BODY_TAIL_CHARS = 10_000;
+  const MAX_DEEP_TURN_CHARS = 40_000;
+  const MAX_DEEP_TOTAL_CHARS = 400_000;
   const bodyExcludedAncestorSel = "nav, bard-sidenav, side-navigation-content, [role='navigation'], input-area-v2, [class*='input-area'], rich-textarea, form, .cdk-overlay-container";
-  const bodyTurnSel = "user-query, .user-query-container, [data-test-id*='user-query'], model-response, .model-response-text, [data-turn-id]";
+  const bodyTurnSel = "user-query, .user-query-container, [data-test-id*='user-query'], model-response, .model-response-text, [data-turn-id], model-thoughts, [class*='thought-content'], remy-confirmation-card-v2, remy-confirmation-card";
+  const userTurnMatchSel = "user-query, .user-query-container, [data-test-id*='user-query']";
+  const thoughtTurnMatchSel = "model-thoughts, [class*='thought-content'], [data-test-id*='thought']";
+  const toolTurnMatchSel = "remy-confirmation-card-v2, remy-confirmation-card";
+  const canvasPanelSel = "immersive-panel, code-immersive-panel, [class*='immersive-panel'], [class*='canvas-panel'], [class*='deep-research-report']";
+  const knownCodeLangSet = new Set([
+    "js", "javascript", "ts", "typescript", "tsx", "jsx", "mjs", "cjs",
+    "py", "python", "sql", "sqlite", "bash", "sh", "zsh", "shell", "powershell",
+    "json", "jsonc", "yaml", "yml", "toml", "xml", "html", "css", "scss",
+    "go", "rust", "rs", "java", "kotlin", "swift", "c", "cpp", "csharp", "cs",
+    "php", "ruby", "rb", "dart", "markdown", "md", "dockerfile", "docker", "nginx", "graphql", "diff"
+  ]);
+  const lastDeepSnapshotFingerprints = new Map();
 
   function quickBodyHash(str) {
     let h = 2166136261;
@@ -1668,9 +2116,134 @@
     return (clone.textContent || "").replace(/\s+/g, " ").trim();
   }
 
-  function extractConversationBodyText(root) {
-    if (!root) return { text: "", charCount: 0 };
-    const chunks = [];
+  function detectCodeLanguagesInElement(el) {
+    const langs = new Set();
+    for (const node of el.querySelectorAll("code[class*='language-'], pre[class*='language-'], [data-language], .code-block-decoration span, .code-block-header span")) {
+      const cls = typeof node.className === "string" ? node.className : "";
+      const m = cls.match(/language-([a-z0-9+#_-]{1,20})/i);
+      if (m) {
+        const l = m[1].toLowerCase();
+        if (knownCodeLangSet.has(l)) langs.add(l);
+      }
+      const attrLang = (node.getAttribute("data-language") || "").trim().toLowerCase();
+      if (attrLang && knownCodeLangSet.has(attrLang)) langs.add(attrLang);
+      if (node.tagName === "SPAN") {
+        const lbl = (node.textContent || "").trim().toLowerCase();
+        if (lbl && knownCodeLangSet.has(lbl)) langs.add(lbl);
+      }
+    }
+    return Array.from(langs).slice(0, 12);
+  }
+
+  function detectAttachmentsInElement(el) {
+    const atts = new Set();
+    const candidates = el.querySelectorAll(
+      "[data-test-id*='file' i], [data-test-id*='attachment' i], [class*='file-preview' i], [class*='file-name' i], [class*='attachment' i], a[download], img[alt]"
+    );
+    for (const node of candidates) {
+      if (atts.size >= 12) break;
+      const raw = (
+        node.getAttribute("title") ||
+        node.getAttribute("download") ||
+        node.getAttribute("alt") ||
+        node.textContent ||
+        ""
+      ).replace(/\s+/g, " ").trim();
+      if (!raw || raw.length < 2 || raw.length > 100) continue;
+      if (/^(?:image|photo|avatar|profile|gemini|icon|thumbnail)$/i.test(raw)) continue;
+      if (/\.[a-z0-9]{2,6}$/i.test(raw) || node.matches("[data-test-id*='file' i], [class*='file-name' i], a[download]")) {
+        atts.add(raw);
+      }
+    }
+    return Array.from(atts);
+  }
+
+  function inferTurnRole(el) {
+    if (el.matches(userTurnMatchSel)) return "user";
+    if (el.matches(thoughtTurnMatchSel)) return "thought";
+    if (el.matches(toolTurnMatchSel)) return "tool";
+    return "model";
+  }
+
+  function cleanExtractedConversationTitle(raw, maxLen = 160) {
+    if (typeof raw !== "string") return "";
+    let s = raw
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!s) return "";
+    s = s
+      .replace(/^(?:\(\d+\)|[•●])\s*/, "")
+      .replace(/\s*[-–—|·:]\s*(?:Google\s+Gemini|Gemini)\s*$/i, "")
+      .replace(/^(?:Google\s+Gemini|Gemini)\s*[-–—|·:]\s*/i, "")
+      .trim();
+    if (!s || s.length < 2) return "";
+    const lower = s.toLowerCase();
+    if (sidebarIgnoredTitles.has(lower)) return "";
+    if (/^(?:google\s+gemini|gemini|untitled(?:\s+chat)?)$/i.test(s)) return "";
+    if (/^会話\s+[A-Za-z0-9_-]{4,16}$/.test(s)) return "";
+    return s.slice(0, maxLen);
+  }
+
+  function stripSidebarRowNoiseText(el) {
+    if (!el) return "";
+    const clone = el.cloneNode(true);
+    for (const junk of clone.querySelectorAll(
+      "mat-icon, .mat-icon, .material-icons, .material-symbols-outlined, .google-symbols, svg, button, [role='button'], [aria-hidden='true']"
+    )) {
+      junk.remove();
+    }
+    return (clone.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function extractCleanTextFromSidebarLink(link, row = null) {
+    if (!link) return "";
+    const titleSel = "[data-test-id='conversation-title'], .conversation-title, [class*='conversation-title' i], [class*='title'], [data-test-id*='title']";
+    const titleNode = link.querySelector(titleSel) || (row && row !== link ? row.querySelector(titleSel) : null);
+    const candidates = [
+      titleNode ? stripSidebarRowNoiseText(titleNode) || titleNode.textContent || "" : "",
+      link.getAttribute?.("aria-label") || "",
+      stripSidebarRowNoiseText(link),
+      row && row !== link ? stripSidebarRowNoiseText(row) : ""
+    ];
+    for (const cand of candidates) {
+      const cleaned = cleanExtractedConversationTitle(cand, 160);
+      if (cleaned) return cleaned;
+    }
+    return "";
+  }
+
+  function resolveCurrentConversationTitle(cid) {
+    const link = findSidebarLinkById(cid);
+    if (link) {
+      const txt = extractCleanTextFromSidebarLink(link);
+      if (txt) return txt;
+    }
+    const headerTitleNode = document.querySelector(
+      "[data-test-id='conversation-title'], .conversation-title-container [class*='title'], top-bar-actions [class*='conversation-title']"
+    );
+    if (headerTitleNode) {
+      const hdrTxt = cleanExtractedConversationTitle(headerTitleNode.textContent || "", 160);
+      if (hdrTxt) return hdrTxt;
+    }
+    return cleanExtractedConversationTitle(String(document.title || ""), 160);
+  }
+
+  function extractStructuredConversation(root, cid) {
+    if (!root) {
+      return {
+        turns: [],
+        turnCount: 0,
+        charCount: 0,
+        codeLangs: [],
+        attachments: [],
+        hasCanvas: false,
+        lastUserPreview: "",
+        lastModelPreview: "",
+        legacyBodyText: ""
+      };
+    }
+
     const turnEls = Array.from(root.querySelectorAll(bodyTurnSel));
     const topTurns = turnEls.filter((el) => {
       if (el.closest(bodyExcludedAncestorSel)) return false;
@@ -1678,32 +2251,116 @@
       return !parentTurn || !root.contains(parentTurn);
     });
 
+    const turns = [];
+    const allLangs = new Set();
+    const allAttachments = new Set();
+    let hasCanvas = false;
+    let totalChars = 0;
+
     if (topTurns.length > 0) {
       for (const el of topTurns) {
-        const txt = cleanElementTextForIndex(el);
-        if (txt.length >= 2) chunks.push(txt);
+        if (totalChars >= MAX_DEEP_TOTAL_CHARS) break;
+        const role = inferTurnRole(el);
+        const rawText = cleanElementTextForIndex(el);
+        if (rawText.length < 2) continue;
+        const remaining = MAX_DEEP_TOTAL_CHARS - totalChars;
+        const text = rawText.slice(0, Math.min(MAX_DEEP_TURN_CHARS, remaining));
+        const codeLangs = detectCodeLanguagesInElement(el);
+        const attachments = detectAttachmentsInElement(el);
+        const turnCanvas = Boolean(el.querySelector("immersive-entry-chip, [data-test-id*='canvas' i], [class*='immersive-card' i], [class*='canvas-card' i]"));
+        for (const l of codeLangs) allLangs.add(l);
+        for (const a of attachments) allAttachments.add(a);
+        if (turnCanvas) hasCanvas = true;
+
+        turns.push({
+          turnIndex: turns.length,
+          role,
+          text,
+          codeLangs,
+          attachments,
+          hasCanvas: turnCanvas,
+          contentHash: quickBodyHash(`${role}|${codeLangs.join(",")}|${text}`)
+        });
+        totalChars += text.length;
       }
     } else {
       const clone = root.cloneNode(true);
       for (const junk of clone.querySelectorAll(`${bodyExcludedAncestorSel}, style, script, svg, mat-icon, .mat-icon, .google-symbols, .material-symbols-outlined, [aria-hidden='true']`)) {
         junk.remove();
       }
-      const fallbackTxt = (clone.textContent || "").replace(/\s+/g, " ").trim();
-      if (fallbackTxt.length >= 2) chunks.push(fallbackTxt);
+      const fallbackTxt = (clone.textContent || "").replace(/\s+/g, " ").trim().slice(0, MAX_DEEP_TURN_CHARS);
+      if (fallbackTxt.length >= 2) {
+        const codeLangs = detectCodeLanguagesInElement(root);
+        for (const l of codeLangs) allLangs.add(l);
+        turns.push({
+          turnIndex: 0,
+          role: "model",
+          text: fallbackTxt,
+          codeLangs,
+          attachments: [],
+          hasCanvas: false,
+          contentHash: quickBodyHash(`model|${fallbackTxt}`)
+        });
+        totalChars = fallbackTxt.length;
+      }
     }
 
-    const joined = chunks.join(" \n ").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
-    const charCount = joined.length;
-    if (charCount === 0) return { text: "", charCount: 0 };
-    if (charCount <= MAX_BODY_CHARS) {
-      return { text: joined, charCount };
+    // Also capture open Canvas / Deep Research immersive side panel if visible
+    const canvasPanel = document.querySelector(canvasPanelSel);
+    if (canvasPanel && !canvasPanel.closest(bodyExcludedAncestorSel)) {
+      const canvasText = cleanElementTextForIndex(canvasPanel).slice(0, MAX_DEEP_TURN_CHARS);
+      if (canvasText.length >= 16) {
+        hasCanvas = true;
+        const cLangs = detectCodeLanguagesInElement(canvasPanel);
+        for (const l of cLangs) allLangs.add(l);
+        turns.push({
+          turnIndex: turns.length,
+          role: "model",
+          text: canvasText,
+          codeLangs: cLangs,
+          attachments: [],
+          hasCanvas: true,
+          contentHash: quickBodyHash(`canvas|${canvasText}`)
+        });
+        totalChars += canvasText.length;
+      }
     }
-    const head = joined.slice(0, BODY_HEAD_CHARS).trimEnd();
-    const tail = joined.slice(charCount - BODY_TAIL_CHARS).trimStart();
-    return { text: `${head} … ${tail}`, charCount };
+
+    const userTurns = turns.filter((t) => t.role === "user");
+    const modelTurns = turns.filter((t) => t.role === "model");
+    const lastUserPreview = userTurns.length ? userTurns[userTurns.length - 1].text.slice(0, 220) : "";
+    const lastModelPreview = modelTurns.length ? modelTurns[modelTurns.length - 1].text.slice(0, 220) : "";
+
+    return {
+      title: resolveCurrentConversationTitle(cid),
+      turns,
+      turnCount: turns.length,
+      charCount: totalChars,
+      codeLangs: Array.from(allLangs).slice(0, 16),
+      attachments: Array.from(allAttachments).slice(0, 16),
+      hasCanvas,
+      lastUserPreview,
+      lastModelPreview
+    };
   }
 
-  function scanAndReportConversationBody() {
+  function getEarliestServerTimestampForConv(cid) {
+    if (!cid || !msgTsStore || typeof msgTsStore !== "object") return 0;
+    const rec = msgTsStore[cid];
+    if (!rec || typeof rec !== "object") return 0;
+    let minTs = 0;
+    for (const bucket of [rec.byTurnId, rec.byTextKey]) {
+      if (!bucket || typeof bucket !== "object") continue;
+      for (const v of Object.values(bucket)) {
+        if (Number.isFinite(v) && v > 0 && (minTs === 0 || v < minTs)) {
+          minTs = v;
+        }
+      }
+    }
+    return minTs;
+  }
+
+  function scanAndReportConversationBody(force = false, preExtractedResources = null) {
     const url = currentUrl();
     const conversationId = extractConversationId(url);
     if (!url || !conversationId) return;
@@ -1711,40 +2368,122 @@
     const root = document.querySelector("main, [role='main'], chat-window") || document.body;
     if (!root) return;
 
-    const { text, charCount } = extractConversationBodyText(root);
-    if (text.length < 4) return;
-
-    const fp = quickBodyHash(text);
-    if (lastBodyFingerprints.get(conversationId) === fp) return;
-    lastBodyFingerprints.set(conversationId, fp);
-    if (lastBodyFingerprints.size > 40) {
-      lastBodyFingerprints.delete(lastBodyFingerprints.keys().next().value);
+    const structured = extractStructuredConversation(root, conversationId);
+    if (structured.turnCount > 0 && activeConvEntryWatch.cid === conversationId) {
+      activeConvEntryWatch.hadTurns = true;
     }
+    if (structured.charCount < 4) return;
 
-    void chrome.runtime.sendMessage({
-      source: "gemini-auto-approval-content",
-      type: "conversation-body",
-      url,
-      conversationId,
-      text,
-      charCount
-    }).then((res) => {
-      if (!res?.ok && lastBodyFingerprints.get(conversationId) === fp) {
-        lastBodyFingerprints.delete(conversationId);
+    const serverStartedAt = getEarliestServerTimestampForConv(conversationId);
+    const deepFp = quickBodyHash(
+      `${structured.title}|${structured.turnCount}|${structured.charCount}|${serverStartedAt}|${structured.codeLangs.join(",")}|${structured.attachments.join(",")}|${structured.hasCanvas ? 1 : 0}|${structured.turns.map((t) => t.contentHash).join(",")}`
+    );
+
+    if (force || lastDeepSnapshotFingerprints.get(conversationId) !== deepFp) {
+      lastDeepSnapshotFingerprints.set(conversationId, deepFp);
+      if (lastDeepSnapshotFingerprints.size > 60) {
+        lastDeepSnapshotFingerprints.delete(lastDeepSnapshotFingerprints.keys().next().value);
       }
-    }).catch(() => {
-      if (lastBodyFingerprints.get(conversationId) === fp) {
-        lastBodyFingerprints.delete(conversationId);
-      }
-    });
+
+      return chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "conversation-deep-snapshot",
+        url,
+        conversationId,
+        snapshot: {
+          conversationId,
+          url,
+          title: structured.title,
+          startedAt: serverStartedAt || 0,
+          turns: structured.turns,
+          turnCount: structured.turnCount,
+          charCount: structured.charCount,
+          codeLangs: structured.codeLangs,
+          attachments: structured.attachments,
+          hasCanvas: structured.hasCanvas,
+          lastUserPreview: structured.lastUserPreview,
+          lastModelPreview: structured.lastModelPreview,
+          resources: preExtractedResources || null,
+          updatedAt: Date.now()
+        }
+      }).then((res) => {
+        if (!res?.ok && lastDeepSnapshotFingerprints.get(conversationId) === deepFp) {
+          lastDeepSnapshotFingerprints.delete(conversationId);
+        }
+      }).catch(() => {
+        if (lastDeepSnapshotFingerprints.get(conversationId) === deepFp) {
+          lastDeepSnapshotFingerprints.delete(conversationId);
+        }
+      });
+    }
   }
 
   let lastSidebarCatalogFp = "";
   let sidebarObserver = null;
+  let sidebarBootObserver = null;
   let observedSidebarRoot = null;
+  let conversationContentObserver = null;
+  let observedMainRoot = null;
   let sidebarScanDebounceTimer = undefined;
-  const sidebarIgnoredTitles = new Set(["gemini", "新しいチャット", "new chat", "チャットを新規作成", "マイアクティビティ", "設定", "ヘルプ"]);
-  const sidebarNavSelector = "bard-sidenav, side-navigation-content, nav, [role='navigation']";
+  const knownSidebarCache = new Map();
+  const sidebarIgnoredTitles = new Set([
+    "gemini",
+    "google gemini",
+    "新しいチャット",
+    "new chat",
+    "チャットを新規作成",
+    "無題のチャット",
+    "無題の会話",
+    "untitled",
+    "マイアクティビティ",
+    "設定",
+    "ヘルプ"
+  ]);
+  const dedicatedSidebarRootSelector = "bard-sidenav, side-navigation-content, side-navigation-v2, conversations-list";
+  const fallbackSidebarRootSelector = "nav, [role='navigation']";
+  const sidebarNavSelector = `${dedicatedSidebarRootSelector}, ${fallbackSidebarRootSelector}`;
+
+  function resolveSidebarNavRoot() {
+    const convHintSel = "a[href*='/app/'], [data-test-id='conversation'], .conversations-container, .conversation-items-container";
+    const dedicated = Array.from(document.querySelectorAll(dedicatedSidebarRootSelector));
+    for (const el of dedicated) {
+      if (el.querySelector(convHintSel)) return el;
+    }
+    if (dedicated.length > 0) return dedicated[0];
+    const fallbacks = Array.from(document.querySelectorAll(fallbackSidebarRootSelector));
+    for (const el of fallbacks) {
+      if (el.querySelector(convHintSel)) return el;
+    }
+    return fallbacks[0] || null;
+  }
+
+  function extractConversationIdFromSidebarNode(node) {
+    if (!(node instanceof Element)) return { id: "", absUrl: "" };
+    const href = node.getAttribute("href") || ("href" in node ? node.href : "") || "";
+    if (href) {
+      try {
+        const absUrl = new URL(href, location.origin).href;
+        const id = extractConversationId(absUrl);
+        if (id) return { id, absUrl };
+      } catch {}
+    }
+    const attrId = (
+      node.getAttribute("data-conversation-id") ||
+      node.getAttribute("data-conv-id") ||
+      ""
+    ).replace(/^c_/i, "").trim();
+    if (/^[0-9a-f]{12,32}$/i.test(attrId)) {
+      const id = attrId.toLowerCase();
+      return { id, absUrl: new URL(`/app/${id}`, location.origin).href };
+    }
+    const jslog = node.getAttribute("jslog") || "";
+    const m = jslog.match(/(?:^|[^A-Za-z0-9_])c_([0-9a-f]{12,32})(?:$|[^A-Za-z0-9_])/i);
+    if (m) {
+      const id = m[1].toLowerCase();
+      return { id, absUrl: new URL(`/app/${id}`, location.origin).href };
+    }
+    return { id: "", absUrl: "" };
+  }
 
   function getSidebarRowContainer(a, knownCid = "") {
     if (!a) return a;
@@ -1756,7 +2495,7 @@
     let best = a;
     let cur = a.parentElement;
     for (let depth = 0; depth < 5 && cur && cur !== navRoot && cur !== document.body; depth++) {
-      const links = cur.querySelectorAll("a[href*='/app/']");
+      const links = cur.querySelectorAll(sidebarConvLinkSelector);
       const ids = new Set();
       for (const link of links) {
         const href = link.href || link.getAttribute("href") || "";
@@ -1775,6 +2514,101 @@
       }
     }
     return best;
+  }
+
+  // v4.18.0: Official Sidebar Archive Hiding (non-destructive CSS-only hiding)
+  const ARCHIVED_STYLE_ID = "gemini-gravity-archived-style";
+  const ARCHIVED_ROW_ATTR = "data-gemini-gravity-archived";
+  const ARCHIVED_ROW_ID_ATTR = "data-gemini-gravity-archived-id";
+  const ARCHIVED_FORBIDDEN_CONTAINER_SEL = "nav, ul, ol, [role='navigation'], [role='list'], bard-sidenav, side-navigation-content, .conversations-container, .conversation-items-container";
+  const archivedConvIds = new Set();
+
+  function ensureOfficialSidebarArchiveStyle() {
+    if (typeof document === "undefined" || !document.getElementById) return;
+    if (document.getElementById(ARCHIVED_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = ARCHIVED_STYLE_ID;
+    style.textContent = `[${ARCHIVED_ROW_ATTR}="true"] { display: none !important; }`;
+    (document.head || document.documentElement)?.appendChild(style);
+  }
+
+  function getHideableSidebarRowContainer(a, id) {
+    const candidate = getSidebarRowContainer(a, id) || a;
+    if (!candidate || candidate === document.body || candidate === document.documentElement) return a;
+    try {
+      if (candidate.matches?.(ARCHIVED_FORBIDDEN_CONTAINER_SEL)) return a;
+    } catch {}
+    return candidate;
+  }
+
+  function applyOfficialSidebarArchiveVisibility() {
+    ensureOfficialSidebarArchiveStyle();
+    const navRoot = resolveSidebarNavRoot();
+    if (!navRoot) return;
+
+    const currentlyHidden = navRoot.querySelectorAll(`[${ARCHIVED_ROW_ATTR}="true"]`);
+    for (const el of currentlyHidden) {
+      const hiddenId = el.getAttribute(ARCHIVED_ROW_ID_ATTR) || "";
+      if (!hiddenId || !archivedConvIds.has(hiddenId)) {
+        el.removeAttribute(ARCHIVED_ROW_ATTR);
+        el.removeAttribute(ARCHIVED_ROW_ID_ATTR);
+      }
+    }
+
+    const links = navRoot.querySelectorAll(sidebarConvLinkSelector);
+    for (const a of links) {
+      const href = a.href || a.getAttribute("href") || "";
+      if (!href) continue;
+      let absUrl = href;
+      try { absUrl = new URL(href, location.origin).href; } catch { continue; }
+      const id = extractConversationId(absUrl);
+      if (!id) continue;
+      const row = getHideableSidebarRowContainer(a, id);
+      if (archivedConvIds.has(id)) {
+        if (row.getAttribute(ARCHIVED_ROW_ATTR) !== "true") {
+          row.setAttribute(ARCHIVED_ROW_ATTR, "true");
+        }
+        if (row.getAttribute(ARCHIVED_ROW_ID_ATTR) !== id) {
+          row.setAttribute(ARCHIVED_ROW_ID_ATTR, id);
+        }
+      } else {
+        if (row.hasAttribute(ARCHIVED_ROW_ATTR)) {
+          row.removeAttribute(ARCHIVED_ROW_ATTR);
+          row.removeAttribute(ARCHIVED_ROW_ID_ATTR);
+        }
+        if (a !== row && a.hasAttribute(ARCHIVED_ROW_ATTR)) {
+          a.removeAttribute(ARCHIVED_ROW_ATTR);
+          a.removeAttribute(ARCHIVED_ROW_ID_ATTR);
+        }
+      }
+    }
+  }
+
+  function rebuildArchivedConvIds(taxonomyMap, catalogMap) {
+    archivedConvIds.clear();
+    const tax = taxonomyMap && typeof taxonomyMap === "object" ? taxonomyMap : {};
+    const cat = catalogMap && typeof catalogMap === "object" ? catalogMap : {};
+    for (const [id, entry] of Object.entries(tax)) {
+      if (entry && entry.archived === true) archivedConvIds.add(id);
+    }
+    for (const [id, entry] of Object.entries(cat)) {
+      if (!(id in tax) && entry && entry.archived === true) archivedConvIds.add(id);
+    }
+    applyOfficialSidebarArchiveVisibility();
+  }
+
+  async function loadArchivedConvIdsFromStorage() {
+    try {
+      const data = await chrome.storage.local.get(["geminiTaskTaxonomy", "geminiSidebarCatalog"]);
+      rebuildArchivedConvIds(data?.geminiTaskTaxonomy, data?.geminiSidebarCatalog);
+    } catch {}
+  }
+
+  function onStorageChangedForArchive(changes, areaName) {
+    if (areaName !== "local") return;
+    if ("geminiTaskTaxonomy" in changes || "geminiSidebarCatalog" in changes) {
+      void loadArchivedConvIdsFromStorage();
+    }
   }
 
   function detectSidebarNativePin(a, row) {
@@ -1852,80 +2686,193 @@
   }
 
   function extractSidebarConversations() {
-    const navRoot = document.querySelector(sidebarNavSelector);
+    const navRoot = resolveSidebarNavRoot();
     if (!navRoot) return [];
-    const links = navRoot.querySelectorAll("a[href*='/app/']");
+    const currentCid = extractConversationId(location.href);
+    const candidates = navRoot.querySelectorAll(
+      "a[href*='/app/'], [data-test-id='conversation'], .conversation-items-container [jslog*='c_'], .conversations-container [jslog*='c_']"
+    );
     const items = [];
     const seen = new Set();
-    for (const a of links) {
-      const href = a.href || a.getAttribute("href") || "";
-      if (!href) continue;
-      let absUrl = href;
-      try { absUrl = new URL(href, location.origin).href; } catch { continue; }
-      const id = extractConversationId(absUrl);
-      if (!id || seen.has(id)) continue;
-      const titleNode = a.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
-      const rawTitle = (titleNode?.textContent || a.getAttribute("aria-label") || a.textContent || "")
-        .replace(/\s+/g, " ")
-        .trim();
-      if (!rawTitle || rawTitle.length < 2 || sidebarIgnoredTitles.has(rawTitle.toLowerCase())) continue;
+    for (const node of candidates) {
+      if (!(node instanceof Element)) continue;
+      if (node.tagName !== "A" && node.querySelector("a[href*='/app/']")) continue;
+      if (node.closest("[role='menu'], [data-test-id*='notebook' i], [class*='notebook-list' i], [class*='notebooks-section' i]")) continue;
+      const { id, absUrl } = extractConversationIdFromSidebarNode(node);
+      if (!id || !absUrl || seen.has(id)) continue;
+      const row = getSidebarRowContainer(node, id);
+      const rawTitle = extractCleanTextFromSidebarLink(node, row);
+      if (!rawTitle) continue;
       seen.add(id);
-      const row = getSidebarRowContainer(a, id);
-      const nativePinned = detectSidebarNativePin(a, row);
-      const nativeStatus = detectSidebarNativeStatus(a, row);
+      const nativePinned = detectSidebarNativePin(node, row) || Boolean(row?.closest?.("[data-test-id*='pinned' i], [class*='pinned-conversations' i]"));
+      const nativeStatus = detectSidebarNativeStatus(node, row);
+      const aCls = typeof node.className === "string" ? node.className.toLowerCase() : "";
+      const rowCls = typeof row?.className === "string" ? row.className.toLowerCase() : "";
+      const isActiveDom =
+        node.getAttribute("aria-current") === "page" ||
+        node.getAttribute("aria-selected") === "true" ||
+        row?.getAttribute?.("aria-selected") === "true" ||
+        /\bselected\b|\bactive\b/.test(aCls) ||
+        /\bselected\b|\bactive\b/.test(rowCls) ||
+        (Boolean(currentCid) && id === currentCid);
       items.push({
         id,
         url: absUrl,
         title: rawTitle.slice(0, 140),
         sidebarIndex: items.length,
         nativePinned,
-        nativeStatus
+        nativeStatus,
+        isActiveDom
       });
-      if (items.length >= 200) break;
+      if (items.length >= 500) break;
     }
     return items;
   }
 
-  function scheduleSidebarCatalogScan(delayMs = 350) {
+  function findSidebarScrollContainer(navRoot) {
+    if (!navRoot) return null;
+    const candidates = [
+      navRoot.querySelector(".conversations-container, .conversation-items-container, [class*='overflow'], [class*='scroll']"),
+      navRoot
+    ].filter(Boolean);
+    for (const el of candidates) {
+      if (el.scrollHeight > el.clientHeight + 16) return el;
+    }
+    return navRoot;
+  }
+
+  function scheduleSidebarCatalogScan(delayMs = 120) {
     if (sidebarScanDebounceTimer !== undefined) return;
     sidebarScanDebounceTimer = setTimeout(() => {
       sidebarScanDebounceTimer = undefined;
       try { scanAndReportSidebarConversations(); } catch {}
+    try { scanNotebookContextInPage(); } catch {}
     }, delayMs);
   }
 
   function ensureSidebarObserver() {
-    const navRoot = document.querySelector(sidebarNavSelector);
-    if (!navRoot || navRoot === observedSidebarRoot) return;
+    const navRoot = resolveSidebarNavRoot();
+    if (!navRoot) {
+      if (!sidebarBootObserver && document.documentElement) {
+        sidebarBootObserver = new MutationObserver(() => {
+          if (resolveSidebarNavRoot()) {
+            try { sidebarBootObserver.disconnect(); } catch {}
+            sidebarBootObserver = null;
+            ensureSidebarObserver();
+            scheduleSidebarCatalogScan(100);
+          }
+        });
+        try {
+          sidebarBootObserver.observe(document.documentElement, { childList: true, subtree: true });
+        } catch {}
+      }
+      return;
+    }
+    if (navRoot === observedSidebarRoot && observedSidebarRoot.isConnected) return;
     if (sidebarObserver) {
       try { sidebarObserver.disconnect(); } catch {}
     }
     observedSidebarRoot = navRoot;
+    applyOfficialSidebarArchiveVisibility();
     sidebarObserver = new MutationObserver(() => {
-      scheduleSidebarCatalogScan(350);
+      applyOfficialSidebarArchiveVisibility();
+      scheduleSidebarCatalogScan(60);
     });
     try {
       sidebarObserver.observe(navRoot, {
         childList: true,
         subtree: true,
+        characterData: true,
         attributes: true,
-        attributeFilter: ["class", "aria-label", "aria-current", "aria-busy", "fonticon"]
+        attributeFilter: ["class", "aria-label", "aria-current", "aria-selected", "aria-busy", "fonticon", "data-test-id", "title", "href"]
       });
     } catch {}
   }
 
-  function scanAndReportSidebarConversations() {
+  function ensureConversationContentObserver() {
+    const mainRoot = document.querySelector("main, [role='main'], chat-window");
+    if (!mainRoot || (mainRoot === observedMainRoot && observedMainRoot.isConnected)) return;
+    if (conversationContentObserver) {
+      try { conversationContentObserver.disconnect(); } catch {}
+    }
+    observedMainRoot = mainRoot;
+    conversationContentObserver = new MutationObserver(() => {
+      if (location.href !== lastObservedHref) {
+        onUrlChanged();
+        return;
+      }
+      scheduleResourceScan(650);
+    });
+    try {
+      conversationContentObserver.observe(mainRoot, {
+        childList: true,
+        subtree: true,
+        characterData: true
+      });
+    } catch {}
+  }
+
+  function scanAndReportSidebarConversations(force = false) {
     ensureSidebarObserver();
+    applyOfficialSidebarArchiveVisibility();
+    const navRoot = resolveSidebarNavRoot();
     const items = extractSidebarConversations();
-    if (items.length === 0) return;
-    const fp = items.map((x) => `${x.sidebarIndex}:${x.id}:${x.nativePinned ? 1 : 0}:${x.nativeStatus}:${x.title}`).join("|");
-    if (fp === lastSidebarCatalogFp) return;
+    if (items.length === 0) return Promise.resolve(null);
+
+    const scrollEl = findSidebarScrollContainer(navRoot);
+    const isScrolledDown = Boolean(scrollEl && scrollEl.scrollTop > 40);
+    const partialScan = isScrolledDown;
+
+    const liveIdSet = new Set(items.map((x) => x.id));
+    for (const liveId of liveIdSet) {
+      reportedDeletedConvIds.delete(liveId);
+    }
+    // Maintain cumulative session cache so scrolling down preserves top items while discovering older ones
+    if (!isScrolledDown) {
+      knownSidebarCache.clear();
+    } else {
+      for (const delId of reportedDeletedConvIds) {
+        knownSidebarCache.delete(delId);
+      }
+    }
+    if (!isScrolledDown) {
+      for (const item of items) {
+        knownSidebarCache.set(item.id, item);
+      }
+    } else {
+      // Keep items seen above the current scroll window, then append live visible items in fresh DOM order
+      const nextCache = new Map();
+      for (const [cid, prevItem] of knownSidebarCache.entries()) {
+        if (!liveIdSet.has(cid)) {
+          nextCache.set(cid, prevItem);
+        }
+      }
+      for (const item of items) {
+        nextCache.set(item.id, item);
+      }
+      knownSidebarCache.clear();
+      for (const [cid, val] of nextCache.entries()) {
+        knownSidebarCache.set(cid, val);
+      }
+    }
+    const mergedItems = (isScrolledDown
+      ? Array.from(knownSidebarCache.values()).map((x, idx) => ({ ...x, sidebarIndex: idx }))
+      : items
+    ).map((x) => ({ ...x, inLiveDom: liveIdSet.has(x.id) }));
+
+    const fp = `${partialScan ? "P" : "F"}|` + mergedItems
+      .map((x) => `${x.sidebarIndex}:${x.id}:${x.nativePinned ? 1 : 0}:${x.nativeStatus}:${x.isActiveDom ? 1 : 0}:${x.title}`)
+      .join("|");
+    if (!force && fp === lastSidebarCatalogFp) return Promise.resolve(null);
     lastSidebarCatalogFp = fp;
-    void chrome.runtime.sendMessage({
+    return chrome.runtime.sendMessage({
       source: "gemini-auto-approval-content",
       type: "sidebar-conversations",
       url: location.href,
-      items
+      partialScan,
+      fromActivePage: document.visibilityState === "visible",
+      observedAt: Date.now(),
+      items: mergedItems
     }).then((res) => {
       if (!res?.ok && lastSidebarCatalogFp === fp) {
         lastSidebarCatalogFp = "";
@@ -1937,7 +2884,567 @@
     });
   }
 
+  async function crawlFullOfficialSidebar() {
+    ensureSidebarObserver();
+    let openedTemporarily = false;
+    let toggleBtn = null;
+    let navRoot = resolveSidebarNavRoot();
+    if (!navRoot || !isElementVisibleForOverlay(navRoot)) {
+      toggleBtn = findSidebarMenuToggleButton();
+      if (toggleBtn) {
+        triggerRealisticApprovalClick(toggleBtn);
+        openedTemporarily = true;
+        await sleepMs(260);
+        navRoot = resolveSidebarNavRoot();
+      }
+    }
+    if (!navRoot) return { ok: false, reason: "sidebar-not-found", items: [] };
+
+    const scrollEl = findSidebarScrollContainer(navRoot);
+    const originalScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+    const collected = new Map();
+
+    const harvest = () => {
+      for (const item of extractSidebarConversations()) {
+        collected.set(item.id, item);
+      }
+    };
+
+    let reachedEnd = false;
+    try {
+      harvest();
+      let stagnantRounds = 0;
+      for (let step = 0; step < 12; step++) {
+        const beforeCount = collected.size;
+        // Click "Show more" / "さらに表示" inside sidebar if present
+        const moreBtn = Array.from(navRoot.querySelectorAll("button, [role='button']")).find((b) => {
+          const txt = (b.textContent || b.getAttribute("aria-label") || "").trim();
+          return /^(?:さらに表示|もっと見る|show\s+more|load\s+more)$/i.test(txt) && isElementVisibleForOverlay(b);
+        });
+        if (moreBtn) {
+          try { moreBtn.click(); } catch {}
+          await sleepMs(380);
+        } else if (scrollEl) {
+          const prevTop = scrollEl.scrollTop;
+          scrollEl.scrollTop = Math.min(scrollEl.scrollHeight, prevTop + Math.max(480, scrollEl.clientHeight * 0.9));
+          await sleepMs(360);
+          if (scrollEl.scrollTop === prevTop) stagnantRounds += 1;
+        } else {
+          break;
+        }
+        harvest();
+        if (collected.size === beforeCount) {
+          stagnantRounds += 1;
+          if (stagnantRounds >= 2) break;
+        } else {
+          stagnantRounds = 0;
+        }
+      }
+    } finally {
+      try {
+        const remainingMoreBtn = Array.from(navRoot.querySelectorAll("button, [role='button']")).some((b) => {
+          const txt = (b.textContent || b.getAttribute("aria-label") || "").trim();
+          return /^(?:さらに表示|もっと見る|show\s+more|load\s+more)$/i.test(txt) && isElementVisibleForOverlay(b);
+        });
+        reachedEnd = !remainingMoreBtn && (
+          !scrollEl ||
+          scrollEl.scrollHeight <= scrollEl.clientHeight + 28 ||
+          scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 28
+        );
+      } catch {}
+      if (scrollEl) {
+        try { scrollEl.scrollTop = originalScrollTop; } catch {}
+      }
+      if (openedTemporarily && toggleBtn) {
+        await sleepMs(100);
+        try { triggerRealisticApprovalClick(toggleBtn); } catch {}
+      }
+    }
+
+    const items = Array.from(collected.values()).map((item, idx) => ({ ...item, sidebarIndex: idx, inLiveDom: true }));
+    if (items.length > 0) {
+      lastSidebarCatalogFp = "";
+      await chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "sidebar-conversations",
+        url: location.href,
+        partialScan: false,
+        exhaustiveScan: reachedEnd,
+        observedAt: Date.now(),
+        items
+      }).catch(() => {});
+    }
+    return { ok: true, count: items.length, exhaustiveScan: reachedEnd, items };
+  }
+
+
+  // =========================================================================
+  // v4.7.0: Per-Message Timestamp Display (Server hNvQHb + Live First-Seen)
+  // =========================================================================
+  const MSG_TS_STORAGE_KEY = "geminiGravityMsgTimestampsV1";
+  const MSG_TS_MAX_CONVS = 200;
+  const MSG_TS_STYLE_ID = "gemini-gravity-msg-ts-style";
+  let msgTsStore = {};
+  let msgTsStoreLoaded = false;
+  let msgTsPersistTimer;
+  let msgTsRenderTimer;
+  let msgTsHydratedConvId = "";
+  let msgTsHydratedAt = 0;
+  let msgTsHydratedDomCount = 0;
+
+  function ensureMessageTimestampStyles() {
+    if (document.getElementById(MSG_TS_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = MSG_TS_STYLE_ID;
+    style.textContent = `
+      .gg-msg-ts {
+        display: block;
+        font-size: 11px;
+        line-height: 1.4;
+        font-variant-numeric: tabular-nums;
+        color: var(--gm-sys-color-on-surface-variant, rgba(128, 134, 139, 0.9));
+        opacity: 0.72;
+        margin-top: 4px;
+        user-select: none;
+        pointer-events: auto;
+        letter-spacing: 0.01em;
+      }
+      .gg-msg-ts.is-user {
+        text-align: right;
+        padding-right: 6px;
+      }
+      .gg-msg-ts.is-model {
+        text-align: left;
+        padding-left: 2px;
+        margin-top: 6px;
+      }
+    `;
+    (document.head || document.documentElement)?.appendChild(style);
+  }
+
+  function normalizeTsTextKey(role, text) {
+    const clean = String(text || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    if (clean.length < 2) return "";
+    return `${role}:${quickBodyHash(clean)}`;
+  }
+
+  function formatMessageTimestampDisplay(tsMs) {
+    if (!Number.isFinite(tsMs) || tsMs <= 0) return { label: "", full: "" };
+    const d = new Date(tsMs);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    const day = d.getDate();
+    const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const full = `${y}/${pad(m)}/${pad(day)} ${hhmm}:${pad(d.getSeconds())}`;
+    const sameYear = y === now.getFullYear();
+    const sameDay = sameYear && m === (now.getMonth() + 1) && day === now.getDate();
+    const label = sameDay ? hhmm : (sameYear ? `${m}/${day} ${hhmm}` : `${y}/${m}/${day} ${hhmm}`);
+    return { label, full };
+  }
+
+  function loadMessageTimestampStore() {
+    if (msgTsStoreLoaded) return Promise.resolve();
+    msgTsStoreLoaded = true;
+    try {
+      return chrome.storage.local.get(MSG_TS_STORAGE_KEY).then((res) => {
+        const raw = res?.[MSG_TS_STORAGE_KEY];
+        if (raw && typeof raw === "object") {
+          msgTsStore = raw;
+        }
+        scheduleRenderMessageTimestamps(120);
+      }).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
+  function schedulePersistMessageTimestampStore() {
+    clearTimeout(msgTsPersistTimer);
+    msgTsPersistTimer = setTimeout(() => {
+      try {
+        const entries = Object.entries(msgTsStore);
+        if (entries.length > MSG_TS_MAX_CONVS) {
+          entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+          msgTsStore = Object.fromEntries(entries.slice(0, MSG_TS_MAX_CONVS));
+        }
+        void chrome.storage.local.set({ [MSG_TS_STORAGE_KEY]: msgTsStore }).catch(() => {});
+      } catch {}
+    }, 600);
+  }
+
+  function upsertConvTimestampEntry(convId, { turnId = "", textKey = "", tsMs = 0, source = "server" }) {
+    if (!convId || !Number.isFinite(tsMs) || tsMs <= 0) return false;
+    let rec = msgTsStore[convId];
+    if (!rec || typeof rec !== "object") {
+      rec = { byTurnId: {}, byTextKey: {}, updatedAt: 0 };
+      msgTsStore[convId] = rec;
+    }
+    if (!rec.byTurnId) rec.byTurnId = {};
+    if (!rec.byTextKey) rec.byTextKey = {};
+    let changed = false;
+    if (turnId) {
+      const prev = rec.byTurnId[turnId];
+      if (!prev || (source === "server" && prev !== tsMs)) {
+        rec.byTurnId[turnId] = tsMs;
+        changed = true;
+      }
+    }
+    if (textKey) {
+      const prev = rec.byTextKey[textKey];
+      if (!prev || (source === "server" && prev !== tsMs)) {
+        rec.byTextKey[textKey] = tsMs;
+        changed = true;
+      }
+    }
+    if (changed) {
+      rec.updatedAt = Date.now();
+      schedulePersistMessageTimestampStore();
+    }
+    return changed;
+  }
+
+  function ingestTurnTimestampsFromRpc(rawText) {
+    if (typeof rawText !== "string" || rawText.length < 32 || !rawText.includes("r_")) return;
+    const cleaned = rawText.replace(/^\)\]\}'\s*/, "");
+    const lines = cleaned.split(/\r?\n/);
+    const payloads = [];
+
+    function unwrap(node, depth = 0) {
+      if (!Array.isArray(node) || depth > 5) return;
+      if (node[0] === "wrb.fr" && typeof node[2] === "string") {
+        try { payloads.push(JSON.parse(node[2])); } catch {}
+        return;
+      }
+      for (let i = 0; i < node.length && i < 64; i++) {
+        if (Array.isArray(node[i])) unwrap(node[i], depth + 1);
+      }
+    }
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || /^\d+$/.test(trimmed) || (!trimmed.startsWith("[") && !trimmed.startsWith("{"))) continue;
+      try { unwrap(JSON.parse(trimmed), 0); } catch {}
+    }
+
+    function findTs(turnNode) {
+      let found = 0;
+      function scan(val, d) {
+        if (found || d > 2 || val === null || val === undefined) return;
+        if (Array.isArray(val)) {
+          if (
+            val.length >= 1 && val.length <= 2 &&
+            typeof val[0] === "number" && Number.isInteger(val[0]) &&
+            val[0] > 1_650_000_000 && val[0] < 2_500_000_000 &&
+            (val.length === 1 || (typeof val[1] === "number" && val[1] >= 0 && val[1] < 1_000_000_000))
+          ) {
+            found = val[0] * 1000 + (val.length === 2 ? Math.floor(val[1] / 1_000_000) : 0);
+            return;
+          }
+          for (let i = 0; i < val.length && i < 24; i++) {
+            if (d === 0 && (i === 0 || i === 2 || i === 3)) continue;
+            scan(val[i], d + 1);
+            if (found) return;
+          }
+        } else if (typeof val === "number" && Number.isInteger(val) && val > 1_650_000_000 && val < 2_500_000_000) {
+          found = val * 1000;
+        }
+      }
+      scan(turnNode, 0);
+      return found;
+    }
+
+    function collectStrs(node, out, d, maxD) {
+      if (d > maxD || out.length >= 8) return;
+      if (typeof node === "string") {
+        const s = node.trim();
+        if (s.length >= 2 && !/^(?:c_|r_|rc_|SW_|[0-9a-f]{16,})/i.test(s) && !/^https?:\/\/lh\d+\./i.test(s)) {
+          out.push(s);
+        }
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length && i < 32; i++) collectStrs(node[i], out, d + 1, maxD);
+      }
+    }
+
+    let anyUpdated = false;
+    function scanTurns(node, depth = 0) {
+      if (!Array.isArray(node) || depth > 8) return;
+      if (
+        Array.isArray(node[0]) &&
+        typeof node[0][0] === "string" &&
+        typeof node[0][1] === "string" &&
+        /^c_[0-9a-f]{8,}$/i.test(node[0][0]) &&
+        /^r_[0-9a-f]{8,}$/i.test(node[0][1])
+      ) {
+        const cid = node[0][0].replace(/^c_/i, "").toLowerCase();
+        const turnId = node[0][1];
+        const tsMs = findTs(node);
+        if (tsMs > 0) {
+          const uTexts = [];
+          const mTexts = [];
+          if (Array.isArray(node[2])) collectStrs(node[2], uTexts, 0, 5);
+          if (Array.isArray(node[3])) collectStrs(node[3], mTexts, 0, 6);
+          const uKey = uTexts.length > 0 ? normalizeTsTextKey("user", uTexts[0]) : "";
+          const bestModel = mTexts.length > 0 ? mTexts.sort((a, b) => b.length - a.length)[0] : "";
+          const mKey = bestModel ? normalizeTsTextKey("model", bestModel) : "";
+          if (upsertConvTimestampEntry(cid, { turnId, textKey: uKey, tsMs, source: "server" })) anyUpdated = true;
+          if (mKey && upsertConvTimestampEntry(cid, { turnId, textKey: mKey, tsMs, source: "server" })) anyUpdated = true;
+        }
+        return;
+      }
+      for (let i = 0; i < node.length && i < 400; i++) {
+        if (Array.isArray(node[i])) scanTurns(node[i], depth + 1);
+      }
+    }
+
+    for (const data of payloads) scanTurns(data, 0);
+    if (anyUpdated) scheduleRenderMessageTimestamps(80);
+  }
+
+  function extractDomTurnId(el) {
+    let cur = el;
+    for (let i = 0; i < 4 && cur; i++) {
+      for (const attr of ["data-turn-id", "data-response-id", "data-message-id", "id"]) {
+        const val = cur.getAttribute?.(attr) || "";
+        const m = val.match(/(r_[0-9a-f]{8,})/i);
+        if (m) return m[1];
+      }
+      cur = cur.parentElement;
+    }
+    return "";
+  }
+
+  function extractDomCleanTurnText(el) {
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll(".gg-msg-ts, style, script, button, mat-icon, .mat-icon").forEach((n) => n.remove());
+    return (clone.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function renderMessageTimestampsInDom() {
+    const convId = extractConversationId(location.href);
+    if (!convId) return;
+    ensureMessageTimestampStyles();
+
+    const root = findConversationMainRoot();
+    if (!root) return;
+
+    const rawNodes = Array.from(root.querySelectorAll("user-query, model-response"));
+    const turnNodes = rawNodes.filter((el) => {
+      if (el.closest(bodyExcludedAncestorSel)) return false;
+      const parentTurn = el.parentElement?.closest("user-query, model-response");
+      return !parentTurn || !root.contains(parentTurn);
+    });
+
+    if (convId !== msgTsHydratedConvId) {
+      msgTsHydratedConvId = convId;
+      msgTsHydratedAt = Date.now();
+      msgTsHydratedDomCount = turnNodes.length;
+    } else if (msgTsHydratedDomCount === 0 && turnNodes.length > 0 && Date.now() - msgTsHydratedAt < 4000) {
+      msgTsHydratedDomCount = turnNodes.length;
+    }
+
+    const rec = msgTsStore[convId] || { byTurnId: {}, byTextKey: {} };
+    const allowLiveStamp = Date.now() - msgTsHydratedAt > 4000 && turnNodes.length > msgTsHydratedDomCount;
+    const resolvedList = [];
+
+    for (let idx = 0; idx < turnNodes.length; idx++) {
+      const el = turnNodes[idx];
+      const role = el.tagName.toLowerCase() === "user-query" ? "user" : "model";
+      const turnId = extractDomTurnId(el);
+      const cleanText = extractDomCleanTurnText(el);
+      const textKey = normalizeTsTextKey(role, cleanText);
+
+      let tsMs = (turnId && rec.byTurnId?.[turnId]) || (textKey && rec.byTextKey?.[textKey]) || 0;
+      if (!tsMs && allowLiveStamp && idx >= msgTsHydratedDomCount && cleanText.length >= 2) {
+        tsMs = Date.now();
+        upsertConvTimestampEntry(convId, { turnId, textKey, tsMs, source: "live" });
+      }
+      resolvedList.push({ el, role, tsMs });
+    }
+
+    if (turnNodes.length > msgTsHydratedDomCount && Date.now() - msgTsHydratedAt > 4000) {
+      msgTsHydratedDomCount = turnNodes.length;
+    }
+
+    // Sibling fallback: if user-query has server timestamp and immediately following model-response lacks one (or vice versa)
+    for (let i = 0; i < resolvedList.length; i++) {
+      const cur = resolvedList[i];
+      if (!cur.tsMs) {
+        const prev = i > 0 ? resolvedList[i - 1] : null;
+        const next = i + 1 < resolvedList.length ? resolvedList[i + 1] : null;
+        if (cur.role === "model" && prev?.role === "user" && prev.tsMs) {
+          cur.tsMs = prev.tsMs;
+        } else if (cur.role === "user" && next?.role === "model" && next.tsMs) {
+          cur.tsMs = next.tsMs;
+        }
+      }
+    }
+
+    for (const { el, role, tsMs } of resolvedList) {
+      const existing = el.querySelector(":scope > .gg-msg-ts");
+      if (!tsMs) continue;
+      const { label, full } = formatMessageTimestampDisplay(tsMs);
+      if (!label) continue;
+      if (existing) {
+        if (existing.dataset.ggTs !== String(tsMs)) {
+          existing.dataset.ggTs = String(tsMs);
+          existing.textContent = label;
+          existing.title = full;
+        }
+      } else {
+        const badge = document.createElement("div");
+        badge.className = `gg-msg-ts is-${role}`;
+        badge.dataset.ggTs = String(tsMs);
+        badge.textContent = label;
+        badge.title = full;
+        el.appendChild(badge);
+      }
+    }
+  }
+
+  function scheduleRenderMessageTimestamps(delayMs = 240) {
+    clearTimeout(msgTsRenderTimer);
+    msgTsRenderTimer = setTimeout(() => {
+      try {
+        renderMessageTimestampsInDom();
+      } catch {}
+    }, delayMs);
+  }
+
+  const spaNavChannel = "gemini-permissions:spa-nav";
+  const pendingSpaNavRequests = new Map();
+
+  function buildAccountAwareAppPath(targetId, rawUrl = "") {
+    const curMatch = location.pathname.match(/^(\/u\/\d+)?\/app(?:\/|$)/);
+    if (curMatch) {
+      return `${curMatch[1] || ""}/app/${targetId}`;
+    }
+    if (typeof rawUrl === "string" && rawUrl) {
+      try {
+        const u = new URL(rawUrl, location.origin);
+        if (u.origin === location.origin) {
+          const m = u.pathname.match(/^(\/u\/\d+)?\/app\/[A-Za-z0-9_-]+/);
+          if (m) return `${m[1] || ""}/app/${targetId}`;
+        }
+      } catch {}
+    }
+    return `/app/${targetId}`;
+  }
+
+  async function performInPageSpaNavigation({
+    targetId = "",
+    targetUrl = "",
+    replaceHistory = false,
+    expectedTitle = "",
+    verifyTimeoutMs = 550
+  } = {}) {
+    const cid = extractConversationId(targetId || targetUrl || "");
+    if (!cid) return { ok: false, reason: "invalid-id" };
+    if (extractConversationId(location.href) === cid) {
+      return { ok: true, method: "already-here", href: location.href };
+    }
+
+    bypassSidebarInterceptUntil = Date.now() + 1200;
+    const targetPath = buildAccountAwareAppPath(cid, targetUrl);
+    const requestId = crypto.randomUUID();
+    const waitBudgetMs = Math.max(300, Number(verifyTimeoutMs) || 550) + 320;
+
+    const bridgeResult = await new Promise((resolve) => {
+      const timerId = setTimeout(() => {
+        pendingSpaNavRequests.delete(requestId);
+        resolve(null);
+      }, waitBudgetMs);
+      pendingSpaNavRequests.set(requestId, {
+        resolve: (res) => {
+          clearTimeout(timerId);
+          pendingSpaNavRequests.delete(requestId);
+          resolve(res);
+        }
+      });
+      try {
+        window.postMessage({
+          source: spaNavChannel,
+          type: "navigate",
+          requestId,
+          targetId: cid,
+          targetPath,
+          replaceHistory: replaceHistory === true,
+          expectedTitle: typeof expectedTitle === "string" ? expectedTitle : "",
+          verifyTimeoutMs
+        }, location.origin);
+      } catch {
+        clearTimeout(timerId);
+        pendingSpaNavRequests.delete(requestId);
+        resolve(null);
+      }
+    });
+
+    if (bridgeResult?.ok) {
+      onUrlChanged();
+      return bridgeResult;
+    }
+
+    // Isolated-world fallback if MAIN-world bridge timed out before replying
+    if (!bridgeResult) {
+      const link = findSidebarLinkById(cid);
+      if (link) {
+        bypassSidebarInterceptUntil = Date.now() + 900;
+        try {
+          const ev = new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            view: window,
+            button: 0,
+            buttons: 1,
+            detail: 1
+          });
+          link.dispatchEvent(ev);
+          await sleepMs(60);
+          if (extractConversationId(location.href) === cid) {
+            onUrlChanged();
+            return { ok: true, method: "isolated-spa-link", href: location.href };
+          }
+        } catch {}
+      }
+      return { ok: false, reason: "bridge-timeout" };
+    }
+
+    return bridgeResult;
+  }
+
+  let lastRpcForwardAt = 0;
+  function onPageBridgeRpcMessage(event) {
+    if (event.source !== window || event.origin !== location.origin) return;
+    const data = event.data;
+    if (data && data.source === spaNavChannel && data.type === "navigate-result" && typeof data.requestId === "string") {
+      const pending = pendingSpaNavRequests.get(data.requestId);
+      if (pending) pending.resolve(data.result || { ok: false, reason: "empty-result" });
+      return;
+    }
+    if (!data || data.source !== "gemini-permissions:rpc-observer" || data.type !== "rpc-response") return;
+    if (typeof data.text !== "string" || data.text.length < 32) return;
+    try { ingestTurnTimestampsFromRpc(data.text); } catch {}
+    const now = Date.now();
+    if (now - lastRpcForwardAt < 150) return;
+    lastRpcForwardAt = now;
+    void chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-content",
+      type: "rpc-observed",
+      url: location.href,
+      rpcUrl: data.url || "",
+      text: data.text,
+      observedAt: data.at || now
+    }).catch(() => {});
+  }
+
+  window.addEventListener("message", onPageBridgeRpcMessage);
+
   function handleOfficialSidebarClick(event) {
+    if (Date.now() < bypassSidebarInterceptUntil) return;
     if (event.defaultPrevented || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     if (autoApprovalConfig && autoApprovalConfig.singleTabFocusMode === false) return;
@@ -1945,7 +3452,7 @@
     if (!(target instanceof Element)) return;
     const navRoot = target.closest(sidebarNavSelector);
     if (!navRoot) return;
-    const a = target.closest("a[href*='/app/']");
+    const a = target.closest(sidebarConvLinkSelector);
     if (!a || !navRoot.contains(a)) return;
     const innerControl = target.closest("button, [role='menu'], [role='menuitem']");
     if (innerControl && innerControl !== a) return;
@@ -1957,6 +3464,22 @@
     if (!targetCid) return;
     const currentCid = extractConversationId(location.href);
     if (targetCid === currentCid) return;
+    const clickedTitleNode = a.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
+    const clickedTitle = (clickedTitleNode?.textContent || a.getAttribute("aria-label") || a.textContent || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 140);
+    if (!autoApprovalConfig || autoApprovalConfig.watchStrategy !== "multi-tab") {
+      void chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "human-left-conversation",
+        id: currentCid || "",
+        targetId: targetCid,
+        targetUrl: absUrl,
+        targetTitle: clickedTitle
+      }).catch(() => {});
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     void chrome.runtime.sendMessage({
@@ -1972,15 +3495,17 @@
   }
 
   document.addEventListener("click", handleOfficialSidebarClick, true);
+  document.addEventListener("pointerdown", onDocumentPointerDownForDeleteSync, true);
+  document.addEventListener("click", onDocumentClickForDeleteSync, true);
 
   function sleepMs(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   function findSidebarLinkById(cid) {
-    const navRoot = document.querySelector(sidebarNavSelector);
+    const navRoot = resolveSidebarNavRoot();
     if (!navRoot) return null;
-    const links = navRoot.querySelectorAll("a[href*='/app/']");
+    const links = navRoot.querySelectorAll(sidebarConvLinkSelector);
     for (const a of links) {
       const href = a.href || a.getAttribute("href") || "";
       if (!href) continue;
@@ -2370,21 +3895,27 @@
   }
 
 
-  function scheduleResourceScan(delayMs = 1200) {
+  function scheduleResourceScan(delayMs = 800) {
+    scheduleRenderMessageTimestamps(Math.min(delayMs, 350));
     if (resourceScanTimer !== undefined) return;
     resourceScanTimer = setTimeout(() => {
       resourceScanTimer = undefined;
-      try { scanAndReportConversationResources(); } catch {}
-      try { scanAndReportConversationBody(); } catch {}
-      try { scanAndReportSidebarConversations(); } catch {}
+      ensureConversationContentObserver();
+      let res = null;
+      try { res = scanAndReportConversationResources(); } catch {}
+      try { scanAndReportConversationBody(false, res); } catch {}
+      try { scanAndReportSidebarConversations(false); } catch {}
     }, delayMs);
   }
 
   const dashboardExtractTimer = setInterval(() => {
+    try { ensureSidebarObserver(); } catch {}
+    try { ensureConversationContentObserver(); } catch {}
     try { extractDashboardJsonFromPage(); } catch {}
-    try { scanAndReportConversationResources(); } catch {}
-    try { scanAndReportConversationBody(); } catch {}
-    try { scanAndReportSidebarConversations(); } catch {}
+    let res = null;
+    try { res = scanAndReportConversationResources(); } catch {}
+    try { scanAndReportConversationBody(false, res); } catch {}
+    try { scanAndReportSidebarConversations(false); } catch {}
   }, 4000);
 
   function handleMessage(message, sender, respond) {
@@ -2427,6 +3958,147 @@
         .then(respond, (error) => respond({ ok: false, syncedOfficial: false, reason: error?.message || "error" }));
       return true;
     }
+    if (message?.source === "gemini-auto-approval" && message.type === "scan-sidebar-now") {
+      void Promise.resolve()
+        .then(() => scanAndReportSidebarConversations(true))
+        .catch(() => {})
+        .then(() => respond({ ok: true, url: location.href, sidebarCount: knownSidebarCache.size }));
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "force-sync-now") {
+      void (async () => {
+        await Promise.resolve().then(() => scanAndReportSidebarConversations(true)).catch(() => {});
+        let res = null;
+        try { res = scanAndReportConversationResources(); } catch {}
+        await Promise.resolve().then(() => scanAndReportConversationBody(true, res)).catch(() => {});
+        return { ok: true, url: location.href, sidebarCount: knownSidebarCache.size };
+      })().then(respond, () => respond({ ok: false, url: location.href, sidebarCount: 0 }));
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "crawl-full-sidebar") {
+      void crawlFullOfficialSidebar()
+        .then(respond, (error) => respond({ ok: false, reason: error?.message || "error", items: [] }));
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "patrol-can-leave") {
+      let hasActionableCard = false;
+      for (const item of approvalCards()) {
+        if (!item.requiresPage && canAttemptButton(item.allow)) {
+          hasActionableCard = true;
+          break;
+        }
+      }
+      if (hasActionableCard && isTargetConversation()) {
+        void evaluateAutoApproval();
+      }
+      const isStreaming = Boolean(
+        document.querySelector(
+          "button[aria-label*='回答を停止'], button[aria-label*='生成を停止'], button[aria-label*='Stop response' i], mat-icon[fonticon='stop_circle'], .stop-icon"
+        )
+      );
+      respond({
+        ok: true,
+        busy: Boolean(autoEvalInFlight || hasActionableCard),
+        streaming: isStreaming
+      });
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "patrol-navigate") {
+      isPatrolWorkerTab = true;
+      patrolHibernating = false;
+      syncPageBridgeState(true);
+      void performInPageSpaNavigation({
+        targetId: message.id || "",
+        targetUrl: message.url || "",
+        replaceHistory: true,
+        expectedTitle: "",
+        verifyTimeoutMs: 480
+      }).then((res) => {
+        if (res?.ok) {
+          for (const delay of [260, 680]) {
+            setTimeout(() => {
+              syncPageBridgeState(true);
+              if (isTargetConversation()) void evaluateAutoApproval();
+            }, delay);
+          }
+        }
+        respond(res || { ok: false, reason: "no-response" });
+      }).catch((err) => {
+        respond({ ok: false, reason: err?.message || "patrol-spa-error" });
+      });
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "human-spa-navigate") {
+      const targetCid = normalizeConversationId(message.id || message.url || "");
+      if (targetCid) {
+        activeConvEntryWatch = { cid: targetCid, enteredAt: Date.now() };
+        scheduleNotFoundCheckForConversation(targetCid);
+      }
+      void performInPageSpaNavigation({
+        targetId: message.id || "",
+        targetUrl: message.url || "",
+        replaceHistory: false,
+        expectedTitle: message.expectedTitle || "",
+        verifyTimeoutMs: 550
+      }).then((res) => {
+        respond(res || { ok: false, reason: "no-response" });
+      }).catch((err) => {
+        respond({ ok: false, reason: err?.message || "human-spa-error" });
+      });
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "verify-deleted-redirect") {
+      const targetCid = normalizeConversationId(message.id || "");
+      void (async () => {
+        let sb = extractSidebarConversations();
+        if (sb.length === 0) {
+          for (let i = 0; i < 6 && sb.length === 0; i++) {
+            await sleepMs(140);
+            sb = extractSidebarConversations();
+          }
+        }
+        const isRootApp = isRootGeminiAppLocation();
+        const userClickedNewChat = (Date.now() - lastUserNewChatClickAt) <= 4500 || (Date.now() - lastUserHistoryNavAt) <= 4500;
+        const inSidebar = Boolean(targetCid && sb.some((x) => x.id === targetCid));
+        const hasBanner = hasDeletedOrNotFoundBanner();
+        const explicitlyArmed = Boolean(targetCid && (pendingDeleteArmedMap.get(targetCid) || 0) > Date.now());
+        const navRoot = resolveSidebarNavRoot();
+        const scrollEl = findSidebarScrollContainer(navRoot);
+        const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+        const watchedMatch = activeConvEntryWatch.cid === targetCid ? activeConvEntryWatch : null;
+        const vanishedFromTopSidebar = Boolean(
+          watchedMatch &&
+          !watchedMatch.hadTurns &&
+          watchedMatch.wasInTopSidebar &&
+          unScrolled &&
+          sb.length > 0 &&
+          !inSidebar
+        );
+        const confirmedDeleted = Boolean(hasBanner || explicitlyArmed || vanishedFromTopSidebar);
+        if (targetCid && isRootApp && !userClickedNewChat && confirmedDeleted) {
+          reportedDeletedConvIds.add(targetCid);
+          knownSidebarCache.delete(targetCid);
+          lastSidebarCatalogFp = "";
+        }
+        return {
+          ok: true,
+          isRootApp,
+          userClickedNewChat,
+          sidebarLoaded: sb.length > 0,
+          inSidebar,
+          hasNotFoundBanner: hasBanner,
+          confirmedDeleted
+        };
+      })().then(respond, () => respond({ ok: false }));
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "patrol-prepare-hibernate") {
+      patrolHibernating = true;
+      isPatrolWorkerTab = false;
+      syncPageBridgeState(false);
+      respond({ ok: true });
+      return;
+    }
     if (message?.source === "command-approval-popup" && message.type === "approve-from-panel" &&
         typeof sender.url === "string" && sender.url.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html")) {
       respond(approveFromPanel(message));
@@ -2460,6 +4132,26 @@
       }
       clearTimeout(retryTimer);
       retryTimer = undefined;
+      clearTimeout(sidebarScanDebounceTimer);
+      sidebarScanDebounceTimer = undefined;
+      clearTimeout(resourceScanTimer);
+      resourceScanTimer = undefined;
+      clearTimeout(msgTsRenderTimer);
+      msgTsRenderTimer = undefined;
+      clearTimeout(msgTsPersistTimer);
+      msgTsPersistTimer = undefined;
+      clearInterval(dashboardExtractTimer);
+      try { sidebarObserver?.disconnect(); } catch {}
+      try { sidebarBootObserver?.disconnect(); } catch {}
+      try { conversationContentObserver?.disconnect(); } catch {}
+      for (const [, entry] of pendingSpaNavRequests) {
+        try { entry.resolve({ ok: false, reason: "disposed" }); } catch {}
+      }
+      pendingSpaNavRequests.clear();
+      window.removeEventListener("message", onPageBridgeRpcMessage);
+      document.removeEventListener("click", handleOfficialSidebarClick, true);
+      document.removeEventListener("pointerdown", onDocumentPointerDownForDeleteSync, true);
+      document.removeEventListener("click", onDocumentClickForDeleteSync, true);
       clearActiveDeleteCountdown("");
       window.removeEventListener("popstate", onUrlChanged);
       window.removeEventListener("keydown", onGlobalKeyDown, true);
@@ -2470,9 +4162,15 @@
       } catch {
         // 旧コンテキストは拡張の再読み込みで無効化される。
       }
+      try {
+        chrome.storage?.onChanged?.removeListener(onStorageChangedForArchive);
+      } catch {}
     }
   };
   chrome.runtime.onMessage.addListener(handleMessage);
+  try {
+    chrome.storage?.onChanged?.addListener(onStorageChangedForArchive);
+  } catch {}
   window.addEventListener("popstate", onUrlChanged);
   window.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("visibilitychange", onVisibilityChange);
@@ -2481,5 +4179,21 @@
     .then((enabled) => { if (monitorRevision === 0) setDashboardMonitoring(enabled === true); }).catch(() => {});
   void chrome.runtime.sendMessage({ source: "gemini-auto-approval-content", type: "get-config" })
     .then((config) => { if (autoApprovalRevision === 0 && config) setAutoApprovalConfig(config, true); }).catch(() => {});
-  scheduleResourceScan(800);
+  ensureSidebarObserver();
+  void loadArchivedConvIdsFromStorage();
+  ensureConversationContentObserver();
+  if (activeConvEntryWatch.cid) {
+    scheduleNotFoundCheckForConversation(activeConvEntryWatch.cid);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      scheduleSidebarCatalogScan(60);
+    }
+  });
+  window.addEventListener("focus", () => {
+    scheduleSidebarCatalogScan(60);
+  });
+  scheduleSidebarCatalogScan(150);
+  scheduleResourceScan(600);
+  void loadMessageTimestampStore();
 })();

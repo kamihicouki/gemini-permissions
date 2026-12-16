@@ -1,13 +1,19 @@
 {
-  "version": "4.1.1",
+  "version": "4.12.0",
   "files": {
-    "manifest.json": "3bc16e468eacfa5c12e70d9c2753462cf199984ee3773f9171b1fb8403366291",
-    "background.js": "93f5d9fcb3feaef8402d552270b5c336311f28737c19bde9a8fabf54eb572ab9",
-    "page-bridge.js": "2cc3ca9f8ac337dd1369bdc487f87e0bb16d513b4b1d14aded59de4156095f0c",
-    "content.js": "5ca73cea84795f7fd84396954d850f794abb4874b5041c7620534b357c60ac12",
-    "popup.html": "dc8d420fb2dadc6039058ceb49682c2b07aa0f23caf1798dae28958104ce8a8b",
-    "popup.css": "590fc88b7675ca7d79da6ce027c556bfca18564a4dac4f01c2e037349967f556",
-    "popup.js": "37af1ad8a36ca9e054695a0908471a50181330ba6081fce1531675295057dcbb",
+    "manifest.json": "4fabf89da11f2b73b34fb16ac95636588910278d3602164e774d26340414ec61",
+    "background.js": "c81c8e24ff112d7ad9f280282d2e9888588ba57adb94b258ac67c0bce2164630",
+    "page-bridge.js": "bf36b452dc3d077b4966bd46288eb75c07023937b18450f6c808bed33cc09723",
+    "content.js": "205e8357032a5b6e0bd7a5280a95f388bc5ba2a7c36b4ab7b407315325d393da",
+    "popup.html": "40d2d7f53bf5bf8a199a65ad720115bf6eb084c2822086aa2e61c2f15f874bea",
+    "popup.css": "0d834a8e59cda177d11e6f207208fdcad59831cf0c032875230be1c8a14abef8",
+    "popup.js": "5322bb68f96fb995367f80b2f5e3ea9b1bbd3dfd532452c3f2c50e31abef8856",
+    "storage/text-search-utils.mjs": "ab5a7f2ed2316e63a9b0b093c990eaa3ff4f71c447ced5e2ff9a13c8c5628df4",
+    "storage/project-utils.mjs": "1d7b781672112569918760c9e8c347329c504c36514095a8fed081b34dd8b6e6",
+    "storage/idb-store.mjs": "d0caecb5e95092ec2a985c5003ad7e05d8e7470cc140102b550703fed6cddbb2",
+    "storage/sqlite-engine.mjs": "d1651b1a42fde3ecb60a41ea111138240dd7b3081763965f2cc8ea03abda0849",
+    "storage/db-worker.mjs": "4df4f44f2f3bbc6afeb0c9fdf9e20efcf34c83c9853468245d3e7267738e3130",
+    "storage/db-client.mjs": "d8b42d625f61f96b4b2609c2361a134aad6fe01b800d3ae11a97601e8be5a9e5",
     "agy/controller.mjs": "216248f5e8784e5abb4ce937cd2af351406c48b3089ad73d5f64bb279c692468",
     "agy/remote.mjs": "6941a4bb018b4a19c433574f976feb84f81373934549af33f993414d81cb6372",
     "agy/pins.mjs": "12fad0beed86d8bbd9784125ffc6da8d3542c4ea7faa1c4f4127a81cfc6f9a6a",
@@ -22,6 +28,8 @@
     "agy/attachment-settings.mjs": "eea468e83a61b3bf22e075777642a3406fd6ec0f28d0ad8984f0774ca2348cba",
     "agy/panel.css": "183dcf9404054598248e21a19ced9d74932677aac0dc9e28722f9f20e8644ca1",
     "vendor/readability.js": "34dcab3d0832d0019f02990eed6b6124e029e8c32b9f0c6f2550544ff8dff174",
-    "vendor/turndown.js": "f46330e27d6009ecc3b001237e735cf58293772d2a465436a61de6f536b59a81"
+    "vendor/turndown.js": "f46330e27d6009ecc3b001237e735cf58293772d2a465436a61de6f536b59a81",
+    "vendor/sqlite/sqlite3.mjs": "95029f9310456109eb7bc51e62ff1321ec712b35cd992b5322d0f543e978edd9",
+    "vendor/sqlite/sqlite3.wasm": "179b9ead9276152427a51ff88a9e670fb35a13ff432713f9fdf0a4788ecdb3b5"
   }
 }

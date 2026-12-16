@@ -1,6 +1,384 @@
 (() => {
   const bridgeKey = "__geminiPermissionsPageBridge";
-  if (globalThis[bridgeKey]) return;
+  const spaBridgeKey = "__geminiPermissionsSpaNavBridge";
+  const spaBridgeVersion = 1;
+  const spaNavChannel = "gemini-permissions:spa-nav";
+
+  // 0. Idempotent 3-Tier MAIN-World SPA Router Bridge + Transient Title Guard (v4.10.0)
+  // Installed before the core bridge early-return so live extension updates from v4.9.0
+  // immediately enable zero-reload SPA navigation on already-open Gemini tabs.
+  if (!globalThis[spaBridgeKey] || globalThis[spaBridgeKey].version !== spaBridgeVersion) {
+    try { globalThis[spaBridgeKey]?.dispose?.(); } catch {}
+
+    const rpcListeners = new Set();
+    let activeTitleGuardCleanup = null;
+    let currentNavSeq = 0;
+
+    function extractCidFromPath(pathname) {
+      if (typeof pathname !== "string") return "";
+      const m = pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
+      return m ? m[1] : "";
+    }
+
+    function extractCidFromAnchor(a) {
+      if (!a) return "";
+      const raw = a.getAttribute?.("href") || a.href || "";
+      if (!raw) return "";
+      try {
+        const u = new URL(raw, location.origin);
+        if (u.origin !== location.origin) return "";
+        return extractCidFromPath(u.pathname);
+      } catch {
+        return "";
+      }
+    }
+
+    function resolveAccountAwarePath(cid, preferredPath) {
+      const curMatch = location.pathname.match(/^(\/u\/\d+)?\/app(?:\/|$)/);
+      if (curMatch) {
+        return `${curMatch[1] || ""}/app/${cid}`;
+      }
+      if (typeof preferredPath === "string") {
+        try {
+          const u = new URL(preferredPath, location.origin);
+          if (u.origin === location.origin) {
+            const m = u.pathname.match(/^(\/u\/\d+)?\/app\/[A-Za-z0-9_-]+/);
+            if (m) return `${m[1] || ""}/app/${cid}`;
+          }
+        } catch {}
+      }
+      return `/app/${cid}`;
+    }
+
+    function isGenericGeminiTitle(raw) {
+      const t = typeof raw === "string" ? raw.replace(/\s*-\s*Google Gemini$/i, "").trim() : "";
+      return !t || /^(?:Google\s+Gemini|Gemini)$/i.test(t);
+    }
+
+    function isPlaceholderConvTitle(raw) {
+      const t = typeof raw === "string" ? raw.trim() : "";
+      return !t || isGenericGeminiTitle(t) || /^会話\s+[A-Za-z0-9_-]{4,16}$/.test(t);
+    }
+
+    function clearActiveTitleGuard() {
+      if (activeTitleGuardCleanup) {
+        const fn = activeTitleGuardCleanup;
+        activeTitleGuardCleanup = null;
+        try { fn(); } catch {}
+      }
+    }
+
+    function armSpaTitleGuard(targetCid, expectedTitle) {
+      clearActiveTitleGuard();
+      if (isPlaceholderConvTitle(expectedTitle)) return;
+      const cleanExpected = String(expectedTitle).trim();
+      let restores = 0;
+      const maxRestores = 4;
+      let applying = false;
+
+      const applyExpected = () => {
+        if (applying) return;
+        applying = true;
+        try { document.title = cleanExpected; } catch {}
+        applying = false;
+      };
+
+      if (isGenericGeminiTitle(document.title) || document.title !== cleanExpected) {
+        applyExpected();
+      }
+
+      const titleTarget = document.querySelector("title") || document.head || document.documentElement;
+      if (!titleTarget) return;
+
+      let timerId = null;
+      const obs = new MutationObserver(() => {
+        if (applying) return;
+        if (extractCidFromPath(location.pathname) !== targetCid) {
+          clearActiveTitleGuard();
+          return;
+        }
+        const cur = (document.title || "").trim();
+        if (isGenericGeminiTitle(cur)) {
+          if (restores < maxRestores) {
+            restores += 1;
+            applyExpected();
+          } else {
+            clearActiveTitleGuard();
+          }
+          return;
+        }
+        if (cur && cur !== cleanExpected) {
+          // Gemini set a real conversation title from server metadata; hand back control.
+          clearActiveTitleGuard();
+        }
+      });
+
+      try {
+        obs.observe(titleTarget, { childList: true, subtree: true, characterData: true });
+      } catch {
+        return;
+      }
+
+      timerId = setTimeout(() => {
+        clearActiveTitleGuard();
+      }, 1600);
+
+      activeTitleGuardCleanup = () => {
+        if (timerId !== null) clearTimeout(timerId);
+        try { obs.disconnect(); } catch {}
+      };
+    }
+
+    function sleepMs(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    function findMatchingAppAnchor(targetCid) {
+      const links = document.querySelectorAll("a[href*='/app/']");
+      for (const a of links) {
+        if (extractCidFromAnchor(a) === targetCid) return a;
+      }
+      return null;
+    }
+
+    async function trySidebarAnchorSpaClick(targetCid) {
+      const anchor = findMatchingAppAnchor(targetCid);
+      if (!anchor) return false;
+      try {
+        const clickEv = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          view: window,
+          button: 0,
+          buttons: 1,
+          detail: 1
+        });
+        anchor.dispatchEvent(clickEv);
+      } catch {
+        return false;
+      }
+      if (extractCidFromPath(location.pathname) === targetCid) return true;
+      await sleepMs(25);
+      if (extractCidFromPath(location.pathname) === targetCid) return true;
+      await sleepMs(45);
+      return extractCidFromPath(location.pathname) === targetCid;
+    }
+
+    function waitForSpaRouterReaction(targetCid, timeoutMs) {
+      return new Promise((resolve) => {
+        let settled = false;
+        let timerId = null;
+        let domObs = null;
+        let perfObs = null;
+
+        const finish = (reacted, signal) => {
+          if (settled) return;
+          settled = true;
+          if (timerId !== null) clearTimeout(timerId);
+          rpcListeners.delete(onRpc);
+          try { domObs?.disconnect(); } catch {}
+          try { perfObs?.disconnect(); } catch {}
+          resolve({ reacted, signal });
+        };
+
+        const onRpc = () => finish(true, "rpc");
+        rpcListeners.add(onRpc);
+
+        const mainEl = document.querySelector("main, [role='main'], chat-window") || document.body;
+        const navEl = document.querySelector("bard-sidenav, side-navigation-content, nav, [role='navigation']");
+        if (mainEl) {
+          domObs = new MutationObserver((mutations) => {
+            for (const m of mutations) {
+              if (m.target && (m.target === document.head || m.target.tagName === "TITLE")) continue;
+              if (m.type === "childList" && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
+                finish(true, "dom-childlist");
+                return;
+              }
+              if (m.type === "attributes" && m.target instanceof Element) {
+                const a = m.target.closest?.("a[href*='/app/']");
+                if (a && extractCidFromAnchor(a) === targetCid) {
+                  finish(true, "dom-nav-active");
+                  return;
+                }
+              }
+            }
+          });
+          try {
+            domObs.observe(mainEl, { childList: true, subtree: true });
+            if (navEl && navEl !== mainEl) {
+              domObs.observe(navEl, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ["aria-current", "aria-selected", "class"]
+              });
+            }
+          } catch {}
+        }
+
+        if (typeof PerformanceObserver === "function") {
+          try {
+            perfObs = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                if (typeof entry.name === "string" && entry.name.includes("/_/BardChatUi/data/")) {
+                  finish(true, "perf-rpc");
+                  return;
+                }
+              }
+            });
+            perfObs.observe({ entryTypes: ["resource"] });
+          } catch {}
+        }
+
+        timerId = setTimeout(() => finish(false, "timeout"), timeoutMs);
+      });
+    }
+
+    async function navigateSpa({
+      targetId = "",
+      targetPath = "",
+      replaceHistory = false,
+      expectedTitle = "",
+      verifyTimeoutMs = 550
+    } = {}) {
+      const cid = typeof targetId === "string" ? targetId.trim() : "";
+      if (!/^[A-Za-z0-9_-]{4,128}$/.test(cid)) {
+        return { ok: false, reason: "invalid-id" };
+      }
+
+      if (extractCidFromPath(location.pathname) === cid) {
+        if (!replaceHistory && expectedTitle) armSpaTitleGuard(cid, expectedTitle);
+        return { ok: true, method: "already-here", href: location.href };
+      }
+
+      const seq = ++currentNavSeq;
+      clearActiveTitleGuard();
+      const resolvedPath = resolveAccountAwarePath(cid, targetPath);
+
+      // Tier 1 (Human foreground navigation): click official sidebar RouterLink anchor if currently rendered in DOM
+      if (!replaceHistory) {
+        const clicked = await trySidebarAnchorSpaClick(cid);
+        if (seq !== currentNavSeq) {
+          return { ok: true, method: "superseded", href: location.href };
+        }
+        if (clicked) {
+          if (expectedTitle) armSpaTitleGuard(cid, expectedTitle);
+          return { ok: true, method: "spa-link", href: location.href };
+        }
+      }
+
+      // Tier 2: MAIN-world History API (pushState for Human, replaceState for Patrol) + PopStateEvent for Angular Router
+      const prevHref = location.href;
+      const prevState = history.state;
+      if (!replaceHistory && expectedTitle) {
+        armSpaTitleGuard(cid, expectedTitle);
+      }
+      const reactionPromise = waitForSpaRouterReaction(cid, Math.max(180, Math.min(1200, Number(verifyTimeoutMs) || 550)));
+
+      try {
+        if (replaceHistory) {
+          history.replaceState({}, "", resolvedPath);
+        } else {
+          history.pushState({}, "", resolvedPath);
+        }
+        window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+      } catch (err) {
+        clearActiveTitleGuard();
+        return { ok: false, reason: err?.message || "history-error" };
+      }
+
+      const reaction = await reactionPromise;
+      if (seq !== currentNavSeq) {
+        return { ok: true, method: "superseded", href: location.href };
+      }
+
+      if (reaction.reacted && extractCidFromPath(location.pathname) === cid) {
+        return {
+          ok: true,
+          method: replaceHistory ? "spa-replace-popstate" : "spa-push-popstate",
+          signal: reaction.signal,
+          href: location.href
+        };
+      }
+
+      // Patrol fallback to Tier 1 link click if replaceState+popstate didn't trigger router reaction
+      if (replaceHistory) {
+        const clicked = await trySidebarAnchorSpaClick(cid);
+        if (clicked) {
+          return { ok: true, method: "spa-link", href: location.href };
+        }
+      }
+
+      // Tier 2 did not get a router reaction; restore previous URL cleanly so Tier 3 (chrome.tabs.update) can reload reliably
+      clearActiveTitleGuard();
+      try {
+        if (extractCidFromPath(location.pathname) === cid) {
+          history.replaceState(prevState, "", prevHref);
+        }
+      } catch {}
+      return { ok: false, reason: "router-unresponsive" };
+    }
+
+    function notifyRpcStarted(url) {
+      if (rpcListeners.size === 0) return;
+      for (const fn of Array.from(rpcListeners)) {
+        try { fn(url); } catch {}
+      }
+    }
+
+    function onWindowMessage(event) {
+      if (event.source !== window || event.origin !== location.origin) return;
+      const data = event.data;
+      if (!data || typeof data !== "object") return;
+      if (data.source === "gemini-permissions:rpc-observer" && data.type === "rpc-response") {
+        notifyRpcStarted(data.url || "");
+        return;
+      }
+      if (data.source !== spaNavChannel || data.type !== "navigate") return;
+      const requestId = typeof data.requestId === "string" ? data.requestId : "";
+      if (!requestId) return;
+      void navigateSpa({
+        targetId: data.targetId || "",
+        targetPath: data.targetPath || "",
+        replaceHistory: data.replaceHistory === true,
+        expectedTitle: data.expectedTitle || "",
+        verifyTimeoutMs: data.verifyTimeoutMs
+      }).then((result) => {
+        window.postMessage({
+          source: spaNavChannel,
+          type: "navigate-result",
+          requestId,
+          result
+        }, location.origin);
+      }).catch((err) => {
+        window.postMessage({
+          source: spaNavChannel,
+          type: "navigate-result",
+          requestId,
+          result: { ok: false, reason: err?.message || "unexpected-error" }
+        }, location.origin);
+      });
+    }
+
+    window.addEventListener("message", onWindowMessage);
+
+    globalThis[spaBridgeKey] = {
+      version: spaBridgeVersion,
+      navigateSpa,
+      notifyRpcStarted,
+      dispose() {
+        clearActiveTitleGuard();
+        window.removeEventListener("message", onWindowMessage);
+        rpcListeners.clear();
+      }
+    };
+  }
+
+  if (globalThis[bridgeKey]) {
+    globalThis[bridgeKey].navigateSpa = globalThis[spaBridgeKey]?.navigateSpa;
+    return;
+  }
 
   const bootStartedAt = Date.now();
   const bootGraceMs = 15_000;
@@ -422,7 +800,7 @@
     rafChainDepth = 0;
     flushStalledRaf();
     for (const io of activeIOInstances) io._flushUnnotified();
-    for (const ro of activeROInstances) io._flushUnnotified();
+    for (const ro of activeROInstances) ro._flushUnnotified();
   }
 
   // 5. Web Locks API による Chromium Intensive Wake Up Throttling（裏タブ5分後の1分凍結）免除
@@ -471,9 +849,101 @@
     pulseForegroundWakeup();
   });
 
+  // 6. Passive read-only Gemini Web RPC observer (batchexecute / StreamGenerate)
+  // Extracts conversation list updates & deep turn histories without altering network behavior.
+  const rpcBridgeSource = "gemini-permissions:rpc-observer";
+  const maxRpcInspectBytes = 4_000_000;
+  const nativeFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
+  const nativeXhrOpen = globalThis.XMLHttpRequest?.prototype?.open;
+  const nativeXhrSend = globalThis.XMLHttpRequest?.prototype?.send;
+  const xhrMetaMap = new WeakMap();
+
+  function isInterestingGeminiRpcUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return false;
+    try {
+      const u = new URL(rawUrl, location.origin);
+      if (u.origin !== location.origin) return false;
+      return u.pathname.includes("/_/BardChatUi/data/");
+    } catch {
+      return false;
+    }
+  }
+
+  function emitObservedRpcPayload(url, text) {
+    if (typeof text !== "string" || text.length < 32 || text.length > maxRpcInspectBytes) return;
+    if (!text.includes("wrb.fr")) return;
+    try {
+      window.postMessage({
+        source: rpcBridgeSource,
+        type: "rpc-response",
+        url: String(url || ""),
+        href: location.href,
+        text,
+        at: Date.now()
+      }, location.origin);
+    } catch {
+      // Never disturb page execution
+    }
+  }
+
+  if (nativeFetch) {
+    window.fetch = function observedGeminiFetch(input, init) {
+      const reqUrl = typeof input === "string"
+        ? input
+        : (input instanceof URL ? input.href : (input && typeof input.url === "string" ? input.url : ""));
+      const shouldInspect = isInterestingGeminiRpcUrl(reqUrl);
+      if (shouldInspect) {
+        try { globalThis[spaBridgeKey]?.notifyRpcStarted?.(reqUrl); } catch {}
+      }
+      const promise = nativeFetch(input, init);
+      if (shouldInspect) {
+        promise.then((response) => {
+          try {
+            if (!response || !response.ok) return;
+            const cloned = response.clone();
+            cloned.text().then((txt) => {
+              emitObservedRpcPayload(reqUrl, txt);
+            }).catch(() => {});
+          } catch {}
+        }).catch(() => {});
+      }
+      return promise;
+    };
+  }
+
+  if (typeof nativeXhrOpen === "function" && typeof nativeXhrSend === "function") {
+    XMLHttpRequest.prototype.open = function observedGeminiXhrOpen(method, url, ...rest) {
+      try {
+        const reqUrl = typeof url === "string" ? url : String(url || "");
+        if (isInterestingGeminiRpcUrl(reqUrl)) {
+          xhrMetaMap.set(this, { url: reqUrl });
+        } else {
+          xhrMetaMap.delete(this);
+        }
+      } catch {}
+      return nativeXhrOpen.call(this, method, url, ...rest);
+    };
+
+    XMLHttpRequest.prototype.send = function observedGeminiXhrSend(...args) {
+      const meta = xhrMetaMap.get(this);
+      if (meta) {
+        try { globalThis[spaBridgeKey]?.notifyRpcStarted?.(meta.url); } catch {}
+        this.addEventListener("load", function onObservedXhrLoad() {
+          try {
+            if (this.status >= 200 && this.status < 300 && (this.responseType === "" || this.responseType === "text")) {
+              emitObservedRpcPayload(meta.url, this.responseText);
+            }
+          } catch {}
+        }, { once: true });
+      }
+      return nativeXhrSend.apply(this, args);
+    };
+  }
+
   globalThis[bridgeKey] = {
     pulse: pulseForegroundWakeup,
     syncKeepaliveLock,
-    isLockHeld: () => keepaliveLockHeld
+    isLockHeld: () => keepaliveLockHeld,
+    navigateSpa: globalThis[spaBridgeKey]?.navigateSpa
   };
 })();

@@ -3985,3 +3985,2944 @@ body {
 .g-agy-feedback[hidden] {
   display: none !important;
 }
+
+/* ==================== v4.2.0: SQLite FTS5 検索バー・同期UI・深層メタ表示 ==================== */
+.g-search-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: -2px;
+  padding: 2px 2px 0;
+}
+
+.g-search-meta-bar[hidden] {
+  display: none !important;
+}
+
+.g-search-engine-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--g-muted);
+  white-space: nowrap;
+}
+
+.g-search-engine-badge.is-ready {
+  color: var(--g-ok-text);
+}
+
+.g-search-op-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.g-op-chip {
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-muted);
+  border-radius: 9999px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+
+.g-op-chip:hover {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: transparent;
+}
+
+.g-toolbar-icon-btn.is-syncing svg {
+  animation: g-spin .85s linear infinite;
+}
+
+@keyframes g-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.g-sqlite-stats {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--g-muted);
+  background: var(--g-surface);
+  border-radius: 10px;
+  padding: 6px 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.g-deep-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: var(--g-surface);
+  color: var(--g-muted);
+  border: 1px solid var(--g-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.g-meta-deep-body {
+  display: grid;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--g-muted);
+}
+
+.g-meta-deep-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.g-meta-deep-preview {
+  background: var(--g-surface);
+  border-radius: 8px;
+  padding: 5px 7px;
+  font-size: 11px;
+  color: var(--g-text);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.g-meta-deep-preview strong {
+  color: var(--g-muted);
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+/* =====================================================================
+ * v4.3.0: High-Density 1-Line Rows, Project Pills, Auto-Follow & Dock
+ * ===================================================================== */
+
+.g-toolbar-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.g-toolbar-pill-btn:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+.g-toolbar-pill-btn.is-active {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: color-mix(in srgb, var(--g-accent) 45%, transparent);
+}
+
+.g-toolbar-icon-btn.is-active-filter {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: color-mix(in srgb, var(--g-accent) 45%, transparent);
+}
+
+/* Project Pill Bar (Horizontal Scrollable) */
+.g-project-pills-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 2px 0 4px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.g-project-pills-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.g-proj-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--g-border);
+  background: var(--g-card);
+  color: var(--g-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background .14s ease, border-color .14s ease, color .14s ease;
+}
+
+.g-proj-pill:hover {
+  background: var(--g-hover);
+  border-color: color-mix(in srgb, var(--g-accent) 40%, var(--g-border));
+}
+
+.g-proj-pill.is-active {
+  background: var(--g-accent);
+  color: var(--g-accent-fg);
+  border-color: var(--g-accent);
+  font-weight: 600;
+}
+
+.g-proj-pill.is-add {
+  border-style: dashed;
+  background: transparent;
+  color: var(--g-muted);
+  padding: 0 8px;
+}
+
+.g-proj-pill.is-add:hover {
+  color: var(--g-accent);
+  border-color: var(--g-accent);
+  background: var(--g-hover);
+}
+
+.g-proj-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.g-proj-pill.is-active .g-proj-dot {
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.7);
+}
+
+.g-proj-pill-count {
+  font-size: 10.5px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+.g-proj-pill.is-active .g-proj-pill-count {
+  opacity: 0.9;
+}
+
+.g-proj-pill-edit {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  margin-left: 1px;
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.8;
+}
+
+.g-proj-pill:hover .g-proj-pill-edit,
+.g-proj-pill.is-active .g-proj-pill-edit {
+  display: inline-flex;
+}
+
+.g-proj-pill-edit:hover {
+  background: rgba(128, 128, 128, 0.28);
+  opacity: 1;
+}
+
+/* Sub-Tag Strip inside Project View */
+.g-subtag-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 0 0 3px;
+  scrollbar-width: none;
+}
+
+.g-subtag-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.g-subtag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--g-surface);
+  color: var(--g-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.g-subtag-chip:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+.g-subtag-chip.is-active {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: color-mix(in srgb, var(--g-accent) 40%, transparent);
+  font-weight: 600;
+}
+
+/* Auto-Assign Suggestion Bar */
+.g-autoassign-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--g-pill-bg) 55%, var(--g-surface));
+  border: 1px solid color-mix(in srgb, var(--g-accent) 28%, var(--g-border));
+  font-size: 11.5px;
+  color: var(--g-text);
+}
+
+.g-autoassign-text {
+  min-width: 0;
+  flex: 1;
+  line-height: 1.3;
+}
+
+.g-autoassign-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.g-mini-btn.is-primary {
+  background: var(--g-accent);
+  color: var(--g-accent-fg);
+  border-color: var(--g-accent);
+  font-weight: 600;
+}
+
+.g-autoassign-close {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--g-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.g-autoassign-close:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+/* High-Density 1-Line Task Row (案C) */
+.g-grouped-container {
+  padding-bottom: 56px;
+}
+
+.g-pill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.g-conv-pill.is-dense-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 6px 0 8px;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  transition: background .12s ease, border-color .12s ease;
+}
+
+#panel-watch.is-ultra-compact .g-conv-pill.is-dense-row {
+  min-height: 30px;
+  border-radius: 6px;
+}
+
+.g-conv-pill.is-dense-row:hover {
+  background: var(--g-hover);
+}
+
+.g-conv-pill.is-dense-row[data-tab-state="active"] {
+  background: color-mix(in srgb, var(--g-pill-bg) 52%, transparent);
+  border-color: color-mix(in srgb, var(--g-accent) 32%, transparent);
+}
+
+.g-conv-pill.is-dense-row[data-tab-state="active"]::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 99px;
+  background: var(--g-accent);
+}
+
+.g-conv-pill.is-dense-row[data-tab-state="closed"] {
+  opacity: 0.88;
+}
+
+.g-conv-pill.is-dense-row[data-tab-state="closed"]:hover {
+  opacity: 1;
+}
+
+.g-dense-main-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  width: 100%;
+  min-width: 0;
+}
+
+#panel-watch.is-ultra-compact .g-dense-main-row {
+  min-height: 28px;
+  gap: 4px;
+}
+
+.g-dense-main-row .g-conv-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.g-dense-proj-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.g-dense-pin {
+  width: 12px;
+  height: 12px;
+  color: var(--g-accent);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.g-dense-pin svg {
+  width: 11px;
+  height: 11px;
+}
+
+.g-dense-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--g-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#panel-watch.is-ultra-compact .g-dense-title {
+  font-size: 12px;
+}
+
+.g-conv-pill.is-dense-row[data-tab-state="active"] .g-dense-title {
+  font-weight: 600;
+  color: var(--g-pill-text);
+}
+
+.g-dense-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.g-dense-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: none;
+  background: var(--g-ok-bg);
+  color: var(--g-ok-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.g-dense-count:hover {
+  filter: brightness(0.95);
+}
+
+.g-dense-wait {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--g-warn-bg);
+  color: var(--g-warn-text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* Compact Mode Toggle Button (⚡ / ・) inside Dense Row */
+.g-dense-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+
+.g-dense-mode-btn:hover {
+  background: var(--g-surface);
+  border-color: var(--g-border);
+  color: var(--g-text);
+}
+
+.g-dense-mode-btn.is-turbo {
+  background: var(--g-pill-bg);
+  color: var(--g-accent);
+  border-color: color-mix(in srgb, var(--g-accent) 35%, transparent);
+}
+
+.g-dense-mode-btn.is-turbo.is-paused {
+  opacity: 0.55;
+}
+
+/* Hover ⋯ Meta Button */
+.g-dense-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .12s ease, background .12s ease, color .12s ease;
+}
+
+.g-conv-pill.is-dense-row:hover .g-dense-more-btn,
+.g-conv-pill.is-dense-row:focus-within .g-dense-more-btn,
+.g-conv-pill.is-dense-row[data-tab-state="active"] .g-dense-more-btn {
+  opacity: 1;
+}
+
+.g-dense-more-btn:hover {
+  background: var(--g-surface);
+  color: var(--g-text);
+}
+
+.g-conv-pill.is-dense-row .g-conv-match-snippet {
+  margin: 0 0 4px 12px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+/* =====================================================================
+ * Bottom Active Task Context Dock (表示中タスク属性ドック)
+ * ===================================================================== */
+.g-active-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 30;
+  margin: 8px -0.65rem -0.65rem;
+  background: var(--g-card);
+  border-top: 1px solid var(--g-border);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+}
+
+.g-active-dock-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: var(--g-text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.g-active-dock-bar:hover {
+  background: var(--g-hover);
+}
+
+.g-dock-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.g-dock-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--g-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--g-accent) 22%, transparent);
+  flex-shrink: 0;
+}
+
+.g-dock-bar-title {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.g-dock-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.g-dock-project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--g-surface);
+  border: 1px solid var(--g-border);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--g-text);
+  max-width: 112px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.g-dock-tags-summary {
+  font-size: 10.5px;
+  color: var(--g-muted);
+  white-space: nowrap;
+}
+
+.g-dock-chev {
+  font-size: 9px;
+  color: var(--g-muted);
+  transition: transform .16s ease;
+}
+
+.g-active-dock.is-open .g-dock-chev {
+  transform: rotate(180deg);
+}
+
+.g-active-dock-sheet {
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--g-border);
+  background: var(--g-card);
+  max-height: 54vh;
+  overflow-y: auto;
+  display: grid;
+  gap: 10px;
+}
+
+.g-active-dock-sheet[hidden] {
+  display: none;
+}
+
+.g-dock-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.g-dock-sheet-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.g-dock-sheet-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.g-dock-sheet-quick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.g-dock-quick-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.g-dock-quick-btn[aria-pressed="true"] {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: color-mix(in srgb, var(--g-accent) 45%, transparent);
+}
+
+.g-dock-close-btn {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--g-muted);
+  cursor: pointer;
+  font-size: 10px;
+}
+
+.g-dock-close-btn:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+.g-dock-section {
+  display: grid;
+  gap: 5px;
+}
+
+.g-dock-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.g-dock-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--g-accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.g-dock-link-btn:hover {
+  background: var(--g-hover);
+}
+
+.g-dock-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* Project Create / Edit Modal */
+.g-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.g-modal-backdrop[hidden] {
+  display: none;
+}
+
+.g-project-modal {
+  width: 100%;
+  max-width: 320px;
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 14px;
+  box-shadow: var(--g-popover-shadow);
+  padding: 12px 14px 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.g-project-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.g-project-modal-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.g-modal-x-btn {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.g-modal-x-btn:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+.g-project-modal-form {
+  display: grid;
+  gap: 10px;
+}
+
+.g-modal-field {
+  display: grid;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--g-muted);
+}
+
+.g-modal-field input[type="text"] {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-text);
+  font-size: 12.5px;
+}
+
+.g-color-swatches {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.g-color-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+  transition: transform .12s ease, box-shadow .12s ease;
+}
+
+.g-color-swatch:hover {
+  transform: scale(1.1);
+}
+
+.g-color-swatch.is-selected {
+  box-shadow: 0 0 0 2px var(--g-card), 0 0 0 4px var(--g-accent);
+}
+
+.g-project-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.g-project-modal-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.g-danger-text-btn {
+  border: none;
+  background: transparent;
+  color: #dc2626;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.g-danger-text-btn:hover {
+  background: rgba(220, 38, 38, 0.1);
+}
+
+/* =====================================================================
+ * v4.4.0: Single-Row Object Bar, Object Modals & Hover Inspector Card
+ * ===================================================================== */
+
+#panel-watch {
+  gap: 6px;
+}
+
+#panel-watch .g-usage-card {
+  margin: 0;
+}
+
+#panel-watch .g-usage-summary {
+  padding: 5px 10px;
+  min-height: 28px;
+  font-size: 11.5px;
+}
+
+.g-watch-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+}
+
+.g-watch-search-bar.is-inline {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+  padding: 0 8px;
+}
+
+.g-watch-search-bar.is-inline input {
+  font-size: 12px;
+}
+
+.g-obj-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--g-border);
+  background: var(--g-card);
+  color: var(--g-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background .13s ease, color .13s ease, border-color .13s ease;
+}
+
+.g-obj-icon-btn:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+.g-obj-icon-btn.is-active {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: color-mix(in srgb, var(--g-accent) 45%, transparent);
+}
+
+.g-obj-active-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--g-card);
+}
+
+/* Active Filter Strip (only visible when filtering) */
+.g-active-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 1px 0;
+}
+
+.g-active-filters[hidden] {
+  display: none;
+}
+
+.g-active-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 5px 0 8px;
+  border-radius: 999px;
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border: 1px solid color-mix(in srgb, var(--g-accent) 38%, transparent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.g-active-filter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.g-active-filter-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.78;
+}
+
+.g-active-filter-x:hover {
+  background: rgba(128, 128, 128, 0.25);
+  opacity: 1;
+}
+
+.g-missing-row.is-slim {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+/* Pure 1-Click Task Row (Hover = Inspect, Click = Switch) */
+.g-conv-pill.is-dense-row.is-pure-row {
+  padding: 0 4px 0 6px;
+  min-height: 32px;
+}
+
+#panel-watch.is-ultra-compact .g-conv-pill.is-dense-row.is-pure-row {
+  min-height: 27px;
+}
+
+.g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 30px;
+}
+
+#panel-watch.is-ultra-compact .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 25px;
+}
+
+.g-pure-turbo-badge {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--g-accent);
+  opacity: 0.9;
+  flex-shrink: 0;
+}
+
+.g-pure-turbo-badge.is-paused {
+  opacity: 0.4;
+}
+
+.g-pure-count-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--g-ok-text);
+  background: var(--g-ok-bg);
+  border-radius: 999px;
+  padding: 1px 5px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* Object List Modals (Projects / Tags — Antigravity Desktop Style) */
+.g-obj-modal {
+  width: 100%;
+  max-width: 330px;
+  max-height: 76vh;
+  background: var(--g-card);
+  border: 1px solid var(--g-border);
+  border-radius: 14px;
+  box-shadow: var(--g-popover-shadow);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.g-obj-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.g-obj-modal-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--g-text);
+}
+
+.g-obj-modal-hash {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--g-accent);
+}
+
+.g-obj-modal-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.g-obj-modal-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-text);
+  font-size: 12px;
+}
+
+.g-obj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  max-height: 54vh;
+  padding-right: 2px;
+}
+
+.g-view-modal {
+  gap: 10px;
+}
+
+.g-view-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  max-height: 60vh;
+  padding-right: 2px;
+}
+
+.g-obj-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--g-text);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background .12s ease;
+}
+
+.g-obj-row:hover {
+  background: var(--g-hover);
+}
+
+.g-obj-row.is-selected {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  font-weight: 600;
+}
+
+.g-obj-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.g-obj-row-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.g-obj-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.g-obj-row-count {
+  font-size: 11px;
+  color: var(--g-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.g-obj-row.is-selected .g-obj-row-count {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.g-obj-row-edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .12s ease, background .12s ease;
+}
+
+.g-obj-row:hover .g-obj-row-edit,
+.g-obj-row.is-selected .g-obj-row-edit {
+  opacity: 0.85;
+}
+
+.g-obj-row-edit:hover {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.22);
+  color: var(--g-text);
+}
+
+/* Hover Task Detail / Attribute Inspector Card */
+.g-hover-card {
+  position: fixed;
+  z-index: 95;
+  width: min(320px, calc(100vw - 16px));
+  max-height: 62vh;
+  overflow-y: auto;
+  background: var(--g-card);
+  border: 1px solid color-mix(in srgb, var(--g-accent) 32%, var(--g-border));
+  border-radius: 12px;
+  box-shadow: var(--g-popover-shadow);
+  padding: 10px 11px;
+  display: grid;
+  gap: 9px;
+}
+
+.g-hover-card[hidden] {
+  display: none;
+}
+
+.g-hover-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.g-hover-card-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--g-text);
+  word-break: break-word;
+  flex: 1;
+  min-width: 0;
+}
+
+.g-hover-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.g-hover-card-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.g-hover-card-section {
+  display: grid;
+  gap: 4px;
+}
+
+.g-hover-card-section[hidden] {
+  display: none;
+}
+
+
+/* =====================================================================
+ * v4.5.0: Gemini Web / Spark Liquid Borderless Theme + Square Split Layout
+ * ===================================================================== */
+:root {
+  --g-liquid-bg: #131314;
+  --g-liquid-surface: #1b1c1e;
+  --g-liquid-tonal-1: rgba(255, 255, 255, 0.045);
+  --g-liquid-tonal-2: rgba(255, 255, 255, 0.075);
+  --g-liquid-tonal-3: rgba(255, 255, 255, 0.12);
+  --g-liquid-selected-bg: #1f3760;
+  --g-liquid-selected-ink: #d3e3fd;
+  --g-liquid-modal-bg: #222327;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --g-liquid-bg: #f0f4f9;
+    --g-liquid-surface: #ffffff;
+    --g-liquid-tonal-1: #f3f6fc;
+    --g-liquid-tonal-2: #e9eef6;
+    --g-liquid-tonal-3: #dde5f0;
+    --g-liquid-selected-bg: #d3e3fd;
+    --g-liquid-selected-ink: #041e49;
+    --g-liquid-modal-bg: #ffffff;
+  }
+}
+
+body {
+  background: var(--g-liquid-bg);
+}
+
+/* 1. Ultra-Compact Single-Row Borderless Top Header */
+.g-header.is-v45-topbar {
+  background: var(--g-liquid-bg);
+  border-bottom: none;
+  padding: 6px 10px 4px;
+  gap: 0;
+}
+
+.g-header.is-v45-topbar .g-header-top {
+  gap: 6px;
+  min-height: 34px;
+}
+
+.g-header.is-v45-topbar .g-brand {
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.g-ver-pill.is-sparkle-trigger {
+  position: relative;
+  padding: 0;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.g-ver-pill.is-sparkle-trigger:hover {
+  background: var(--g-liquid-tonal-2);
+}
+
+.g-ver-pill.is-sparkle-trigger .g-ver-dot {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+}
+
+.g-seg-tabs.is-compact-seg {
+  margin: 0;
+  padding: 2px;
+  background: var(--g-liquid-tonal-1);
+  border: none;
+  border-radius: 999px;
+  gap: 2px;
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+}
+
+.g-seg-tabs.is-compact-seg .g-seg-tab {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  gap: 4px;
+  background: transparent;
+  color: var(--g-muted);
+  white-space: nowrap;
+}
+
+.g-seg-tabs.is-compact-seg .g-seg-tab.is-active {
+  background: var(--g-liquid-surface);
+  color: var(--g-text);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+.g-seg-tabs.is-compact-seg .g-tab-badge {
+  font-size: 9.5px;
+  padding: 0 4px;
+  min-width: 14px;
+  height: 15px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+}
+
+.g-header.is-v45-topbar .g-header-actions {
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.g-header.is-v45-topbar .g-icon-action-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.g-header.is-v45-topbar .g-icon-action-btn:hover {
+  background: var(--g-liquid-tonal-2);
+}
+
+.g-top-icon-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: #fdd663;
+}
+
+/* 2. Stacked 1:1 Square Panels with Whitespace Separation */
+#panel-watch.is-v45-split {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 10px 12px;
+  background: var(--g-liquid-bg);
+}
+
+#panel-watch.is-v45-split[hidden] {
+  display: none;
+}
+
+.g-square-panel {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: var(--g-liquid-surface);
+  border: none;
+  border-radius: 20px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 3. Upper Square Panel: 2-Line Search + Fixed Filter Shelf + Borderless Pill List */
+.g-upper-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 4px;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.g-upper-header .g-watch-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+}
+
+.g-upper-header .g-watch-search-bar.is-inline {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: none;
+  background: var(--g-liquid-tonal-2);
+  box-shadow: none;
+}
+
+.g-upper-header .g-watch-search-bar.is-inline:focus-within {
+  background: var(--g-liquid-tonal-3);
+  border: none;
+  box-shadow: none;
+}
+
+.g-upper-header .g-obj-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--g-muted);
+}
+
+.g-upper-header .g-obj-icon-btn:hover {
+  background: var(--g-liquid-tonal-2);
+  color: var(--g-text);
+}
+
+.g-upper-header .g-obj-icon-btn.is-active {
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+  border: none;
+}
+
+.g-upper-header .g-obj-active-dot {
+  border: none;
+  top: 5px;
+  right: 5px;
+}
+
+/* Fixed 24px 2nd-line filter shelf -> 0px layout shift! */
+.g-active-filters.is-fixed-shelf {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  height: 24px;
+  min-height: 24px;
+  max-height: 24px;
+  padding: 0 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.g-active-filters.is-fixed-shelf::-webkit-scrollbar {
+  display: none;
+}
+
+.g-filter-shelf-quiet {
+  font-size: 11px;
+  color: var(--g-muted);
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
+.g-active-filters.is-fixed-shelf .g-active-filter-chip {
+  height: 22px;
+  padding: 0 6px 0 9px;
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.g-filter-reset-btn {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 10.5px;
+  font-family: inherit;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.g-filter-reset-btn:hover {
+  background: var(--g-liquid-tonal-1);
+  color: var(--g-text);
+}
+
+/* Upper Square Scrollable Task List */
+.g-square-panel.is-upper .g-grouped-container {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 10px;
+  gap: 4px;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row {
+  border: none !important;
+  border-radius: 999px !important;
+  background: transparent;
+  box-shadow: none !important;
+  padding: 0 10px;
+  min-height: 31px;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row::before {
+  display: none !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row:hover {
+  background: var(--g-liquid-tonal-1);
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-active,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-current-tab {
+  background: var(--g-liquid-selected-bg) !important;
+  color: var(--g-liquid-selected-ink) !important;
+}
+
+/* 4. Lower Square Panel: Embedded Detail Sheet + Capsule Subtabs (属性 / リンク / 使用状況) */
+.g-active-dock.is-always-open {
+  position: static !important;
+  inset: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  background: var(--g-liquid-surface) !important;
+}
+
+.g-active-dock-sheet.is-embedded-square {
+  position: static !important;
+  display: flex !important;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  max-height: none !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.g-active-dock-sheet.is-embedded-square .g-dock-sheet-head {
+  padding: 12px 14px 6px;
+  border-bottom: none;
+  flex-shrink: 0;
+}
+
+.g-active-dock-sheet.is-embedded-square .g-dock-quick-btn {
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-1);
+  padding: 0 9px;
+  height: 24px;
+}
+
+.g-active-dock-sheet.is-embedded-square .g-dock-quick-btn:hover {
+  background: var(--g-liquid-tonal-2);
+}
+
+.g-active-dock-sheet.is-embedded-square .g-dock-quick-btn[aria-pressed="true"] {
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+  border: none;
+}
+
+.g-lower-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin: 2px 12px 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-1);
+  flex-shrink: 0;
+}
+
+.g-subtab-btn {
+  flex: 1;
+  height: 24px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.g-subtab-btn:hover {
+  color: var(--g-text);
+}
+
+.g-subtab-btn.is-active {
+  background: var(--g-liquid-tonal-3);
+  color: var(--g-text);
+}
+
+.g-lower-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 14px 14px;
+}
+
+.g-dock-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.g-dock-pane[hidden] {
+  display: none;
+}
+
+/* Liquid Borderless Controls Inside Lower Square */
+.g-square-panel.is-lower .g-chip-btn,
+.g-square-panel.is-lower .g-meta-tag-remove,
+.g-square-panel.is-lower .g-mini-btn {
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-1);
+}
+
+.g-square-panel.is-lower .g-chip-btn:hover,
+.g-square-panel.is-lower .g-mini-btn:hover {
+  background: var(--g-liquid-tonal-2);
+}
+
+.g-square-panel.is-lower .g-chip-btn.is-active,
+.g-square-panel.is-lower .g-meta-tag-remove {
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+}
+
+.g-square-panel.is-lower .g-meta-tag-form input {
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-1);
+  padding: 0 12px;
+  height: 30px;
+}
+
+.g-square-panel.is-lower .g-meta-tag-form input:focus {
+  background: var(--g-liquid-tonal-2);
+  outline: none;
+}
+
+.g-square-panel.is-lower .g-meta-link-row,
+.g-square-panel.is-lower .g-kpi-card,
+.g-square-panel.is-lower .g-usage-strip,
+.g-square-panel.is-lower .g-usage-box,
+.g-square-panel.is-lower .g-missing-row {
+  border: none !important;
+  border-radius: 14px !important;
+  background: var(--g-liquid-tonal-1) !important;
+}
+
+.g-square-panel.is-lower .g-usage-panel.is-inline-lower {
+  border: none;
+  background: transparent;
+  padding: 6px 0 0;
+  margin: 0;
+  box-shadow: none;
+}
+
+.g-square-panel.is-lower .g-usage-wrap.is-in-lower {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+
+/* Soft Borderless Object Modals (Hover-triggered Projects & Tags) */
+.g-modal-backdrop {
+  backdrop-filter: blur(4px);
+}
+
+.g-obj-modal,
+.g-project-modal {
+  background: var(--g-liquid-modal-bg);
+  border: none;
+  border-radius: 20px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.52);
+}
+
+.g-obj-modal-search {
+  border: none;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-2);
+  padding: 0 12px;
+}
+
+.g-obj-row {
+  border: none;
+  border-radius: 999px;
+  padding: 0 12px;
+}
+
+.g-obj-row.is-selected {
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+}
+
+
+/* =====================================================================
+ * v4.5.1: Fix Square Panel Internal Scroll & Prevent Row Squashing
+ * ===================================================================== */
+.g-square-panel {
+  flex: 0 0 auto;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Upper square scrollable viewport: MUST be block (not grid/flex) so rows never squash */
+.g-square-panel.is-upper .g-grouped-container {
+  display: block !important;
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  height: 0;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
+  padding: 4px 8px 14px !important;
+}
+
+.g-square-panel.is-upper .g-task-group {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.g-square-panel.is-upper .g-pill-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  height: auto !important;
+  overflow: visible !important;
+}
+
+.g-square-panel.is-upper .g-conv-item,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row {
+  flex: 0 0 auto !important;
+  height: auto !important;
+  min-height: 32px !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 30px !important;
+  height: auto !important;
+}
+
+/* Lower square scrollable viewport */
+.g-active-dock-sheet.is-embedded-square {
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  height: 100% !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+}
+
+.g-square-panel.is-lower .g-lower-body {
+  display: block !important;
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  height: 0;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
+  padding: 8px 14px 16px !important;
+}
+
+.g-square-panel.is-lower .g-dock-pane {
+  height: auto;
+}
+
+/* Clean focus ring on circular object icon buttons */
+.g-upper-header .g-obj-icon-btn:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+.g-upper-header .g-obj-icon-btn:focus-visible {
+  outline: 2px solid var(--g-accent);
+  outline-offset: 1px;
+}
+
+
+/* =====================================================================
+ * v4.6.0: Lower Panel Related Tasks + Hide Compat Dock/Subtag Bars
+ * ===================================================================== */
+.g-active-dock-bar[hidden],
+#watch-subtag-bar[hidden] {
+  display: none !important;
+}
+
+.g-lower-subtabs {
+  gap: 2px;
+}
+
+.g-subtab-btn {
+  font-size: 11.5px;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
+.g-related-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 6px;
+}
+
+.g-related-ctx-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.g-related-ctx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-1);
+  color: var(--g-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.g-related-ctx-chip.is-project {
+  background: var(--g-liquid-selected-bg);
+  color: var(--g-liquid-selected-ink);
+  font-weight: 600;
+}
+
+.g-related-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.g-related-group-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--g-text-muted);
+  padding: 6px 8px 2px;
+}
+
+.g-related-group-label:first-child {
+  padding-top: 0;
+}
+
+.g-related-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--g-text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.g-related-row:hover {
+  background: var(--g-liquid-tonal-1);
+}
+
+.g-related-row.is-opening {
+  opacity: 0.6;
+}
+
+.g-related-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.g-related-reason-chip {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--g-liquid-tonal-2);
+  color: var(--g-text-muted);
+  font-size: 10.5px;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g-related-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 4px;
+}
+
+
+/* =====================================================================
+ * v4.8.0: Task Typography & Readability Overhaul (小 / 標準 / 大 + 2行表示)
+ * ===================================================================== */
+
+/* Fix unintended persistent blue focus ring on topbar circular icon buttons */
+.g-header.is-v45-topbar .g-icon-action-btn:focus:not(:focus-visible),
+.g-top-seg-btn:focus:not(:focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.g-header.is-v45-topbar .g-icon-action-btn:focus-visible {
+  outline: 2px solid var(--g-accent);
+  outline-offset: 1px;
+}
+
+/* Search bar & filter shelf legibility */
+.g-upper-header .g-watch-search-bar.is-inline input {
+  font-size: 13.5px;
+}
+
+.g-filter-shelf-quiet {
+  font-size: 12px;
+  opacity: 0.82;
+}
+
+.g-active-filters.is-fixed-shelf .g-active-filter-chip {
+  font-size: 11.5px;
+}
+
+/* Upper panel task rows: Standard (14px) default */
+.g-square-panel.is-upper .g-pill-list {
+  gap: 3px !important;
+}
+
+.g-square-panel.is-upper .g-conv-item,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row {
+  min-height: 36px !important;
+  padding: 0 11px;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 36px !important;
+  gap: 7px;
+}
+
+.g-dense-main-row .g-conv-btn {
+  gap: 7px;
+  padding: 6px 0;
+}
+
+.g-dense-proj-dot {
+  width: 7.5px;
+  height: 7.5px;
+}
+
+.g-dense-pin {
+  width: 14px;
+  height: 14px;
+}
+
+.g-dense-pin svg {
+  width: 13px;
+  height: 13px;
+}
+
+.g-dense-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.42;
+  letter-spacing: 0.01em;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-active,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-current-tab {
+  border-radius: 16px !important;
+}
+
+/* Active / currently open task automatically expands up to 2 lines so full context is readable */
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-active .g-dense-title,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-current-tab .g-dense-title {
+  font-weight: 650;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Compact right-side badges to maximize title width */
+.g-pure-count-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Lower panel typography upgrade */
+.g-dock-sheet-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.g-subtab-btn {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.g-related-row {
+  min-height: 35px;
+  padding: 6px 11px;
+  font-size: 13.5px;
+}
+
+.g-related-title {
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.g-related-group-label {
+  font-size: 11.5px;
+}
+
+.g-square-panel.is-lower .g-chip-btn,
+.g-square-panel.is-lower .g-meta-tag-remove,
+.g-square-panel.is-lower .g-mini-btn {
+  font-size: 12.5px;
+}
+
+.g-meta-deep-preview {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* Option: 2-Line Title Wrap Mode (↵ 2行表示) */
+#panel-watch.is-wrap-titles .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row,
+#panel-watch.is-wrap-titles .g-related-row {
+  border-radius: 14px !important;
+}
+
+#panel-watch.is-wrap-titles .g-dense-title,
+#panel-watch.is-wrap-titles .g-related-title {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Option: Large Font Scale (A+ 大: 15.5px) */
+#panel-watch.is-font-large .g-square-panel.is-upper .g-conv-item,
+#panel-watch.is-font-large .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row,
+#panel-watch.is-font-large .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 40px !important;
+}
+
+#panel-watch.is-font-large .g-dense-title {
+  font-size: 15.5px;
+  line-height: 1.45;
+}
+
+#panel-watch.is-font-large .g-dock-sheet-title {
+  font-size: 15.5px;
+}
+
+#panel-watch.is-font-large .g-related-row,
+#panel-watch.is-font-large .g-related-title {
+  font-size: 14.5px;
+  min-height: 38px;
+}
+
+#panel-watch.is-font-large .g-subtab-btn,
+#panel-watch.is-font-large .g-square-panel.is-lower .g-chip-btn,
+#panel-watch.is-font-large .g-meta-deep-preview {
+  font-size: 13px;
+}
+
+/* Option: Compact Font Scale (A- 小: 12.5px) */
+#panel-watch.is-ultra-compact .g-square-panel.is-upper .g-conv-item,
+#panel-watch.is-ultra-compact .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row,
+#panel-watch.is-ultra-compact .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row {
+  min-height: 31px !important;
+}
+
+#panel-watch.is-ultra-compact .g-dense-title {
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+
+#panel-watch.is-ultra-compact .g-related-row,
+#panel-watch.is-ultra-compact .g-related-title {
+  font-size: 12.5px;
+  min-height: 31px;
+}
+
+/* ==================== v4.11.0: Conversation Archive & Delete Sync UI ==================== */
+.g-watch-top-bar {
+  gap: 4px;
+}
+
+.g-obj-icon-btn {
+  width: 28px;
+}
+
+.g-row-hover-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.g-conv-pill:hover .g-row-hover-actions,
+.g-conv-pill:focus-within .g-row-hover-actions {
+  display: inline-flex;
+}
+
+.g-row-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--g-muted);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.g-row-action-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.g-row-action-btn:hover {
+  background: color-mix(in srgb, var(--g-text) 10%, transparent);
+  color: var(--g-text);
+}
+
+.g-row-action-btn.is-danger:hover {
+  background: color-mix(in srgb, #ef4444 16%, transparent);
+  color: #ef4444;
+}
+
+.g-conv-pill.is-archived-row .g-dense-title {
+  opacity: 0.88;
+}
+
+.g-dock-quick-btn.is-icon-only {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  padding: 0;
+}
+
+.g-dock-quick-btn[aria-pressed="true"] {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: color-mix(in srgb, var(--g-accent) 45%, transparent);
+}
+
+.g-dock-manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.g-danger-mini-btn {
+  color: color-mix(in srgb, #ef4444 85%, var(--g-text));
+  border-color: color-mix(in srgb, #ef4444 28%, var(--g-border));
+}
+
+.g-danger-mini-btn:hover {
+  background: color-mix(in srgb, #ef4444 12%, transparent);
+  border-color: color-mix(in srgb, #ef4444 48%, var(--g-border));
+}
+
+.g-meta-head-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.g-filter-shelf-quiet-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+}
+
+.g-filter-shelf-archive-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--g-text) 6%, transparent);
+  color: var(--g-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.g-filter-shelf-archive-link:hover {
+  background: color-mix(in srgb, var(--g-accent) 14%, transparent);
+  color: var(--g-text);
+}
+
+.g-feedback-undo-btn {
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--g-accent) 40%, var(--g-border));
+  background: transparent;
+  color: var(--g-accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.g-feedback-undo-btn:hover {
+  background: color-mix(in srgb, var(--g-accent) 14%, transparent);
+}
+
+.g-archived-search-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--g-border);
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.g-archived-search-hint:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+/* =====================================================================
+   v4.13.0: Title-Left Pin Consolidation, Strict Vertical Title Alignment,
+            and Unified Multi-Select AND Attribute Filtering
+   ===================================================================== */
+
+.g-dense-pin-btn {
+  width: 20px;
+  height: 22px;
+  flex: 0 0 20px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--g-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.24;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.g-dense-pin-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+.g-conv-pill.is-dense-row:hover .g-dense-pin-btn:not(.is-pinned) {
+  opacity: 0.56;
+}
+
+.g-dense-pin-btn:hover {
+  opacity: 1 !important;
+  color: var(--g-accent);
+  background: color-mix(in srgb, var(--g-accent) 12%, transparent);
+}
+
+.g-dense-pin-btn.is-pinned {
+  opacity: 1;
+  color: var(--g-accent);
+}
+
+.g-dense-pin-btn.is-pinned:hover {
+  background: color-mix(in srgb, var(--g-accent) 16%, transparent);
+}
+
+.g-dense-pin-btn.is-syncing {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.g-dense-pin-btn:focus-visible {
+  outline: 1.5px solid var(--g-accent);
+  outline-offset: 1px;
+  opacity: 1;
+}
+
+/* Fixed-width transparent placeholder so title start X-coordinate never shifts */
+.g-dense-proj-dot.is-empty {
+  visibility: hidden;
+  background: transparent !important;
+}
+
+/* Unified clickable attribute filter pills (category, auto-tags, related context) */
+.g-attr-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface-2, rgba(255, 255, 255, 0.04));
+  color: var(--g-text);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.g-attr-filter-pill:hover {
+  border-color: color-mix(in srgb, var(--g-accent) 55%, var(--g-border));
+  background: color-mix(in srgb, var(--g-accent) 10%, transparent);
+}
+
+.g-attr-filter-pill.is-filter-active,
+.g-related-ctx-chip.is-clickable.is-filter-active {
+  background: var(--g-pill-bg);
+  color: var(--g-pill-text);
+  border-color: color-mix(in srgb, var(--g-accent) 55%, transparent);
+  font-weight: 600;
+}
+
+.g-related-ctx-chip.is-clickable {
+  cursor: pointer;
+  border: 1px solid var(--g-border);
+  font-family: inherit;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.g-related-ctx-chip.is-clickable:hover {
+  border-color: color-mix(in srgb, var(--g-accent) 55%, var(--g-border));
+  background: color-mix(in srgb, var(--g-accent) 12%, transparent);
+}
+
+/* Split custom tag chip: body = filter toggle, × = delete */
+.g-meta-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface-2, rgba(255, 255, 255, 0.04));
+  overflow: hidden;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.g-meta-tag-chip.is-filter-active {
+  background: var(--g-pill-bg);
+  border-color: color-mix(in srgb, var(--g-accent) 55%, transparent);
+}
+
+.g-meta-tag-filter-btn {
+  border: none;
+  background: transparent;
+  color: var(--g-text);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 6px 3px 9px;
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.g-meta-tag-chip.is-filter-active .g-meta-tag-filter-btn {
+  color: var(--g-pill-text);
+  font-weight: 600;
+}
+
+.g-meta-tag-filter-btn:hover {
+  background: color-mix(in srgb, var(--g-accent) 10%, transparent);
+}
+
+.g-meta-tag-x-btn {
+  border: none;
+  border-left: 1px solid color-mix(in srgb, var(--g-border) 70%, transparent);
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 11px;
+  padding: 3px 7px 3px 6px;
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.g-meta-tag-x-btn:hover {
+  color: #ef4444;
+  background: color-mix(in srgb, #ef4444 12%, transparent);
+}
+
+/* Split detected resource link row: left = filter toggle, right = open / copy */
+.g-meta-link-item.is-split {
+  display: flex;
+  align-items: stretch;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.g-meta-link-item.is-split.is-filter-active {
+  background: var(--g-pill-bg);
+  border-color: color-mix(in srgb, var(--g-accent) 55%, transparent);
+}
+
+.g-meta-link-filter-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-size: inherit;
+  font-family: inherit;
+}
+
+.g-meta-link-filter-btn:hover {
+  background: color-mix(in srgb, var(--g-accent) 10%, transparent);
+}
+
+.g-meta-link-item.is-split.is-filter-active .g-meta-link-filter-btn {
+  color: var(--g-pill-text);
+  font-weight: 600;
+}
+
+.g-meta-link-ext-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 9px;
+  border: none;
+  border-left: 1px solid var(--g-border);
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.g-meta-link-ext-btn:hover {
+  background: color-mix(in srgb, var(--g-accent) 12%, transparent);
+  color: var(--g-text);
+}
+
+.g-active-filter-label.is-static {
+  cursor: default;
+}
+
+/* =====================================================================
+   v4.14.0: Unified Upper/Lower Panel Padding & Task Row Parity,
+            Attribute Tab Larger Headings + Icon Actions, Related Grouping
+   ===================================================================== */
+
+/* Align horizontal padding across upper & lower square panels (tighter upper panel) */
+.g-square-panel.is-upper .g-upper-header {
+  padding-left: 10px !important;
+  padding-right: 10px !important;
+}
+
+.g-square-panel.is-upper .g-grouped-container {
+  padding: 4px 10px 14px !important;
+}
+
+.g-square-panel.is-lower .g-dock-sheet-head {
+  padding-left: 10px !important;
+  padding-right: 10px !important;
+}
+
+.g-square-panel.is-lower .g-lower-subtabs {
+  margin-left: 10px !important;
+  margin-right: 10px !important;
+}
+
+.g-square-panel.is-lower .g-lower-body {
+  padding: 8px 10px 14px !important;
+}
+
+/* Remove double horizontal padding on upper task items & match lower related rows */
+.g-square-panel.is-upper .g-conv-item {
+  padding: 0 !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row,
+.g-square-panel.is-lower .g-conv-pill.is-dense-row.is-pure-row.is-related-unified {
+  min-height: 34px !important;
+  padding: 0 6px !important;
+  border-radius: 9px !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row .g-dense-main-row,
+.g-square-panel.is-lower .g-conv-pill.is-dense-row.is-pure-row.is-related-unified .g-dense-main-row {
+  min-height: 34px !important;
+  gap: 6px !important;
+}
+
+.g-square-panel.is-lower .g-conv-pill.is-dense-row.is-pure-row.is-related-unified:hover {
+  background: color-mix(in srgb, var(--g-text) 6%, transparent);
+}
+
+/* Attribute tab: larger, clearer headings & unified Filter + Add icon buttons */
+.g-attr-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.g-attr-section + .g-attr-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--g-border) 75%, transparent);
+}
+
+.g-attr-section-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--g-text);
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+}
+
+.g-attr-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.g-attr-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--g-border);
+  background: color-mix(in srgb, var(--g-text) 5%, transparent);
+  color: var(--g-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.g-attr-icon-btn:hover {
+  background: color-mix(in srgb, var(--g-text) 10%, transparent);
+  border-color: color-mix(in srgb, var(--g-accent) 45%, var(--g-border));
+  color: var(--g-text);
+}
+
+.g-attr-icon-btn.is-active,
+.g-attr-icon-btn[aria-pressed="true"] {
+  background: var(--g-pill-bg);
+  border-color: color-mix(in srgb, var(--g-accent) 55%, transparent);
+  color: var(--g-accent);
+}
+
+.g-inline-attr-form {
+  margin-top: 4px;
+  padding: 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--g-text) 4%, transparent);
+  border: 1px solid var(--g-border);
+}
+
+.g-inline-attr-form[hidden] {
+  display: none !important;
+}
+
+/* Related tab: clean relationship group headers & color-coded reason badges */
+.g-related-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.g-related-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 6px 4px;
+}
+
+.g-related-group-head:first-child {
+  padding-top: 2px;
+}
+
+.g-related-group-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--g-muted);
+}
+
+.g-related-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--g-text) 7%, transparent);
+  border: 1px solid var(--g-border);
+  color: var(--g-text);
+}
+
+.g-related-group-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--g-muted);
+}
+
+.g-related-reason-chip.is-tag {
+  background: color-mix(in srgb, var(--g-accent) 14%, transparent);
+  color: var(--g-accent);
+  border: 1px solid color-mix(in srgb, var(--g-accent) 30%, transparent);
+}
+
+.g-related-reason-chip.is-repo {
+  background: color-mix(in srgb, #34d399 14%, transparent);
+  color: #6ee7b7;
+  border: 1px solid color-mix(in srgb, #34d399 30%, transparent);
+}
+
+/* =====================================================================
+   v4.17.0: Status-First Unclippable Task Row Layout & Pulse Animation Stage
+   ===================================================================== */
+
+/* Eliminate implicit auto-track CSS Grid min-content expansion on task items */
+.g-conv-item {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.g-conv-pill.is-dense-row,
+.g-conv-pill.is-dense-row.is-pure-row,
+.g-square-panel.is-lower .g-conv-pill.is-dense-row.is-pure-row.is-related-unified {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.g-dense-main-row {
+  display: flex !important;
+  align-items: center !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+/* Flex button shrinks cleanly (width: 0 + flex: 1 1 0%) so right badges stay inside row */
+.g-dense-main-row > .g-conv-btn {
+  flex: 1 1 0% !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  overflow: hidden !important;
+  box-sizing: border-box !important;
+}
+
+/* Title always yields horizontal space to right-side status icons & badges */
+.g-dense-main-row .g-dense-title {
+  flex: 1 1 0% !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-active .g-dense-title,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row.is-current-tab .g-dense-title,
+#panel-watch.is-wrap-titles .g-dense-title {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Dedicated right-side status cluster: NEVER shrinks, NEVER clips animations */
+.g-dense-status-cluster {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 5px !important;
+  margin-left: auto !important;
+  padding: 2px 3px 2px 4px !important;
+  overflow: visible !important;
+  white-space: nowrap !important;
+}
+
+.g-dense-status-cluster > *,
+.g-related-reason-chip,
+.g-row-hover-actions {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
+}
+
+.g-related-reason-chip {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Reserved 14x14 stage so running pulse animation & halo never clip against row bounds */
+.g-native-badge.is-running,
+.g-native-badge.is-unread {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.g-native-badge.is-running {
+  font-size: 9px;
+  text-shadow: 0 0 6px color-mix(in srgb, var(--g-accent) 65%, transparent);
+  animation: gNativePulse 1.35s ease-in-out infinite;
+}
+
+/* Lower dock header: ensure long active task titles never push or clip Turbo/Archive pills */
+.g-dock-sheet-head {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.g-dock-sheet-title-wrap {
+  flex: 1 1 0% !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+}
+
+.g-dock-sheet-title {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g-dock-sheet-actions {
+  flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

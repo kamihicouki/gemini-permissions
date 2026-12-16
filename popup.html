@@ -8,23 +8,47 @@
   <script src="popup.js" defer></script>
 </head>
 <body>
-  <header class="g-header">
+  <header class="g-header is-v45-topbar">
     <div class="g-header-top">
       <div class="g-brand">
-        <svg class="g-sparkle" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
-        </svg>
-        <h1>Gemini Gravity</h1>
-        <button id="dev-version-pill" type="button" class="g-ver-pill is-static" aria-expanded="false" aria-controls="dev-popover" data-tip-title="バージョンと自動更新設定" data-tip-sub="クリックしてローカルビルドの自動更新を確認">
+        <button id="dev-version-pill" type="button" class="g-ver-pill is-static is-sparkle-trigger" aria-expanded="false" aria-controls="dev-popover" data-tip-title="Gemini Gravity バージョンと自動更新" data-tip-sub="クリックしてビルド状態・自動更新を確認">
+          <svg class="g-sparkle" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
+          </svg>
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label">v4.1.1</span>
+          <span id="dev-version-label" class="g-sr-only">v4.18.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
         </button>
+        <h1 class="g-sr-only">Gemini Gravity</h1>
+
+        <!-- v4.11.0: コンパクト1行セグメント切替（タスク / 状態 / 履歴） -->
+        <div class="g-seg-tabs g-seg-tabs-3 is-compact-seg" role="tablist" aria-label="表示切替">
+          <button id="tab-watch" type="button" role="tab" aria-selected="true" class="g-seg-tab is-active">
+            <span data-i18n="tabWatch">タスク</span>
+            <span id="tab-watch-badge" class="g-tab-badge">0</span>
+          </button>
+          <button id="tab-dashboard" type="button" role="tab" aria-selected="false" class="g-seg-tab">
+            <span data-i18n="tabDashboard">状態</span>
+            <span id="tab-dashboard-badge" class="g-tab-badge">1</span>
+          </button>
+          <button id="tab-logs" type="button" role="tab" aria-selected="false" class="g-seg-tab">
+            <span data-i18n="tabLogs">履歴</span>
+            <span id="tab-logs-badge" class="g-tab-badge">0</span>
+          </button>
+        </div>
       </div>
 
       <div class="g-header-actions">
+        <button id="watch-bg-open-icon-btn" type="button" class="g-icon-action-btn" hidden aria-label="タブ外の監視中タスクを裏で開く" data-tip-title="監視中タスクを裏で開く" data-tip-sub="タブ外の監視中タスクをバックグラウンドタブで開きます">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+            <polyline points="15 3 21 3 21 9"/>
+            <line x1="10" y1="14" x2="21" y2="3"/>
+          </svg>
+          <span id="watch-bg-open-badge" class="g-top-icon-badge" aria-hidden="true"></span>
+        </button>
         <button id="switch-agy-panel-btn" type="button" class="g-icon-action-btn" aria-label="Antigravity Remote Control へ切替" data-tip-title="Antigravity 公式パネルへ切替" data-tip-sub="Antigravity Remote Control へ切替 (⌥⇧G でいつでも往復)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2.5"/>
@@ -55,7 +79,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.1.1</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.18.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -77,22 +101,6 @@
           <span>今すぐ更新を確認</span>
         </button>
       </div>
-    </div>
-
-    <!-- v4.1.1: 3セグメントタブ（タスク / 状態 / 履歴）＋AGY＆設定はヘッダーアイコンへ集約 -->
-    <div class="g-seg-tabs g-seg-tabs-3" role="tablist" aria-label="表示切替">
-      <button id="tab-watch" type="button" role="tab" aria-selected="true" class="g-seg-tab is-active">
-        <span data-i18n="tabWatch">タスク</span>
-        <span id="tab-watch-badge" class="g-tab-badge">0</span>
-      </button>
-      <button id="tab-dashboard" type="button" role="tab" aria-selected="false" class="g-seg-tab">
-        <span data-i18n="tabDashboard">状態</span>
-        <span id="tab-dashboard-badge" class="g-tab-badge">1</span>
-      </button>
-      <button id="tab-logs" type="button" role="tab" aria-selected="false" class="g-seg-tab">
-        <span data-i18n="tabLogs">履歴</span>
-        <span id="tab-logs-badge" class="g-tab-badge">0</span>
-      </button>
     </div>
   </header>
 
@@ -116,156 +124,308 @@
       <p id="gd-toast" class="gd-toast" role="status" hidden></p>
     </section>
 
-    <!-- ==================== 1. 監視タブ（案3ベース ＋ 案1使用状況ストリップ） ==================== -->
-    <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="g-tab-panel">
-      <!-- 案1: スリム使用状況ストリップ（上限時はアンバー警告＋カウントダウン） -->
-      <div id="usage-wrap" class="g-usage-wrap">
-        <button id="usage-strip" type="button" class="g-usage-strip" aria-expanded="false" aria-controls="usage-panel">
-          <div class="g-usage-strip-main">
-            <div class="g-usage-strip-top">
-              <span id="usage-strip-dot" class="g-usage-dot is-ok" aria-hidden="true"></span>
-              <span id="usage-strip-text" class="g-usage-strip-text">稼働中 · 本日 0回</span>
-            </div>
-            <div id="usage-strip-sub" class="g-usage-strip-sub" hidden></div>
-          </div>
-          <span class="g-usage-strip-act">
-            <span id="usage-strip-act-label" data-i18n="usageBtn">使用状況</span>
-            <svg class="g-usage-chev" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
-            </svg>
-          </span>
-        </button>
-
-        <section id="usage-panel" class="g-usage-panel" aria-label="使用状況" hidden>
-          <div class="g-usage-panel-head">
-            <span class="g-usage-panel-title" data-i18n="usageBtn">使用状況</span>
-            <button id="open-gemini-usage" type="button" class="g-usage-link-btn" data-i18n="openGeminiUsage">Gemini の「使用状況」を開く ↗</button>
-          </div>
-
-          <div id="usage-limit-banner" class="g-usage-limit-box" hidden>
-            <div class="g-usage-limit-head">
-              <span id="usage-limit-title" class="g-usage-limit-title"></span>
-              <button id="quota-check-now" type="button" class="g-mini-btn">今すぐ確認</button>
-            </div>
-            <div id="usage-limit-countdown" class="g-usage-limit-countdown"></div>
-            <div class="g-usage-progress-track">
-              <div id="usage-limit-progress" class="g-usage-progress-fill" style="width: 0%"></div>
-            </div>
-          </div>
-
-          <div class="g-usage-kpis">
-            <div class="g-kpi-card">
-              <span class="g-kpi-label" data-i18n="kpiLastHour">直近 1 時間</span>
-              <span id="kpi-last-hour" class="g-kpi-value">0</span>
-            </div>
-            <div class="g-kpi-card">
-              <span class="g-kpi-label" data-i18n="kpiToday">本日の承認</span>
-              <span id="kpi-today" class="g-kpi-value">0</span>
-            </div>
-            <div class="g-kpi-card">
-              <span class="g-kpi-label" data-i18n="kpiPace">稼働ペース</span>
-              <span id="kpi-pace" class="g-kpi-value">0/h</span>
-            </div>
-          </div>
-
-          <div id="usage-breakdown-box" class="g-usage-box" hidden>
-            <div class="g-usage-box-title">本日の会話別内訳</div>
-            <div id="usage-breakdown-list" class="g-breakdown-list"></div>
-          </div>
-        </section>
-      </div>
-
-      <!-- 未登録の会話を開いている時だけ表示するクイック追加カード（重複排除） -->
+    <!-- ==================== 1. タスクタブ（v4.11.0: 上下正方形2分割 リキッドサーフェス） ==================== -->
+    <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="g-tab-panel is-v45-split">
+      <!-- 未登録の会話を開いている時だけ表示するクイック追加カード -->
       <div id="auto-approval-add-card" class="g-add-card" hidden>
         <div id="auto-approval-current-row" class="g-current-row"></div>
       </div>
 
       <p id="auto-approval-feedback" class="g-feedback" role="status"></p>
 
-      <!-- v2.14.2: 1ピル集約タスク整理ツールバー -->
-      <div class="g-watch-toolbar" role="toolbar" aria-label="タスク表示操作">
-        <button id="watch-view-pill" type="button" class="g-view-pill" aria-expanded="false" aria-controls="watch-view-popover" title="グルーピングと並び替え">
-          <span id="watch-view-pill-label">自動カテゴリ · 最新順</span>
-          <svg class="g-usage-chev" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
-          </svg>
+      <!-- 上段正方形パネル: 検索バー(1行目)＋フィルタ棚(2行目固定高)＋高密度タスク一覧 -->
+      <section id="watch-upper-square" class="g-square-panel is-upper" aria-label="タスク一覧パネル">
+        <div class="g-upper-header">
+          <div class="g-watch-top-bar" role="toolbar" aria-label="検索とオブジェクト切替">
+            <div class="g-watch-search-bar is-inline" role="search" aria-label="タスクをフィルタ">
+              <svg class="g-search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.5"/>
+                <line x1="13.2" y1="13.2" x2="17" y2="17"/>
+              </svg>
+              <input id="watch-filter-query" type="search" autocomplete="off" spellcheck="false" placeholder="タスクを検索…" aria-label="タスクを検索">
+              <span id="watch-filter-count" class="g-search-count" hidden></span>
+              <button id="watch-filter-clear" type="button" class="g-search-clear" aria-label="検索をクリア" title="検索をクリア" hidden>×</button>
+            </div>
+
+            <button id="watch-projects-modal-btn" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-label="プロジェクト一覧">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+              </svg>
+              <span id="watch-projects-btn-dot" class="g-obj-active-dot" hidden></span>
+            </button>
+
+            <button id="watch-tags-modal-btn" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-label="タグ一覧">
+              <span id="watch-tag-filter-label">#</span>
+            </button>
+
+            <button id="watch-turbo-filter-toggle" type="button" class="g-obj-icon-btn" aria-pressed="false" data-tip-title="Turbo 監視中のみ表示" data-tip-sub="自動承認が有効なタスクだけに絞り込みます">⚡</button>
+
+            <button id="watch-archive-filter-toggle" type="button" class="g-obj-icon-btn" aria-pressed="false" aria-label="アーカイブ済みを表示" data-tip-title="アーカイブ済みを表示" data-tip-sub="アーカイブした会話一覧と通常一覧を切り替え">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="5" rx="1"/>
+                <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/>
+                <path d="M10 13h4"/>
+              </svg>
+              <span id="watch-archive-btn-dot" class="g-obj-active-dot" hidden></span>
+            </button>
+
+            <button id="watch-view-pill" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="watch-view-popover" data-tip-title="表示・並び替え・同期" data-tip-sub="文字サイズ・並び順・グルーピング・同期を開きます">
+              <span id="watch-view-pill-label" hidden></span>
+              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                <line x1="3" y1="5" x2="17" y2="5"/><line x1="3" y1="10" x2="17" y2="10"/><line x1="3" y1="15" x2="17" y2="15"/>
+              </svg>
+            </button>
+          </div>
+
+          <!-- 2行目: 固定高フィルタ棚（検索入力幅を100%確保しつつ一覧の高さ不変・ピン留め/未分類は固定表示しない） -->
+          <div id="watch-active-filters" class="g-active-filters is-fixed-shelf" aria-label="有効なフィルタ条件"></div>
+        </div>
+
+        <!-- 検索演算子ショートカット（検索欄フォーカス時のみ） -->
+        <div id="watch-search-meta" class="g-search-meta-bar" hidden>
+          <span id="watch-search-engine-badge" class="g-search-engine-badge">SQLite FTS5</span>
+          <div class="g-search-op-chips" role="group" aria-label="検索演算子ショートカット">
+            <button type="button" class="g-op-chip" data-insert-op="has:code ">has:code</button>
+            <button type="button" class="g-op-chip" data-insert-op="role:user ">role:user</button>
+            <button type="button" class="g-op-chip" data-insert-op="pin:true ">pin:true</button>
+            <button type="button" class="g-op-chip" data-insert-op="is:archived ">is:archived</button>
+            <button type="button" class="g-op-chip" data-insert-op="repo:">repo:</button>
+            <button type="button" class="g-op-chip" data-insert-op="lang:">lang:</button>
+          </div>
+        </div>
+
+        <!-- 手動追加フォーム（メニュー内「＋ URL追加」押下で展開） -->
+        <form id="auto-approval-manual-form" class="g-manual-form g-manual-popover-form" hidden>
+          <input id="auto-approval-url" type="text" placeholder="https://gemini.google.com/app/...">
+          <div class="g-manual-row">
+            <input id="auto-approval-title" type="text" placeholder="表示名（省略可）">
+            <button id="auto-approval-add-submit" type="submit" class="g-accent-btn" data-i18n="addAndTurbo">追加</button>
+          </div>
+        </form>
+
+        <!-- 統一グルーピング描画コンテナ（ボーダーレス1行ピルリスト） -->
+        <div id="watch-grouped-container" class="g-grouped-container"></div>
+      </section>
+
+      <!-- 下段正方形パネル: 選択中タスクの詳細（属性 / リンク / 使用状況） -->
+      <section id="active-task-dock" class="g-square-panel is-lower g-active-dock is-always-open" aria-label="選択中タスク詳細パネル">
+        <div id="active-task-dock-sheet" class="g-active-dock-sheet is-embedded-square">
+          <div class="g-dock-sheet-head">
+            <div class="g-dock-sheet-title-wrap">
+              <span class="g-dock-live-dot" aria-hidden="true"></span>
+              <span id="dock-sheet-title" class="g-dock-sheet-title">タスクを選択してください</span>
+            </div>
+            <div class="g-dock-sheet-quick">
+              <button id="dock-sheet-turbo" type="button" class="g-dock-quick-btn" aria-pressed="false">⚡ Turbo</button>
+              <button id="dock-sheet-pin" type="button" class="g-dock-quick-btn" aria-pressed="false" hidden>📌 ピン</button>
+              <button id="dock-sheet-archive" type="button" class="g-dock-quick-btn is-icon-only" aria-pressed="false" aria-label="会話をアーカイブ" data-tip-title="会話をアーカイブ" data-tip-sub="通常一覧から隠してアーカイブへ移動">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="4" width="20" height="5" rx="1"/>
+                  <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/>
+                  <path d="M10 13h4"/>
+                </svg>
+              </button>
+              <button id="dock-sheet-close" type="button" class="g-dock-close-btn" aria-label="閉じる" hidden>▼</button>
+            </div>
+          </div>
+
+          <div class="g-lower-subtabs" role="tablist" aria-label="タスク詳細タブ">
+            <button id="dock-tab-btn-related" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="related">関連</button>
+            <button id="dock-tab-btn-meta" type="button" role="tab" aria-selected="true" class="g-subtab-btn is-active" data-dock-tab="meta">属性</button>
+            <button id="dock-tab-btn-links" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="links">リンク</button>
+            <button id="dock-tab-btn-usage" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="usage">使用状況</button>
+          </div>
+
+          <div class="g-lower-body">
+            <!-- Subtab 0: 関連タスク（同プロジェクト・共通タグ・同リポジトリ） -->
+            <div id="dock-pane-related" class="g-dock-pane" hidden>
+              <div id="dock-related-context" class="g-related-context" hidden></div>
+              <div id="dock-related-list" class="g-related-list"></div>
+            </div>
+
+            <!-- Subtab 1: 属性（デフォルト表示） -->
+            <div id="dock-pane-meta" class="g-dock-pane">
+              <div class="g-dock-section g-attr-section">
+                <div class="g-dock-section-head">
+                  <span class="g-attr-section-title">プロジェクト</span>
+                  <div class="g-attr-section-actions">
+                    <button id="dock-filter-project-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このプロジェクトで上段を絞り込み" data-tip-title="このプロジェクトで上段を絞り込み" data-tip-sub="選択中タスクのプロジェクトで上段一覧を絞り込み・解除します">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    </button>
+                    <button id="dock-new-project-btn" type="button" class="g-attr-icon-btn" aria-label="新規プロジェクトを追加" data-tip-title="新規プロジェクトを追加" data-tip-sub="プロジェクト名とカラーを指定して作成します">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="dock-project-chips" class="g-dock-chip-wrap"></div>
+              </div>
+
+              <div class="g-dock-section g-attr-section">
+                <div class="g-dock-section-head">
+                  <span class="g-attr-section-title">カテゴリ</span>
+                  <div class="g-attr-section-actions">
+                    <button id="dock-filter-category-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このカテゴリで上段を絞り込み" data-tip-title="このカテゴリで上段を絞り込み" data-tip-sub="選択中タスクのカテゴリで上段一覧を絞り込み・解除します">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    </button>
+                    <button id="dock-new-category-btn" type="button" class="g-attr-icon-btn" aria-expanded="false" aria-label="新規カテゴリを追加" data-tip-title="新規カテゴリを追加" data-tip-sub="カスタムカテゴリを追加してこのタスクへ割り当てます">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="dock-category-pills" class="g-meta-tags-list"></div>
+                <form id="dock-category-form" class="g-meta-tag-form g-inline-attr-form" hidden>
+                  <input id="dock-category-input" type="text" placeholder="カテゴリ名を追加（例: デザイン）" maxlength="24">
+                  <button type="submit" class="g-mini-btn">追加</button>
+                </form>
+              </div>
+
+              <div class="g-dock-section g-attr-section">
+                <div class="g-dock-section-head">
+                  <span class="g-attr-section-title">タグ</span>
+                  <div class="g-attr-section-actions">
+                    <button id="dock-filter-tag-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このタスクのタグで上段を絞り込み" data-tip-title="このタスクのタグで上段を絞り込み" data-tip-sub="付与済みタグをまとめて上段一覧の絞り込みへ適用・解除します">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    </button>
+                    <button id="dock-new-tag-btn" type="button" class="g-attr-icon-btn" aria-expanded="false" aria-label="新規タグを追加" data-tip-title="新規タグを追加" data-tip-sub="このタスクに新しいタグを追加します">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="dock-tags-list" class="g-meta-tags-list"></div>
+                <form id="dock-tag-form" class="g-meta-tag-form g-inline-attr-form" hidden>
+                  <input id="dock-tag-input" type="text" placeholder="タグ名を追加（例: release）" maxlength="24">
+                  <button type="submit" class="g-mini-btn">追加</button>
+                </form>
+              </div>
+
+              <div id="dock-deep-section" class="g-dock-section" hidden>
+                <div class="g-usage-box-title">会話サマリー</div>
+                <div id="dock-deep-body" class="g-meta-deep-body"></div>
+              </div>
+
+              <div id="dock-manage-section" class="g-dock-section">
+                <div class="g-usage-box-title">会話の整理</div>
+                <div class="g-dock-manage-actions">
+                  <button id="dock-meta-archive-btn" type="button" class="g-mini-btn">アーカイブに移動</button>
+                  <button id="dock-meta-remove-btn" type="button" class="g-mini-btn g-danger-mini-btn" data-tip-title="拡張の一覧から除外" data-tip-sub="削除済みの会話の残骸などをサイドバー一覧から消去します">一覧から除外</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subtab 2: リンク -->
+            <div id="dock-pane-links" class="g-dock-pane" hidden>
+              <div id="dock-links-section" class="g-dock-section">
+                <div id="dock-links-list" class="g-meta-links-list"></div>
+              </div>
+            </div>
+
+            <!-- Subtab 3: 使用状況（タスク一覧ヘッダーから移設） -->
+            <div id="dock-pane-usage" class="g-dock-pane" hidden>
+              <div id="usage-wrap" class="g-usage-wrap is-in-lower">
+                <button id="usage-strip" type="button" class="g-usage-strip" aria-expanded="true" aria-controls="usage-panel">
+                  <div class="g-usage-strip-main">
+                    <div class="g-usage-strip-top">
+                      <span id="usage-strip-dot" class="g-usage-dot is-ok" aria-hidden="true"></span>
+                      <span id="usage-strip-text" class="g-usage-strip-text">稼働中 · 本日 0回</span>
+                    </div>
+                    <div id="usage-strip-sub" class="g-usage-strip-sub" hidden></div>
+                  </div>
+                  <span class="g-usage-strip-act">
+                    <span id="usage-strip-act-label" data-i18n="usageBtn">使用状況</span>
+                    <svg class="g-usage-chev" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                      <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
+                    </svg>
+                  </span>
+                </button>
+
+                <!-- 未オープン監視タブの一括起動（使用状況タブ内へ移動） -->
+                <div id="watch-missing-row" class="g-missing-row is-slim" hidden>
+                  <span class="g-muted">タブ外の監視中タスクあり</span>
+                  <button id="auto-approval-open-missing" type="button" class="g-mini-btn">裏で開く</button>
+                </div>
+
+                <section id="usage-panel" class="g-usage-panel is-inline-lower" aria-label="使用状況">
+                  <div class="g-usage-panel-head">
+                    <span class="g-usage-panel-title" data-i18n="usageBtn">使用状況</span>
+                    <button id="open-gemini-usage" type="button" class="g-usage-link-btn" data-i18n="openGeminiUsage">Gemini の「使用状況」を開く ↗</button>
+                  </div>
+
+                  <div id="usage-limit-banner" class="g-usage-limit-box" hidden>
+                    <div class="g-usage-limit-head">
+                      <span id="usage-limit-title" class="g-usage-limit-title"></span>
+                      <button id="quota-check-now" type="button" class="g-mini-btn">今すぐ確認</button>
+                    </div>
+                    <div id="usage-limit-countdown" class="g-usage-limit-countdown"></div>
+                    <div class="g-usage-progress-track">
+                      <div id="usage-limit-progress" class="g-usage-progress-fill" style="width: 0%"></div>
+                    </div>
+                  </div>
+
+                  <div class="g-usage-kpis">
+                    <div class="g-kpi-card">
+                      <span class="g-kpi-label" data-i18n="kpiLastHour">直近 1 時間</span>
+                      <span id="kpi-last-hour" class="g-kpi-value">0</span>
+                    </div>
+                    <div class="g-kpi-card">
+                      <span class="g-kpi-label" data-i18n="kpiToday">本日の承認</span>
+                      <span id="kpi-today" class="g-kpi-value">0</span>
+                    </div>
+                    <div class="g-kpi-card">
+                      <span class="g-kpi-label" data-i18n="kpiPace">稼働ペース</span>
+                      <span id="kpi-pace" class="g-kpi-value">0/h</span>
+                    </div>
+                  </div>
+
+                  <div id="usage-breakdown-box" class="g-usage-box" hidden>
+                    <div class="g-usage-box-title">本日の会話別内訳</div>
+                    <div id="usage-breakdown-list" class="g-breakdown-list"></div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 互換用非表示バー -->
+        <button id="active-task-dock-bar" type="button" class="g-active-dock-bar" aria-expanded="true" aria-controls="active-task-dock-sheet" hidden>
+          <div class="g-dock-bar-left">
+            <span class="g-dock-live-dot" aria-hidden="true"></span>
+            <span id="dock-bar-title" class="g-dock-bar-title"></span>
+          </div>
+          <div class="g-dock-bar-right">
+            <span id="dock-bar-project" class="g-dock-project-chip"></span>
+            <span id="dock-bar-tags" class="g-dock-tags-summary" hidden></span>
+            <span id="dock-bar-chev" class="g-dock-chev" aria-hidden="true">▲</span>
+          </div>
         </button>
+      </section>
 
-        <select id="watch-group-by" class="g-toolbar-select" aria-label="グルーピング" hidden>
-          <option value="category" data-i18n="groupAuto">分類: 自動カテゴリ</option>
-          <option value="repo" data-i18n="groupRepo">分類: リポジトリ別</option>
-          <option value="desktop" data-i18n="groupDesktop">分類: 接続端末別</option>
-          <option value="resource" data-i18n="groupResource">分類: Drive / 接続先別</option>
-          <option value="mode" data-i18n="groupMode">分類: モード別</option>
-          <option value="tag" data-i18n="groupTag">分類: タグ別</option>
-          <option value="status" data-i18n="groupStatus">分類: 状態別</option>
-          <option value="none" data-i18n="groupNone">分類: なし</option>
-        </select>
-
-        <select id="watch-sort-by" class="g-toolbar-select" aria-label="並び替え" hidden>
-          <option value="sidebar" data-i18n="sortSidebar">並び: 本家サイドバー順</option>
-          <option value="recent" data-i18n="sortRecent">並び: 最新順</option>
-          <option value="count" data-i18n="sortCount">並び: 回数順</option>
-          <option value="title" data-i18n="sortTitle">並び: 名前順</option>
-        </select>
-
-        <button id="watch-tag-filter-toggle" type="button" class="g-toolbar-icon-btn" aria-expanded="false" data-tip-title="タグで絞り込み" data-tip-sub="タグ一覧バーを開いてタスクをフィルタ">
-          <span id="watch-tag-filter-label">#</span>
-        </button>
-
-        <button id="watch-add-toggle" type="button" class="g-toolbar-icon-btn is-accent" data-tip-title="URL / 会話 ID で追加" data-tip-sub="監視したい会話を手動登録して Turbo を開始">＋</button>
-      </div>
-
-      <!-- v2.15.0: タスク横断フィルタ（タイトル・本文・タグ・リソース・履歴コマンド） -->
-      <div class="g-watch-search-bar" role="search" aria-label="タスクをフィルタ">
-        <svg class="g-search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="9" cy="9" r="5.5"/>
-          <line x1="13.2" y1="13.2" x2="17" y2="17"/>
-        </svg>
-        <input id="watch-filter-query" type="search" autocomplete="off" spellcheck="false" placeholder="タスクを検索（タイトル・本文・タグ・リポ…）" aria-label="タスクを検索">
-        <span id="watch-filter-count" class="g-search-count" hidden></span>
-        <button id="watch-filter-clear" type="button" class="g-search-clear" aria-label="検索をクリア" title="検索をクリア" hidden>×</button>
-      </div>
-
-      <!-- 表示整理ポップオーバー（グルーピング・並び替え） -->
-      <div id="watch-view-popover" class="g-view-popover" role="dialog" aria-label="表示の整理" hidden>
-        <div class="g-meta-section">
-          <div class="g-usage-box-title">グルーピング</div>
-          <div id="watch-view-group-chips" class="g-meta-cat-grid"></div>
-        </div>
-        <div class="g-meta-section">
-          <div class="g-usage-box-title">並び替え</div>
-          <div id="watch-view-sort-chips" class="g-meta-cat-grid"></div>
-        </div>
-      </div>
-
-      <!-- タグ横断フィルターチップバー（#押下で展開） -->
-      <div id="watch-tag-bar" class="g-tag-filter-bar" hidden></div>
-
-      <!-- 未オープン監視タブの一括起動ショートカット -->
-      <div id="watch-missing-row" class="g-missing-row" hidden>
-        <span class="g-muted">タブ外の監視中タスクがあります</span>
-        <button id="auto-approval-open-missing" type="button" class="g-mini-btn">裏で開く</button>
-      </div>
-
-      <!-- 手動追加フォーム（＋押下で展開） -->
-      <form id="auto-approval-manual-form" class="g-manual-form g-manual-popover-form" hidden>
-        <input id="auto-approval-url" type="text" placeholder="https://gemini.google.com/app/...">
-        <div class="g-manual-row">
-          <input id="auto-approval-title" type="text" placeholder="表示名（省略可）">
-          <button id="auto-approval-add-submit" type="submit" class="g-accent-btn" data-i18n="addAndTurbo">追加</button>
-        </div>
-      </form>
-
-      <!-- 統一グルーピング描画コンテナ（ピン留め＋折りたたみグループ） -->
-      <div id="watch-grouped-container" class="g-grouped-container"></div>
-
-      <!-- 互換用非表示カウント -->
+      <!-- 互換非表示セレクト・要素 -->
+      <select id="watch-group-by" class="g-toolbar-select" aria-label="グルーピング" hidden>
+        <option value="none" data-i18n="groupNone">分類: なし</option>
+        <option value="category" data-i18n="groupAuto">分類: 自動カテゴリ</option>
+        <option value="repo" data-i18n="groupRepo">分類: リポジトリ別</option>
+        <option value="desktop" data-i18n="groupDesktop">分類: 接続端末別</option>
+        <option value="resource" data-i18n="groupResource">分類: Drive / 接続先別</option>
+        <option value="mode" data-i18n="groupMode">分類: モード別</option>
+        <option value="tag" data-i18n="groupTag">分類: タグ別</option>
+        <option value="status" data-i18n="groupStatus">分類: 状態別</option>
+      </select>
+      <select id="watch-sort-by" class="g-toolbar-select" aria-label="並び替え" hidden>
+        <option value="sidebar" data-i18n="sortSidebar">並び: 本家サイドバー順</option>
+        <option value="recent" data-i18n="sortRecent">並び: 最新順</option>
+        <option value="count" data-i18n="sortCount">並び: 回数順</option>
+        <option value="title" data-i18n="sortTitle">並び: 名前順</option>
+      </select>
+      <div id="watch-tag-bar" hidden></div>
+      <div id="watch-project-pills" hidden></div>
+      <div id="watch-subtag-bar" hidden></div>
+      <div id="watch-autoassign-bar" hidden><span id="watch-autoassign-text"></span><button id="watch-autoassign-apply" type="button"></button><button id="watch-autoassign-dismiss" type="button"></button></div>
+      <button id="watch-tag-filter-toggle" type="button" hidden></button>
       <span id="auto-approval-active-count" hidden>0</span>
       <span id="auto-approval-off-count" hidden>0</span>
       <div id="auto-approval-active-list" hidden></div>
       <div id="auto-approval-off-list" hidden></div>
-
       <button id="auto-approval-latest-jump" type="button" class="g-latest-card" hidden>
         <div class="g-latest-top">
           <span id="auto-approval-latest-title"></span>
@@ -402,6 +562,25 @@
         </details>
       </section>
 
+      <section class="g-card" aria-label="ローカル全文検索 DB（SQLite WASM + FTS5）">
+        <div class="g-card-head">
+          <div class="g-agy-head-left">
+            <h2>ローカル全文検索 DB</h2>
+            <span id="sqlite-mode-chip" class="g-agy-status-chip">初期化中</span>
+          </div>
+          <button id="sqlite-crawl-sidebar" type="button" class="g-mini-btn" data-tip-title="本家サイドバーを末尾まで取得" data-tip-sub="公式サイドバーを自動スクロールして過去の会話一覧を一括取り込み">全件同期</button>
+        </div>
+        <div id="sqlite-stats-summary" class="g-sqlite-stats">SQLite WASM (OPFS) + 二段 FTS5 インデックスを準備中…</div>
+        <div class="g-agy-grid-actions">
+          <button id="sqlite-sync-now" type="button" class="g-mini-btn">今すぐ同期</button>
+          <button id="sqlite-rebuild-fts" type="button" class="g-mini-btn">FTS5 再構築</button>
+          <button id="sqlite-export-btn" type="button" class="g-mini-btn">.sqlite3 書出</button>
+          <button id="sqlite-import-btn" type="button" class="g-mini-btn">.sqlite3 読込</button>
+          <input id="sqlite-import-file" type="file" accept=".sqlite,.sqlite3,.db,application/x-sqlite3,application/octet-stream" hidden>
+        </div>
+        <p id="sqlite-feedback" class="g-agy-feedback" role="status" hidden></p>
+      </section>
+
       <section class="g-card" aria-label="会話削除アシスタント">
         <div class="g-usage-switch-row">
           <div class="g-dev-switch-label">
@@ -472,6 +651,26 @@
       </section>
 
       <section class="g-card" aria-label="タブ管理設定">
+        <div id="watch-strategy-wrap" class="g-resume-modes" role="radiogroup" aria-label="バックグラウンド監視方式">
+          <div class="g-usage-box-title">バックグラウンド監視方式（省メモリ設定）</div>
+          <button id="watch-strategy-patrol" type="button" role="radio" aria-checked="true" data-watch-strategy="patrol" class="g-resume-option is-selected">
+            <span class="g-resume-option-title">① 推奨ハイブリッド（人間1タブ＋シグナル駆動の巡回1タブ）</span>
+            <span class="g-resume-option-desc">公式サイドバーの🚩・実行中シグナルを検知し、裏タブ1枚のSPA遷移で省メモリ自動承認</span>
+          </button>
+          <button id="watch-strategy-multitab" type="button" role="radio" aria-checked="false" data-watch-strategy="multi-tab" class="g-resume-option">
+            <span class="g-resume-option-title">② 従来方式（1タスク1タブ常駐）</span>
+            <span class="g-resume-option-desc">すべてのTurbo監視タスクを個別タブで裏に常駐（メモリ消費大・即時反応）</span>
+          </button>
+        </div>
+
+        <div id="patrol-hibernate-row" class="g-usage-switch-row">
+          <div class="g-dev-switch-label">
+            <span class="g-dev-switch-title">アイドル時の巡回タブ自動休眠</span>
+            <span class="g-dev-switch-sub">3分間巡回対象がない時に巡回タブを休眠(discard)してメモリ解放（既定: OFF）</span>
+          </div>
+          <button id="patrol-auto-hibernate" type="button" role="switch" aria-checked="false" class="m3-switch" title="自動休眠 ON/OFF"></button>
+        </div>
+
         <div class="g-usage-switch-row">
           <div class="g-dev-switch-label">
             <span class="g-dev-switch-title">1タブ表示＆監視グループ自動折りたたみ</span>
@@ -589,9 +788,20 @@
   <div id="task-meta-popover" class="g-meta-popover" role="dialog" aria-label="タスク分類とタグ編集" hidden>
     <div class="g-meta-pop-head">
       <span id="task-meta-title" class="g-meta-pop-title"></span>
-      <button id="task-meta-pin" type="button" class="g-meta-pin-btn" aria-pressed="false">📌 ピン留め</button>
+      <div class="g-meta-head-btns">
+        <button id="task-meta-pin" type="button" class="g-meta-pin-btn" aria-pressed="false" hidden>📌 ピン留め</button>
+        <button id="task-meta-archive" type="button" class="g-meta-pin-btn" aria-pressed="false">アーカイブ</button>
+      </div>
     </div>
     <p id="task-meta-status" class="g-meta-status" role="status" hidden></p>
+
+    <div class="g-meta-section">
+      <div class="g-dock-section-head">
+        <span class="g-usage-box-title">プロジェクト</span>
+        <button id="task-meta-new-project" type="button" class="g-dock-link-btn">＋ 新規</button>
+      </div>
+      <div id="task-meta-projects" class="g-meta-cat-grid"></div>
+    </div>
 
     <div class="g-meta-section">
       <div class="g-usage-box-title">カテゴリ</div>
@@ -617,9 +827,174 @@
       <div class="g-usage-box-title">接続先リンク（自動検出）</div>
       <div id="task-meta-links-list" class="g-meta-links-list"></div>
     </div>
+
+    <div id="task-meta-deep-section" class="g-meta-section" hidden>
+      <div class="g-usage-box-title">収集済みチャット詳細（SQLite インデックス）</div>
+      <div id="task-meta-deep-body" class="g-meta-deep-body"></div>
+    </div>
   </div>
   <!-- v2.14.2: body直下の固定フローティング縦ホバーメニュー（再描画ちらつき・隙間消え防止） -->
   <div id="floating-hover-mode-menu" class="g-floating-mode-menu" role="menu" aria-label="Permission モード選択" hidden></div>
+  <!-- v4.4.0: プロジェクト一覧モーダル（オブジェクト一覧） -->
+  <div id="projects-list-modal-backdrop" class="g-modal-backdrop" hidden>
+    <div id="projects-list-modal" class="g-obj-modal" role="dialog" aria-modal="true" aria-labelledby="projects-modal-title">
+      <div class="g-obj-modal-head">
+        <div class="g-obj-modal-title-wrap">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          </svg>
+          <h3 id="projects-modal-title" class="g-project-modal-title">プロジェクト</h3>
+        </div>
+        <div class="g-obj-modal-head-actions">
+          <button id="projects-modal-create-btn" type="button" class="g-mini-btn is-primary">＋ 新規</button>
+          <button id="projects-modal-close" type="button" class="g-modal-x-btn" aria-label="閉じる">×</button>
+        </div>
+      </div>
+      <div id="projects-modal-autoassign" class="g-autoassign-bar" hidden>
+        <span id="projects-modal-autoassign-text" class="g-autoassign-text"></span>
+        <button id="projects-modal-autoassign-apply" type="button" class="g-mini-btn is-primary">一括適用</button>
+      </div>
+      <div id="projects-modal-list" class="g-obj-list" role="listbox" aria-label="プロジェクトを選択"></div>
+    </div>
+  </div>
+
+  <!-- v4.4.0: タグ一覧モーダル（オブジェクト一覧） -->
+  <div id="tags-list-modal-backdrop" class="g-modal-backdrop" hidden>
+    <div id="tags-list-modal" class="g-obj-modal" role="dialog" aria-modal="true" aria-labelledby="tags-modal-title">
+      <div class="g-obj-modal-head">
+        <div class="g-obj-modal-title-wrap">
+          <span class="g-obj-modal-hash" aria-hidden="true">#</span>
+          <h3 id="tags-modal-title" class="g-project-modal-title">タグ</h3>
+        </div>
+        <button id="tags-modal-close" type="button" class="g-modal-x-btn" aria-label="閉じる">×</button>
+      </div>
+      <input id="tags-modal-search" type="search" class="g-obj-modal-search" placeholder="タグを絞り込み…" autocomplete="off">
+      <div id="tags-modal-list" class="g-obj-list" role="listbox" aria-label="タグを選択"></div>
+    </div>
+  </div>
+
+  <!-- v4.12.0: 表示・並び替え設定モーダル（プロジェクト・タグと同スタイル） -->
+  <div id="watch-view-modal-backdrop" class="g-modal-backdrop" hidden>
+    <div id="watch-view-popover" class="g-obj-modal g-view-modal" role="dialog" aria-modal="true" aria-labelledby="watch-view-modal-title">
+      <div class="g-obj-modal-head">
+        <div class="g-obj-modal-title-wrap">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+          <h3 id="watch-view-modal-title" class="g-project-modal-title">表示・並び替え</h3>
+        </div>
+        <button id="watch-view-modal-close" type="button" class="g-modal-x-btn" aria-label="閉じる">×</button>
+      </div>
+      <div class="g-view-modal-body">
+        <div class="g-meta-section">
+          <div class="g-usage-box-title">文字サイズ・折り返し</div>
+          <div class="g-meta-cat-grid">
+            <button type="button" class="g-chip-btn" data-font-scale="compact" aria-pressed="false">A- 小</button>
+            <button type="button" class="g-chip-btn is-active" data-font-scale="normal" aria-pressed="true">A 標準</button>
+            <button type="button" class="g-chip-btn" data-font-scale="large" aria-pressed="false">A+ 大</button>
+            <button id="watch-wrap-titles-toggle" type="button" class="g-chip-btn" aria-pressed="false">↵ 2行表示</button>
+          </div>
+        </div>
+        <div class="g-meta-section">
+          <div class="g-usage-box-title">クイック設定</div>
+          <div class="g-meta-cat-grid">
+            <button id="watch-autofollow-toggle" type="button" class="g-chip-btn" aria-pressed="false">🎯 上段自動絞込</button>
+            <button id="watch-sync-now" type="button" class="g-chip-btn">↻ 今すぐ同期</button>
+            <button id="watch-add-toggle" type="button" class="g-chip-btn">＋ URL追加</button>
+            <button id="watch-density-toggle" type="button" class="g-chip-btn" aria-pressed="false" hidden>≡ コンパクト</button>
+          </div>
+        </div>
+        <div class="g-meta-section">
+          <div class="g-usage-box-title">並び替え</div>
+          <div id="watch-view-sort-chips" class="g-meta-cat-grid"></div>
+        </div>
+        <div class="g-meta-section">
+          <div class="g-usage-box-title">グルーピング</div>
+          <div id="watch-view-group-chips" class="g-meta-cat-grid"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- v4.4.0: タスクホバー詳細・属性カード -->
+  <div id="task-hover-card" class="g-hover-card" role="dialog" aria-label="タスクの詳細と属性" hidden>
+    <div class="g-hover-card-head">
+      <div id="hover-card-title" class="g-hover-card-title"></div>
+      <div class="g-hover-card-actions">
+        <button id="hover-card-turbo" type="button" class="g-dock-quick-btn" aria-pressed="false">⚡ Turbo</button>
+        <button id="hover-card-pin" type="button" class="g-dock-quick-btn" aria-pressed="false">📌</button>
+        <button id="hover-card-archive" type="button" class="g-dock-quick-btn is-icon-only" aria-pressed="false" aria-label="アーカイブ">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="5" rx="1"/>
+            <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/>
+            <path d="M10 13h4"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div id="hover-card-status-row" class="g-hover-card-status-row" hidden></div>
+
+    <div class="g-hover-card-section">
+      <div class="g-dock-section-head">
+        <span class="g-usage-box-title">プロジェクト</span>
+        <button id="hover-card-new-project" type="button" class="g-dock-link-btn">＋ 新規</button>
+      </div>
+      <div id="hover-card-projects" class="g-dock-chip-wrap"></div>
+    </div>
+
+    <div class="g-hover-card-section">
+      <div class="g-usage-box-title">タグ</div>
+      <div id="hover-card-tags" class="g-meta-tags-list"></div>
+      <form id="hover-card-tag-form" class="g-meta-tag-form">
+        <input id="hover-card-tag-input" type="text" placeholder="タグ追加…" maxlength="24">
+        <button type="submit" class="g-mini-btn">追加</button>
+      </form>
+    </div>
+
+    <div id="hover-card-links-section" class="g-hover-card-section" hidden>
+      <div class="g-usage-box-title">関連リンク</div>
+      <div id="hover-card-links" class="g-meta-links-list"></div>
+    </div>
+
+    <div id="hover-card-deep-section" class="g-hover-card-section" hidden>
+      <div class="g-usage-box-title">会話サマリー</div>
+      <div id="hover-card-deep-body" class="g-meta-deep-body"></div>
+    </div>
+  </div>
+
+  <!-- v4.3.0: プロジェクト作成・編集モーダル -->
+  <div id="project-modal-backdrop" class="g-modal-backdrop" hidden>
+    <div id="project-modal" class="g-project-modal" role="dialog" aria-modal="true" aria-labelledby="project-modal-heading">
+      <div class="g-project-modal-head">
+        <h3 id="project-modal-heading" class="g-project-modal-title">新規プロジェクト</h3>
+        <button id="project-modal-close" type="button" class="g-modal-x-btn" aria-label="閉じる">×</button>
+      </div>
+      <form id="project-modal-form" class="g-project-modal-form">
+        <label class="g-modal-field">
+          <span>プロジェクト名</span>
+          <input id="project-modal-name" type="text" maxlength="40" placeholder="例: Gemini Permissions" required>
+        </label>
+        <div class="g-modal-field">
+          <span>カラー</span>
+          <div id="project-modal-colors" class="g-color-swatches" role="radiogroup" aria-label="プロジェクトカラー"></div>
+        </div>
+        <label class="g-modal-field">
+          <span>自動分類ルール（カンマ区切り・リポジトリ名やキーワード）</span>
+          <input id="project-modal-rules" type="text" placeholder="例: gemini-permissions, gravity, sidepanel">
+        </label>
+        <div class="g-project-modal-foot">
+          <button id="project-modal-delete" type="button" class="g-danger-text-btn" hidden>削除</button>
+          <div class="g-project-modal-foot-right">
+            <button id="project-modal-cancel" type="button" class="g-mini-btn">キャンセル</button>
+            <button id="project-modal-submit" type="submit" class="g-accent-btn">保存</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- v3.0.0: リッチ Hover Tips コンテナ -->
   <div id="g-rich-tooltip" class="g-rich-tooltip" role="tooltip" hidden>
     <div id="g-tt-title" class="g-tt-title"></div>
