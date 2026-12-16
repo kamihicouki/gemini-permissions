@@ -6926,3 +6926,180 @@ body {
   align-items: center;
   gap: 5px;
 }
+
+/* ==================== v4.19.0: Agent CDP Bridge Cockpit & Onboarding Hub ==================== */
+.g-bridge-head-btn {
+  position: relative;
+}
+
+.g-bridge-led {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--g-bg);
+  background: var(--g-muted);
+}
+
+.g-bridge-led.is-off {
+  background: var(--g-muted);
+  opacity: 0.45;
+}
+
+.g-bridge-led.is-inspect {
+  background: var(--g-accent);
+}
+
+.g-bridge-led.is-turbo {
+  background: var(--g-ok-text);
+}
+
+.g-bridge-led.is-pending {
+  background: var(--g-warn-text);
+  animation: gNativePulse 1s ease-in-out infinite;
+}
+
+.g-bridge-confirm-banner {
+  margin: 0.45rem 0.65rem 0;
+  padding: 0.55rem 0.65rem;
+  border-radius: 10px;
+  background: var(--g-warn-bg);
+  color: var(--g-warn-text);
+  border: 1px solid color-mix(in srgb, var(--g-warn-text) 35%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.g-bridge-confirm-banner[hidden] {
+  display: none !important;
+}
+
+.g-bridge-confirm-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.g-bridge-confirm-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--g-warn-text) 18%, transparent);
+  white-space: nowrap;
+}
+
+.g-bridge-confirm-texts {
+  min-width: 0;
+  flex: 1;
+}
+
+.g-bridge-confirm-summary {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g-bridge-confirm-tab {
+  font-size: 11px;
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g-bridge-confirm-actions {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.g-bridge-killswitch-note,
+.g-bridge-cws-lead,
+.g-bridge-help-desc {
+  margin: 0.25rem 0 0.45rem;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--g-muted);
+}
+
+.g-bridge-endpoint-box {
+  margin: 0.45rem 0;
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+  background: var(--g-surface);
+  border: 1px solid var(--g-border);
+  display: grid;
+  gap: 0.35rem;
+}
+
+.g-bridge-ep-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.g-bridge-ep-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--g-muted);
+  width: 58px;
+  flex-shrink: 0;
+}
+
+.g-bridge-ep-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--g-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.g-bridge-cf-check {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 11.5px;
+  color: var(--g-muted);
+  margin-top: 0.3rem;
+}
+
+.g-bridge-help-hub {
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--g-border);
+  display: grid;
+  gap: 0.4rem;
+}
+
+.g-bridge-help-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.g-bridge-code-box {
+  margin: 0;
+  padding: 0.55rem 0.6rem;
+  border-radius: 8px;
+  background: var(--g-code-bg);
+  border: 1px solid var(--g-border);
+  color: var(--g-text);
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  max-height: 210px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

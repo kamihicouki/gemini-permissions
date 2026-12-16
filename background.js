@@ -13,10 +13,12 @@ import {
   normalizeProjectIdRef,
   normalizeProjectsList
 } from "./storage/project-utils.mjs";
+import { createBridgeController } from "./bridge-ext/controller.mjs";
 
 installAgyController();
 
 const panelKeepalivePorts = new Set();
+const panelPortWindowIds = new Map();
 const syncBroadcastChannel = typeof BroadcastChannel === "function"
   ? (() => { try { return new BroadcastChannel("gemini-gravity-sync"); } catch { return null; } })()
   : null;
@@ -38,6 +40,23 @@ function broadcastRealtimeSync(eventType, detail = {}) {
       panelKeepalivePorts.delete(port);
     }
   }
+}
+
+const gravityBridge = createBridgeController({
+  chrome,
+  onStateChange: (bridgeState) => {
+    broadcastRealtimeSync("bridge-state-changed", { bridgeState });
+  }
+});
+
+function syncBridgePanelLifecycle() {
+  const windowIds = Array.from(
+    new Set(Array.from(panelPortWindowIds.values()).filter((w) => Number.isInteger(w)))
+  );
+  gravityBridge.onPanelLifecycleChange({
+    open: panelKeepalivePorts.size > 0,
+    windowIds
+  });
 }
 
 let queueTrimCounter = 0;
@@ -113,7 +132,8 @@ const runtimeFiles = [
   "vendor/readability.js",
   "vendor/turndown.js",
   "vendor/sqlite/sqlite3.mjs",
-  "vendor/sqlite/sqlite3.wasm"
+  "vendor/sqlite/sqlite3.wasm",
+  "bridge-ext/controller.mjs"
 ];
 const allPermissionModes = ["review", "default", "auto", "turbo"];
 const selectablePermissionModes = new Set(["review", "turbo"]);
@@ -4338,8 +4358,23 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "gemini-panel-keepalive") return;
   panelKeepalivePorts.add(port);
+  const senderWinId = port.sender?.tab?.windowId;
+  if (Number.isInteger(senderWinId)) {
+    panelPortWindowIds.set(port, senderWinId);
+  }
+  syncBridgePanelLifecycle();
+
+  port.onMessage.addListener((msg) => {
+    if (msg?.type === "panel-hello" && Number.isInteger(msg.windowId)) {
+      panelPortWindowIds.set(port, msg.windowId);
+      syncBridgePanelLifecycle();
+    }
+  });
+
   port.onDisconnect.addListener(() => {
     panelKeepalivePorts.delete(port);
+    panelPortWindowIds.delete(port);
+    syncBridgePanelLifecycle();
   });
   void getAutoApprovalConfig().then((config) => reconcileWatchHeartbeatAlarm(config)).catch(() => {});
 });
@@ -4733,3 +4768,25 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 void getDashboardSyncState().then((s) => reconcileDashboardPollAlarm(s.settings)).catch(() => {});
+
+
+// ==================== v4.19.0: Gemini Gravity Agent CDP Bridge RPC ====================
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id !== chrome.runtime.id || !isPopupSenderUrl(sender.url)) return;
+  if (message?.source !== "gravity-agent-bridge") return;
+
+  (async () => {
+    const result = await gravityBridge.handlePanelAction(
+      String(message.action || "get-state"),
+      message.payload || {}
+    );
+    respond({ ok: true, state: result?.state || result, result });
+  })().catch((err) => {
+    respond({
+      ok: false,
+      error: err?.message || "Agent Bridge error",
+      state: gravityBridge.getState()
+    });
+  });
+  return true;
+});

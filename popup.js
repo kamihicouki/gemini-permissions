@@ -1207,6 +1207,7 @@ function setUiTab(tab) {
   tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
   if (isDashboard) renderDashboardTab();
   if (isSettings && typeof refreshAgyState === "function") void refreshAgyState();
+  if (isSettings && typeof refreshBridgeState === "function") void refreshBridgeState();
 }
 
 
@@ -4383,8 +4384,19 @@ let panelKeepalivePort = null;
 function connectPanelKeepalive() {
   try {
     panelKeepalivePort = chrome.runtime.connect({ name: "gemini-panel-keepalive" });
+    if (chrome.windows?.getCurrent) {
+      void chrome.windows.getCurrent().then((win) => {
+        if (Number.isInteger(win?.id)) {
+          try { panelKeepalivePort?.postMessage({ type: "panel-hello", windowId: win.id }); } catch {}
+        }
+      }).catch(() => {});
+    }
     panelKeepalivePort.onMessage.addListener((msg) => {
       if (msg?.source !== "gemini-gravity-sync") return;
+      if (msg.type === "bridge-state-changed" && msg.bridgeState) {
+        renderBridgeCockpitState(msg.bridgeState);
+        return;
+      }
       queueSidebarAwareAutoApprovalRefresh();
       if (sqliteUiState.ready && sqliteUiState.client) {
         void sqliteUiState.client.drain().then((res) => {
@@ -7874,3 +7886,489 @@ document.addEventListener("keydown", (event) => {
     closeTaskHoverCardImmediate();
   }
 });
+
+
+// ==================== v4.19.0: Agent CDP Bridge Cockpit & Multi-Agent Onboarding UI ====================
+const bridgeHeaderBtn = document.querySelector("#bridge-header-btn");
+const bridgeHeaderDot = document.querySelector("#bridge-header-dot");
+const bridgeConfirmBanner = document.querySelector("#bridge-confirm-banner");
+const bridgeConfirmSummary = document.querySelector("#bridge-confirm-summary");
+const bridgeConfirmTab = document.querySelector("#bridge-confirm-tab");
+const bridgeConfirmApproveBtn = document.querySelector("#bridge-confirm-approve");
+const bridgeConfirmDenyBtn = document.querySelector("#bridge-confirm-deny");
+
+const bridgeCockpitCard = document.querySelector("#bridge-cockpit-card");
+const bridgeConnChip = document.querySelector("#bridge-conn-chip");
+const bridgeDetachBtn = document.querySelector("#bridge-detach-btn");
+const bridgeReconnectBtn = document.querySelector("#bridge-reconnect-btn");
+const bridgeCwsShowcase = document.querySelector("#bridge-cws-showcase");
+const bridgeCwsCmd = document.querySelector("#bridge-cws-cmd");
+const bridgeCwsCopyBtn = document.querySelector("#bridge-cws-copy-btn");
+const bridgeOssControls = document.querySelector("#bridge-oss-controls");
+
+const bridgeModeBtns = Array.from(document.querySelectorAll("[data-bridge-mode]"));
+const bridgeScopeBtns = Array.from(document.querySelectorAll("[data-bridge-scope]"));
+const bridgeProviderBtns = Array.from(document.querySelectorAll("[data-bridge-provider]"));
+const bridgeLeaseTabBtn = document.querySelector("#bridge-lease-tab-btn");
+const bridgeDomainForm = document.querySelector("#bridge-domain-form");
+const bridgeDomainLabel = document.querySelector("#bridge-domain-label");
+const bridgeDomainSub = document.querySelector("#bridge-domain-sub");
+const bridgeDomainInput = document.querySelector("#bridge-domain-input");
+const bridgeCfAccessCheck = document.querySelector("#bridge-cf-access-check");
+
+const bridgeEndpointUrlEl = document.querySelector("#bridge-endpoint-url");
+const bridgeDeviceSlugEl = document.querySelector("#bridge-device-slug");
+const bridgeCopyUrlBtn = document.querySelector("#bridge-copy-url");
+const bridgeCopyTokenBtn = document.querySelector("#bridge-copy-token");
+const bridgeRotateTokenBtn = document.querySelector("#bridge-rotate-token");
+
+const bridgeHelpTabBtns = Array.from(document.querySelectorAll("[data-bridge-help-tab]"));
+const bridgeHelpDescEl = document.querySelector("#bridge-help-desc");
+const bridgeHelpCodeEl = document.querySelector("#bridge-help-code");
+const bridgeCopySnippetBtn = document.querySelector("#bridge-copy-snippet");
+const bridgeDownloadSkillBtn = document.querySelector("#bridge-download-skill");
+const bridgeFeedbackEl = document.querySelector("#bridge-feedback");
+
+const bridgeUiState = {
+  state: null,
+  activeHelpTab: "spark"
+};
+
+function showBridgeFeedback(msg) {
+  if (!bridgeFeedbackEl) return;
+  bridgeFeedbackEl.hidden = !msg;
+  bridgeFeedbackEl.textContent = msg || "";
+}
+
+async function bridgePanelAction(action, payload = {}) {
+  const res = await chrome.runtime.sendMessage({
+    source: "gravity-agent-bridge",
+    action,
+    payload
+  });
+  if (res?.state) {
+    renderBridgeCockpitState(res.state);
+  }
+  if (res && res.ok === false) {
+    throw new Error(res.error || "Agent Bridge 操作に失敗しました");
+  }
+  return res?.state || res;
+}
+
+async function refreshBridgeState() {
+  try {
+    await bridgePanelAction("get-state");
+  } catch {
+    // Supported gracefully in stub/test environments
+  }
+}
+
+function getEffectiveBridgeUrl(state) {
+  return state?.host?.publicUrl || state?.host?.localUrl || "http://127.0.0.1:9229";
+}
+
+function buildBridgeHelpContent(state, tabKey) {
+  const extId = state?.extensionId || chrome.runtime?.id || "<拡張機能ID>";
+  const baseUrl = getEffectiveBridgeUrl(state);
+  const localUrl = state?.host?.localUrl || "http://127.0.0.1:9229";
+  const token = state?.host?.authToken || "<GRAVITY_CDP_TOKEN>";
+  const slug = state?.host?.deviceSlug || "g-local";
+  const cfAccess = Boolean(state?.config?.tunnelPref?.cfAccessEnabled);
+  const cfCurlLines = cfAccess
+    ? ' \\\n  -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \\\n  -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET"'
+    : "";
+
+  if (tabKey === "setup") {
+    const customDomain = state?.config?.tunnelPref?.customDomain || "gravity-cdp.solutus.jp";
+    return {
+      desc: "初回のみ Mac / Linux のターミナルで1行実行すると、この拡張ID専用の Native Messaging Host と認証トークン・トンネルが自動構成されます。",
+      code: `# 1. 初期セットアップ（設定不要のランダム継続URLモード）
+node bridge-host/install.mjs --extension-id ${extId} --launch-agent
+
+# 2. 既存の独自固定ドメイン（Cloudflare Named Tunnel）を使う場合
+node bridge-host/install.mjs --extension-id ${extId} --domain ${customDomain} --launch-agent`
+    };
+  }
+
+  if (tabKey === "mcp") {
+    const mcpConfig = {
+      mcpServers: {
+        "gemini-gravity": {
+          type: "http",
+          url: `${baseUrl}/mcp`,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(cfAccess
+              ? {
+                  "CF-Access-Client-Id": "${CF_ACCESS_CLIENT_ID}",
+                  "CF-Access-Client-Secret": "${CF_ACCESS_CLIENT_SECRET}"
+                }
+              : {})
+          }
+        }
+      }
+    };
+    return {
+      desc: `Claude Code / Codex / Hermes Agent / Cursor 用の Streamable HTTP MCP 設定です（ローカル直結は ${localUrl}/mcp）。ツール名は gravity_* に分離されており canban_* と衝突しません。`,
+      code: JSON.stringify(mcpConfig, null, 2)
+    };
+  }
+
+  if (tabKey === "skill") {
+    const skillMd = `---
+name: gravity-chrome
+description: Inspect and control the user's live Chrome tabs via Gemini Gravity Agent CDP Bridge over pure HTTPS or MCP (active while Gemini Gravity Side Panel is open).
+---
+# Gemini Gravity Chrome Bridge (${slug})
+
+Connects directly to the user's Chrome via pure HTTPS JSON-RPC (no WebSocket upgrade required, works through Gemini Spark TLS Gateways).
+
+## Connection
+- Base URL: \`${baseUrl}\` (Local: \`${localUrl}\`)
+- Header: \`Authorization: Bearer ${token}\`${cfAccess ? "\n- CF Access Headers: `CF-Access-Client-Id`, `CF-Access-Client-Secret`" : ""}
+- Self-Discovery Manual: \`GET ${baseUrl}/v1/help\`
+
+## Token-Efficient Workflow (~2KB Semantic Refs)
+1. **Observe interactive refs (\`@e1\`, \`@e2\`...)**:
+   \`\`\`bash
+   curl -sS -X POST "${baseUrl}/v1/observe" \\
+     -H "Authorization: Bearer ${token}"${cfCurlLines} \\
+     -H "Content-Type: application/json" -d '{}'
+   \`\`\`
+2. **Batch click/type/wait in 1 HTTPS roundtrip (supports Quill & Trusted Types)**:
+   \`\`\`bash
+   curl -sS -X POST "${baseUrl}/v1/batch" \\
+     -H "Authorization: Bearer ${token}"${cfCurlLines} \\
+     -H "Content-Type: application/json" \\
+     -d '{"steps":[{"action":"click","ref":"@e1"},{"action":"type","ref":"@e1","text":"こんにちは","clear":true}],"observeAfter":true}'
+   \`\`\`
+3. **Detach debugger bar immediately after finishing**:
+   \`curl -sS -X POST "${baseUrl}/v1/detach" -H "Authorization: Bearer ${token}"${cfCurlLines}\`
+`;
+    return {
+      desc: "そのまま ~/.agents/skills/ や Gemini のカスタムスキルとして保存・共有できる SKILL.md です。",
+      code: skillMd
+    };
+  }
+
+  // Default: "spark" (Gemini Spark / Cloud pure HTTPS prompt + curl)
+  return {
+    desc: "WebSocket が遮断される Gemini Spark 環境から、純粋な HTTPS POST 1往復で今開いている Chrome を観測・操作させるプロンプト＆コマンドです。",
+    code: `この Chrome は Gemini Gravity Agent Bridge で公開中です（サイドパネル展開中のみ有効）。
+以下の純粋 HTTPS エンドポイントを使ってアクティブタブを操作してください（WebSocket 不要）：
+- URL: ${baseUrl}
+- Authorization: Bearer ${token}${cfAccess ? "\n- CF Access: CF-Access-Client-Id / CF-Access-Client-Secret を付与" : ""}
+
+# 1) 画面の軽量インタラクティブ要素マップ (@e1, @e2...) を取得
+curl -sS -X POST "${baseUrl}/v1/observe" \\
+  -H "Authorization: Bearer ${token}"${cfCurlLines} \\
+  -H "Content-Type: application/json" -d '{}'
+
+# 2) 要素クリック・文字入力を1往復バッチ実行（操作後は /v1/detach でデバッグバー消去）
+curl -sS -X POST "${baseUrl}/v1/batch" \\
+  -H "Authorization: Bearer ${token}"${cfCurlLines} \\
+  -H "Content-Type: application/json" \\
+  -d '{"steps":[{"action":"click","ref":"@e1"}],"observeAfter":true}'`
+  };
+}
+
+function renderBridgeCockpitState(state) {
+  if (!state) return;
+  bridgeUiState.state = state;
+  const isCws = state.edition === "cws" || state.supported === false;
+  const mode = state.config?.mode || "off";
+  const scope = state.config?.scope || "active-tab";
+  const provider = state.config?.tunnelPref?.provider || state.host?.provider || "quick";
+  const pending = state.pendingApprovals || [];
+  const attachedCount = (state.attachedTabs || []).length;
+
+  // Header LED & tooltip
+  if (bridgeHeaderDot) {
+    bridgeHeaderDot.className = "g-bridge-led";
+    if (pending.length > 0) {
+      bridgeHeaderDot.classList.add("is-pending");
+    } else if (isCws || mode === "off" || !state.nativeConnected) {
+      bridgeHeaderDot.classList.add("is-off");
+    } else if (mode === "turbo") {
+      bridgeHeaderDot.classList.add("is-turbo");
+    } else {
+      bridgeHeaderDot.classList.add("is-inspect");
+    }
+  }
+  if (bridgeHeaderBtn) {
+    const labelMode = isCws ? "CWS版" : !state.nativeConnected ? `${mode} · Host未接続` : `${mode.toUpperCase()} · 接続中`;
+    bridgeHeaderBtn.dataset.tipTitle = `Agent CDP Bridge (${labelMode})`;
+  }
+
+  // Global Confirm Banner
+  if (bridgeConfirmBanner) {
+    if (pending.length > 0) {
+      const topReq = pending[0];
+      bridgeConfirmBanner.hidden = false;
+      bridgeConfirmBanner.dataset.approvalId = topReq.id;
+      if (bridgeConfirmSummary) bridgeConfirmSummary.textContent = `🤖 ${topReq.summary}`;
+      if (bridgeConfirmTab) bridgeConfirmTab.textContent = topReq.tabTitle || topReq.tabUrl || `Tab #${topReq.tabId || ""}`;
+    } else {
+      bridgeConfirmBanner.hidden = true;
+      delete bridgeConfirmBanner.dataset.approvalId;
+    }
+  }
+
+  if (!bridgeCockpitCard) return;
+
+  if (bridgeCwsShowcase) bridgeCwsShowcase.hidden = !isCws;
+  if (bridgeOssControls) bridgeOssControls.hidden = isCws;
+
+  if (bridgeConnChip) {
+    if (isCws) {
+      bridgeConnChip.textContent = "CWS 軽量版";
+    } else if (mode === "off") {
+      bridgeConnChip.textContent = "OFF (遮断中)";
+    } else if (!state.nativeConnected) {
+      bridgeConnChip.textContent = "Host 未接続";
+    } else if (state.host?.publicUrl) {
+      bridgeConnChip.textContent = `公開中 · ${mode.toUpperCase()}`;
+    } else {
+      bridgeConnChip.textContent = `ローカル有効 · ${mode.toUpperCase()}`;
+    }
+  }
+
+  if (bridgeDetachBtn) {
+    bridgeDetachBtn.hidden = attachedCount === 0;
+    if (attachedCount > 0) {
+      bridgeDetachBtn.textContent = `デタッチ (${attachedCount})`;
+    }
+  }
+
+  if (isCws) return;
+
+  for (const btn of bridgeModeBtns) {
+    btn.classList.toggle("is-active", btn.dataset.bridgeMode === mode);
+  }
+  for (const btn of bridgeScopeBtns) {
+    btn.classList.toggle("is-active", btn.dataset.bridgeScope === scope);
+  }
+  for (const btn of bridgeProviderBtns) {
+    btn.classList.toggle("is-active", btn.dataset.bridgeProvider === provider);
+  }
+
+  if (bridgeDomainForm) {
+    const needsInput = provider === "named" || provider === "relay";
+    bridgeDomainForm.hidden = !needsInput;
+    if (needsInput && bridgeDomainInput && document.activeElement !== bridgeDomainInput) {
+      if (provider === "named") {
+        if (bridgeDomainLabel) bridgeDomainLabel.textContent = "固定ドメイン（Cloudflare Named Tunnel）";
+        if (bridgeDomainSub) bridgeDomainSub.textContent = "例: gravity-cdp.solutus.jp（127.0.0.1:9229 転送先）";
+        bridgeDomainInput.placeholder = "gravity-cdp.solutus.jp";
+        bridgeDomainInput.value = state.config?.tunnelPref?.customDomain || "";
+      } else {
+        if (bridgeDomainLabel) bridgeDomainLabel.textContent = "永続ランダム URL（Workers Relay / Tailscale Funnel）";
+        if (bridgeDomainSub) bridgeDomainSub.textContent = "空欄時は Tailscale Funnel を自動検出、{slug} 差込可";
+        bridgeDomainInput.placeholder = "https://gravity-relay.<subname>.workers.dev/{slug}";
+        bridgeDomainInput.value = state.config?.tunnelPref?.relayUrl || "";
+      }
+    }
+    if (bridgeCfAccessCheck) {
+      bridgeCfAccessCheck.checked = Boolean(state.config?.tunnelPref?.cfAccessEnabled);
+    }
+  }
+
+  if (bridgeEndpointUrlEl) {
+    bridgeEndpointUrlEl.textContent = getEffectiveBridgeUrl(state);
+  }
+  if (bridgeDeviceSlugEl) {
+    if (state.host?.deviceSlug) {
+      const extra = state.host?.tunnelError ? ` (${state.host.tunnelError})` : ` (${state.host.tunnelState || "ready"})`;
+      bridgeDeviceSlugEl.textContent = `${state.host.deviceSlug}${extra}`;
+    } else {
+      bridgeDeviceSlugEl.textContent = state.nativeLastError
+        ? "未登録（下の「初回1行導入」を実行）"
+        : "待機中";
+    }
+  }
+
+  // Help Hub Tabs
+  for (const btn of bridgeHelpTabBtns) {
+    btn.classList.toggle("is-active", btn.dataset.bridgeHelpTab === bridgeUiState.activeHelpTab);
+  }
+  const help = buildBridgeHelpContent(state, bridgeUiState.activeHelpTab);
+  if (bridgeHelpDescEl) bridgeHelpDescEl.textContent = help.desc;
+  if (bridgeHelpCodeEl) bridgeHelpCodeEl.textContent = help.code;
+  if (bridgeDownloadSkillBtn) {
+    bridgeDownloadSkillBtn.hidden = bridgeUiState.activeHelpTab !== "skill";
+  }
+}
+
+bridgeHeaderBtn?.addEventListener("click", () => {
+  setUiTab("settings");
+  bridgeCockpitCard?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+bridgeConfirmApproveBtn?.addEventListener("click", () => {
+  const id = bridgeConfirmBanner?.dataset.approvalId;
+  if (id) void bridgePanelAction("resolve-approval", { approvalId: id, approved: true });
+});
+
+bridgeConfirmDenyBtn?.addEventListener("click", () => {
+  const id = bridgeConfirmBanner?.dataset.approvalId;
+  if (id) void bridgePanelAction("resolve-approval", { approvalId: id, approved: false });
+});
+
+bridgeDetachBtn?.addEventListener("click", async () => {
+  try {
+    await bridgePanelAction("detach-all");
+    showBridgeFeedback("デバッガを切断しました。");
+  } catch (err) {
+    showBridgeFeedback(err.message);
+  }
+});
+
+bridgeReconnectBtn?.addEventListener("click", async () => {
+  try {
+    await bridgePanelAction("reconnect-host");
+    showBridgeFeedback("ブリッジホストへ再接続を要求しました。");
+  } catch (err) {
+    showBridgeFeedback(err.message);
+  }
+});
+
+bridgeCwsCopyBtn?.addEventListener("click", async () => {
+  if (!bridgeCwsCmd) return;
+  await navigator.clipboard?.writeText(bridgeCwsCmd.textContent || "");
+  showBridgeFeedback("OSS Full Edition ビルドコマンドをコピーしました。");
+});
+
+for (const btn of bridgeModeBtns) {
+  btn.addEventListener("click", async () => {
+    try {
+      await bridgePanelAction("set-mode", { mode: btn.dataset.bridgeMode });
+      showBridgeFeedback(`権限モードを ${btn.dataset.bridgeMode.toUpperCase()} に切り替えました。`);
+    } catch (err) {
+      showBridgeFeedback(err.message);
+    }
+  });
+}
+
+for (const btn of bridgeScopeBtns) {
+  btn.addEventListener("click", async () => {
+    try {
+      await bridgePanelAction("set-scope", { scope: btn.dataset.bridgeScope });
+      showBridgeFeedback(
+        btn.dataset.bridgeScope === "active-tab"
+          ? "対象を現在のアクティブタブのみに制限しました。"
+          : "対象を Gravity CDP グループ・許可タブに切り替えました。"
+      );
+    } catch (err) {
+      showBridgeFeedback(err.message);
+    }
+  });
+}
+
+bridgeLeaseTabBtn?.addEventListener("click", async () => {
+  try {
+    await bridgePanelAction("lease-active-tab");
+    showBridgeFeedback("現在のタブを許可リストへ追加しました。");
+  } catch (err) {
+    showBridgeFeedback(err.message);
+  }
+});
+
+for (const btn of bridgeProviderBtns) {
+  btn.addEventListener("click", async () => {
+    const provider = btn.dataset.bridgeProvider;
+    const prev = bridgeUiState.state?.config?.tunnelPref || {};
+    try {
+      await bridgePanelAction("configure-tunnel", {
+        ...prev,
+        provider
+      });
+      showBridgeFeedback(`公開経路を ${btn.textContent.trim()} に設定しました。`);
+    } catch (err) {
+      showBridgeFeedback(err.message);
+    }
+  });
+}
+
+bridgeDomainForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const prev = bridgeUiState.state?.config?.tunnelPref || {};
+  const provider = prev.provider || "named";
+  const val = (bridgeDomainInput?.value || "").trim();
+  try {
+    await bridgePanelAction("configure-tunnel", {
+      ...prev,
+      provider,
+      ...(provider === "named" ? { customDomain: val } : { relayUrl: val }),
+      cfAccessEnabled: Boolean(bridgeCfAccessCheck?.checked)
+    });
+    showBridgeFeedback("ドメイン・公開経路設定を保存しホストへ反映しました。");
+  } catch (err) {
+    showBridgeFeedback(err.message);
+  }
+});
+
+bridgeCfAccessCheck?.addEventListener("change", async () => {
+  const prev = bridgeUiState.state?.config?.tunnelPref || {};
+  try {
+    await bridgePanelAction("configure-tunnel", {
+      ...prev,
+      cfAccessEnabled: Boolean(bridgeCfAccessCheck.checked)
+    });
+  } catch {}
+});
+
+bridgeCopyUrlBtn?.addEventListener("click", async () => {
+  const url = getEffectiveBridgeUrl(bridgeUiState.state);
+  await navigator.clipboard?.writeText(url);
+  showBridgeFeedback(`接続 URL (${url}) をコピーしました。`);
+});
+
+bridgeCopyTokenBtn?.addEventListener("click", async () => {
+  const tok = bridgeUiState.state?.host?.authToken;
+  if (!tok) {
+    showBridgeFeedback("まだホストからトークンを取得していません。「初回1行導入」を確認してください。");
+    return;
+  }
+  await navigator.clipboard?.writeText(tok);
+  showBridgeFeedback("Bearer 認証トークンをコピーしました。");
+});
+
+bridgeRotateTokenBtn?.addEventListener("click", async () => {
+  try {
+    await bridgePanelAction("rotate-token");
+    showBridgeFeedback("新しい Bearer トークンを再発行しました。");
+  } catch (err) {
+    showBridgeFeedback(err.message);
+  }
+});
+
+for (const btn of bridgeHelpTabBtns) {
+  btn.addEventListener("click", () => {
+    bridgeUiState.activeHelpTab = btn.dataset.bridgeHelpTab || "spark";
+    if (bridgeUiState.state) {
+      renderBridgeCockpitState(bridgeUiState.state);
+    }
+  });
+}
+
+bridgeCopySnippetBtn?.addEventListener("click", async () => {
+  const text = bridgeHelpCodeEl?.textContent || "";
+  await navigator.clipboard?.writeText(text);
+  showBridgeFeedback("接続ガイドをクリップボードにコピーしました。");
+});
+
+bridgeDownloadSkillBtn?.addEventListener("click", () => {
+  const help = buildBridgeHelpContent(bridgeUiState.state, "skill");
+  const blob = new Blob([help.code], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "SKILL.md";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  showBridgeFeedback("SKILL.md をダウンロードしました。");
+});
+
+void refreshBridgeState();
