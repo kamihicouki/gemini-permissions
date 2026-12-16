@@ -106,3 +106,28 @@ test("popup.html includes tachometer header button and official-style usage popo
     assert.ok(html.includes(id), `missing ${id} in popup.html`);
   }
 });
+
+test("parseOfficialUsageText handles spaced Japanese heading '1 週間の上限'", () => {
+  const now = new Date(2026, 11, 16, 20, 4, 0).getTime();
+  const sample = `
+使用量上限 ULTRA
+更新: たった今
+
+現在の使用量
+38% 使用中
+21:25にリセット
+
+1 週間の上限
+26% 使用中
+12 月 21 日の 10:25 にリセットされます
+`;
+  const parsed = parseOfficialUsageText(sample, now);
+  assert.ok(parsed);
+  assert.equal(parsed.fiveHourPct, 38);
+  assert.equal(parsed.weeklyPct, 26);
+  assert.ok(parsed.weeklyResetAt > now);
+  const metrics = computeUsagePaceMetrics(parsed, now);
+  assert.equal(metrics.hasData, true);
+  assert.equal(metrics.remainingWeeklyPct, 74);
+  assert.equal(metrics.paceLevel, "ok");
+});

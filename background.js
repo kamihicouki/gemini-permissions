@@ -3151,10 +3151,13 @@ async function saveOfficialUsageSnapshot(snapshot) {
 async function scrapeOfficialUsageFromTab(tabId, maxWaitMs = 5500) {
   if (typeof tabId !== "number" || tabId < 0) return null;
   const deadline = Date.now() + Math.max(1000, maxWaitMs);
+  let lastPartial = null;
   while (Date.now() <= deadline) {
     try {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
-      if (!tab || tab.discarded || !isOfficialUsageUrl(tab.url || tab.pendingUrl || "")) return null;
+      if (!tab || tab.discarded || !isOfficialUsageUrl(tab.url || tab.pendingUrl || "")) {
+        return lastPartial ? await saveOfficialUsageSnapshot(lastPartial) : null;
+      }
       const results = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => (document.body ? document.body.innerText || "" : "")
@@ -3163,14 +3166,17 @@ async function scrapeOfficialUsageFromTab(tabId, maxWaitMs = 5500) {
       const parsed = parseOfficialUsageText(text, Date.now());
       if (parsed) {
         parsed.sourceUrl = tab.url || "";
-        return await saveOfficialUsageSnapshot(parsed);
+        if (parsed.fiveHourPct !== null && parsed.weeklyPct !== null) {
+          return await saveOfficialUsageSnapshot(parsed);
+        }
+        lastPartial = parsed;
       }
     } catch {
-      return null;
+      return lastPartial ? await saveOfficialUsageSnapshot(lastPartial) : null;
     }
     await new Promise((resolve) => setTimeout(resolve, 450));
   }
-  return null;
+  return lastPartial ? await saveOfficialUsageSnapshot(lastPartial) : null;
 }
 
 async function syncOfficialUsageSnapshot({ openTempTabIfMissing = true } = {}) {

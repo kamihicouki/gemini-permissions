@@ -43,7 +43,7 @@ export function parseResetTimestamp(text, nowMs = Date.now(), kind = "5h") {
   const s = text.trim();
 
   // Japanese date + time: "12月21日の10:25にリセットされます" or "12月21日 10:25"
-  const jpDateTime = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:の|\s*)(\d{1,2}):(\d{2})/);
+  const jpDateTime = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*の\s*|\s*)(\d{1,2}):(\d{2})/);
   if (jpDateTime) {
     const month = Number(jpDateTime[1]) - 1;
     const day = Number(jpDateTime[2]);
@@ -118,35 +118,45 @@ export function parseOfficialUsageText(rawText, nowMs = Date.now()) {
   if (typeof rawText !== "string" || !rawText.trim()) return null;
   const text = rawText.replace(/\r\n/g, "\n");
 
-  const currentIdx = text.search(/現在の使用量|Current usage/i);
-  const weeklyIdx = text.search(/1週間の上限|Weekly limit/i);
+  const currentIdx = text.search(/現在の使用量|Current\s+usage/i);
+  const weeklyIdx = text.search(/[1１]\s*週間の上限|週間(?:の上限|リミット|の使用量)|Weekly\s+limit/i);
 
   let currentSection = "";
   let weeklySection = "";
 
   if (currentIdx >= 0 && weeklyIdx > currentIdx) {
     currentSection = text.slice(currentIdx, weeklyIdx);
-    weeklySection = text.slice(weeklyIdx, weeklyIdx + 260);
+    weeklySection = text.slice(weeklyIdx, weeklyIdx + 300);
   } else if (currentIdx >= 0) {
     currentSection = text.slice(currentIdx, currentIdx + 240);
   } else if (weeklyIdx >= 0) {
-    weeklySection = text.slice(weeklyIdx, weeklyIdx + 260);
+    weeklySection = text.slice(weeklyIdx, weeklyIdx + 300);
   }
 
   let fiveHourPct = extractPercent(currentSection);
   let weeklyPct = extractPercent(weeklySection);
 
-  // Fallback: if headings weren't matched verbatim, inspect first two "% 使用中 / % used" matches
-  if (fiveHourPct === null && weeklyPct === null) {
-    const allPct = Array.from(text.matchAll(/(\d{1,3})\s*%\s*(?:使用中|used)/gi)).map((m) => clampPct(m[1]));
-    if (allPct.length >= 1) fiveHourPct = allPct[0];
-    if (allPct.length >= 2) weeklyPct = allPct[1];
+  // Fallback: if either section wasn't matched verbatim, inspect first two "% 使用中 / % used" matches
+  if (fiveHourPct === null || weeklyPct === null) {
+    const scope = currentIdx >= 0 ? text.slice(currentIdx) : text;
+    const allPct = Array.from(scope.matchAll(/(\d{1,3})\s*%\s*(?:使用中|used)/gi)).map((m) => clampPct(m[1]));
+    if (fiveHourPct === null && allPct.length >= 1) fiveHourPct = allPct[0];
+    if (weeklyPct === null && allPct.length >= 2) weeklyPct = allPct[1];
   }
 
   if (fiveHourPct === null && weeklyPct === null) return null;
 
-  const fiveHourResetLabel = extractResetLine(currentSection);
-  const weeklyResetLabel = extractResetLine(weeklySection);
+  let fiveHourResetLabel = extractResetLine(currentSection);
+  let weeklyResetLabel = extractResetLine(weeklySection);
+  if (!fiveHourResetLabel || !weeklyResetLabel) {
+    const scope = currentIdx >= 0 ? text.slice(currentIdx) : text;
+    const resetLines = scope
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && /リセット|reset/i.test(l));
+    if (!fiveHourResetLabel && resetLines.length >= 1) fiveHourResetLabel = resetLines[0].slice(0, 80);
+    if (!weeklyResetLabel && resetLines.length >= 2) weeklyResetLabel = resetLines[1].slice(0, 80);
+  }
 
   const planMatch = text.match(/\b(ULTRA|AI\s*ULTRA|PRO|AI\s*PRO)\b/);
   const planLabel = planMatch ? planMatch[1].replace(/\s+/g, " ").toUpperCase() : "";
