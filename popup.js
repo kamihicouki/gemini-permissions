@@ -2522,8 +2522,8 @@ function buildMergedConversations(payload) {
     const resolvedTitle = pickBestConversationTitle(
       base.id,
       sidebarEntry?.inLatestScan ? sidebarEntry.title : "",
-      openEntry?.reliableTitle ? openEntry.title : "",
       sidebarEntry?.title,
+      openEntry?.reliableTitle ? openEntry.title : "",
       base.title,
       openEntry?.title,
       deepSummary?.title,
@@ -3480,6 +3480,7 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
 
 function renderAutoApproval(payload) {
   if (!payload?.config) return;
+  autoApprovalRenderSeq += 1;
   if (listInteractionState.pointerDownInList) {
     listInteractionState.pendingPayload = payload;
     return;
@@ -4159,17 +4160,26 @@ function renderAutoApproval(payload) {
   }
 }
 
+let autoApprovalRenderSeq = 0;
+
 async function refreshAutoApproval() {
+  const seq = ++autoApprovalRenderSeq;
   try {
-    renderAutoApproval(await autoApprovalAction("status"));
+    const payload = await autoApprovalAction("status");
+    if (seq < autoApprovalRenderSeq) return;
+    renderAutoApproval(payload);
   } catch {
+    if (seq < autoApprovalRenderSeq) return;
     showText(autoFeedback, "自動承認の状態を取得できませんでした。");
   }
 }
 
 async function pollWatchedConversations() {
+  const seq = ++autoApprovalRenderSeq;
   try {
-    renderAutoApproval(await autoApprovalAction("poll-watched"));
+    const payload = await autoApprovalAction("poll-watched");
+    if (seq < autoApprovalRenderSeq) return;
+    renderAutoApproval(payload);
   } catch {
     // 一時的な通信失敗は次回サイクルで再取得
   }

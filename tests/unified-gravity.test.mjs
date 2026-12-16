@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.17.1');
+  assert.equal(manifest.version, '4.18.0');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.17.1");
-  assert.equal(pkg.version, "4.17.1");
+  assert.equal(manifest.version, "4.18.0");
+  assert.equal(pkg.version, "4.18.0");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -968,4 +968,47 @@ test("v4.17.1: live official-sidebar tasks self-heal from stale tombstones/noteb
   assert.match(content, /function resolveSidebarNavRoot\(\)/);
   assert.match(content, /function extractConversationIdFromSidebarNode\(node\)/);
   assert.match(content, /function stripSidebarRowNoiseText\(el\)/);
+});
+
+test("v4.18.0: official sidebar hides archived tasks non-destructively and restores on unarchive", () => {
+  const contentCode = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  assert.match(contentCode, /ARCHIVED_ROW_ATTR\s*=\s*"data-gemini-gravity-archived"/);
+  assert.match(contentCode, /display:\s*none\s*!important/);
+  assert.match(contentCode, /function applyOfficialSidebarArchiveVisibility\(\)/);
+  assert.match(contentCode, /function rebuildArchivedConvIds\(taxonomyMap, catalogMap\)/);
+  assert.match(contentCode, /chrome\.storage\?\.onChanged\?\.addListener\(onStorageChangedForArchive\)/);
+  assert.match(contentCode, /void loadArchivedConvIdsFromStorage\(\);/);
+  const fnStart = contentCode.indexOf("function applyOfficialSidebarArchiveVisibility()");
+  const fnEnd = contentCode.indexOf("function rebuildArchivedConvIds(", fnStart);
+  const fnBody = contentCode.slice(fnStart, fnEnd);
+  assert.doesNotMatch(fnBody, /\.remove\(\)|removeChild\(/, "archive hiding must never delete DOM nodes");
+});
+
+test("v4.18.0: official sidebar title takes precedence over lagging tab.title and /gem/ + async seq guard are wired", () => {
+  const bgCode = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const contentCode = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const popupCode = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  const fnStart = bgCode.indexOf("function resolveTabConversationTitle(");
+  const fnEnd = bgCode.indexOf("function extractConversationId(", fnStart);
+  const fnBody = bgCode.slice(fnStart, fnEnd);
+  assert.ok(
+    fnBody.indexOf("lookupSidebarCatalogEntry(sidebarCatalog, cid)") < fnBody.indexOf("cleanGeminiTitle(tab?.title)"),
+    "resolveTabConversationTitle must check official sidebarCatalog before tab.title"
+  );
+  assert.match(fnBody, /isTitleOwnedByOtherSidebarConv\(rawCleaned, cid, sidebarCatalog\)/);
+
+  assert.ok(bgCode.includes("gem\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9_-]+"), "background.js must support /gem/<gemId>/<cid>");
+  assert.match(contentCode, /sidebarConvLinkSelector\s*=\s*"a\[href\*='\/app\/'\], a\[href\*='\/gem\/'\]"/);
+  assert.match(contentCode, /type:\s*"active-url-changed"/);
+  assert.match(bgCode, /if \(message\.type === "active-url-changed"\)/);
+
+  assert.match(popupCode, /let autoApprovalRenderSeq = 0;/);
+  assert.match(popupCode, /if \(seq < autoApprovalRenderSeq\) return;/);
+  const decStart = popupCode.indexOf("const resolvedTitle = pickBestConversationTitle(");
+  const decChunk = popupCode.slice(decStart, decStart + 320);
+  assert.ok(
+    decChunk.indexOf("sidebarEntry?.title") < decChunk.indexOf("openEntry?.reliableTitle"),
+    "popup.js decorate must prioritize sidebarEntry.title over openEntry.title"
+  );
 });
