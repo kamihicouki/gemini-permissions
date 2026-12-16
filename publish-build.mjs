@@ -83,6 +83,7 @@ const runtimeFiles = [
   "popup.js",
   "storage/text-search-utils.mjs",
   "storage/project-utils.mjs",
+  "storage/usage-meter-utils.mjs",
   "storage/idb-store.mjs",
   "storage/sqlite-engine.mjs",
   "storage/db-worker.mjs",
