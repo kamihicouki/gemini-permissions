@@ -13,6 +13,12 @@ import {
   normalizeProjectIdRef,
   normalizeProjectsList
 } from "./storage/project-utils.mjs";
+import {
+  isOfficialUsageUrl,
+  parseOfficialUsageText,
+  normalizeUsageSnapshot,
+  computeUsagePaceMetrics
+} from "./storage/usage-meter-utils.mjs";
 
 installAgyController();
 
@@ -63,6 +69,7 @@ const watchHeartbeatAlarm = "gemini-watch-heartbeat";
 const quotaResumeAlarm = "gemini-quota-resume";
 const quotaConfigKey = "geminiQuotaConfig";
 const quotaStateKey = "geminiQuotaState";
+const officialUsageSnapshotKey = "geminiOfficialUsageSnapshot";
 const soundEnabledKey = "geminiSoundEnabled";
 const taskTaxonomyKey = "geminiTaskTaxonomy";
 const projectsKey = "geminiProjects";
@@ -3125,6 +3132,84 @@ async function getQuotaState() {
   return raw && typeof raw === "object" ? { ...defaultQuotaState(), ...raw } : defaultQuotaState();
 }
 
+async function getOfficialUsageSnapshot() {
+  const data = await chrome.storage.local.get(officialUsageSnapshotKey);
+  return normalizeUsageSnapshot(data[officialUsageSnapshotKey]);
+}
+
+async function saveOfficialUsageSnapshot(snapshot) {
+  const norm = normalizeUsageSnapshot(snapshot);
+  if (!norm) return null;
+  await chrome.storage.local.set({ [officialUsageSnapshotKey]: norm });
+  broadcastRealtimeSync("official_usage_updated", {
+    fiveHourPct: norm.fiveHourPct,
+    weeklyPct: norm.weeklyPct
+  });
+  return norm;
+}
+
+async function scrapeOfficialUsageFromTab(tabId, maxWaitMs = 5500) {
+  if (typeof tabId !== "number" || tabId < 0) return null;
+  const deadline = Date.now() + Math.max(1000, maxWaitMs);
+  let lastPartial = null;
+  while (Date.now() <= deadline) {
+    try {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab || tab.discarded || !isOfficialUsageUrl(tab.url || tab.pendingUrl || "")) {
+        return lastPartial ? await saveOfficialUsageSnapshot(lastPartial) : null;
+      }
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => (document.body ? document.body.innerText || "" : "")
+      });
+      const text = results?.[0]?.result || "";
+      const parsed = parseOfficialUsageText(text, Date.now());
+      if (parsed) {
+        parsed.sourceUrl = tab.url || "";
+        if (parsed.fiveHourPct !== null && parsed.weeklyPct !== null) {
+          return await saveOfficialUsageSnapshot(parsed);
+        }
+        lastPartial = parsed;
+      }
+    } catch {
+      return lastPartial ? await saveOfficialUsageSnapshot(lastPartial) : null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 450));
+  }
+  return lastPartial ? await saveOfficialUsageSnapshot(lastPartial) : null;
+}
+
+async function syncOfficialUsageSnapshot({ openTempTabIfMissing = true } = {}) {
+  const existing = await chrome.tabs.query({
+    url: ["https://gemini.google.com/usage*", "https://gemini.google.com/u/*/usage*"]
+  }).catch(() => []);
+  const liveTab = existing.find((t) => typeof t.id === "number" && !t.discarded);
+  if (liveTab) {
+    const snap = await scrapeOfficialUsageFromTab(liveTab.id, 4500);
+    if (snap) return snap;
+  }
+  if (!openTempTabIfMissing) return await getOfficialUsageSnapshot();
+
+  let tempTab = null;
+  try {
+    tempTab = await chrome.tabs.create({
+      url: "https://gemini.google.com/usage",
+      active: false
+    });
+    if (typeof tempTab?.id === "number") {
+      const snap = await scrapeOfficialUsageFromTab(tempTab.id, 8500);
+      if (snap) return snap;
+    }
+  } catch {
+    // ignore background tab errors
+  } finally {
+    if (typeof tempTab?.id === "number") {
+      await chrome.tabs.remove(tempTab.id).catch(() => {});
+    }
+  }
+  return await getOfficialUsageSnapshot();
+}
+
 async function reconcileQuotaResumeAlarm(quotaStateArg, quotaConfigArg) {
   const [state, qcfg] = await Promise.all([
     quotaStateArg ? Promise.resolve(quotaStateArg) : getQuotaState(),
@@ -3319,8 +3404,11 @@ function computeUsageStats(history, config) {
   startOfToday.setHours(0, 0, 0, 0);
   const todayMs = startOfToday.getTime();
 
+  const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
   let lastHourCount = 0;
   let todayCount = 0;
+  let weekTotalCount = 0;
+  let totalCount = 0;
   let earliestTodayAt = now;
   const todayByConv = new Map();
   const titleMap = new Map((config?.targets ?? []).map((t) => [t.id, t.title]));
@@ -3328,6 +3416,8 @@ function computeUsageStats(history, config) {
   for (const item of history ?? []) {
     if (item.outcome !== "click-accepted" && item.outcome !== "click-unconfirmed") continue;
     const ts = item.at || 0;
+    totalCount += 1;
+    if (ts >= sevenDaysAgo) weekTotalCount += 1;
     if (ts >= oneHourAgo) lastHourCount += 1;
     if (ts >= todayMs) {
       todayCount += 1;
@@ -3358,6 +3448,8 @@ function computeUsageStats(history, config) {
   return {
     lastHourCount,
     todayCount,
+    weekTotalCount,
+    totalCount,
     pacePerHour,
     byConversation
   };
@@ -3367,7 +3459,7 @@ async function autoApprovalPanelState(options = {}) {
   void backfillServerStartTimesOnce();
   const includeLegacyBodies = options.includeLegacyBodies === true;
   const targetWindowId = Number.isInteger(options.windowId) && options.windowId >= 0 ? options.windowId : null;
-  const [config, history, tabs, windowActiveTabs, activeTabs, quotaConfig, quotaState, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog, projects, deletedConversations, notebookConversations] = await Promise.all([
+  const [config, history, tabs, windowActiveTabs, activeTabs, quotaConfig, quotaState, officialUsageSnapshot, soundEnabled, taskTaxonomy, watchViewPrefs, conversationResources, conversationBodies, sidebarCatalog, projects, deletedConversations, notebookConversations] = await Promise.all([
     getAutoApprovalConfig(),
     getAutoApprovalHistory(),
     queryGeminiTasks(),
@@ -3375,6 +3467,7 @@ async function autoApprovalPanelState(options = {}) {
     chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []),
     getQuotaConfig(),
     getQuotaState(),
+    getOfficialUsageSnapshot(),
     getSoundEnabled(),
     getTaskTaxonomy(),
     getWatchViewPrefs(),
@@ -3505,6 +3598,7 @@ async function autoApprovalPanelState(options = {}) {
     activeTab,
     quotaConfig,
     quotaState,
+    officialUsage: computeUsagePaceMetrics(officialUsageSnapshot, nowCheck),
     usageStats: computeUsageStats(history, config),
     soundEnabled,
     taskTaxonomy,
@@ -4187,6 +4281,29 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         await runQuotaResumeCycle(true);
         return await autoApprovalPanelState(stateOpts);
       }
+      if (message.type === "sync-official-usage") {
+        await syncOfficialUsageSnapshot({ openTempTabIfMissing: message.openTempTabIfMissing !== false });
+        return await autoApprovalPanelState(stateOpts);
+      }
+      if (message.type === "open-official-usage-tab") {
+        const existing = await chrome.tabs.query({
+          url: ["https://gemini.google.com/usage*", "https://gemini.google.com/u/*/usage*"]
+        }).catch(() => []);
+        const found = existing.find((t) => typeof t.id === "number");
+        if (found) {
+          await chrome.tabs.update(found.id, { active: true });
+          if (typeof found.windowId === "number") {
+            await chrome.windows.update(found.windowId, { focused: true }).catch(() => {});
+          }
+          void scrapeOfficialUsageFromTab(found.id, 4000);
+        } else {
+          const created = await chrome.tabs.create({ url: "https://gemini.google.com/usage", active: true });
+          if (typeof created?.id === "number") {
+            void scrapeOfficialUsageFromTab(created.id, 7000);
+          }
+        }
+        return await autoApprovalPanelState(stateOpts);
+      }
       if (message.type === "open-gemini-usage") {
         const tabs = await queryGeminiTasks();
         const target = tabs.find((t) => t.active && !t.discarded) || tabs.find((t) => !t.discarded);
@@ -4249,6 +4366,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     const tabUrl = tab.url || tab.pendingUrl || "";
     if ((changeInfo.url || geminiTitleChanged) && isGeminiOriginUrl(tabUrl)) {
       broadcastRealtimeSync(changeInfo.url ? "tab_url_changed" : "tab_title_changed", { tabId });
+    }
+    if (changeInfo.status === "complete" && isOfficialUsageUrl(tabUrl)) {
+      void scrapeOfficialUsageFromTab(tabId, 4500);
     }
     if (isGeminiAppUrl(tabUrl) && !isGeminiTaskUrl(tabUrl) && tabId !== patrolRuntime.patrolTabId) {
       const intent = recentTabConversationIntents.get(tabId);

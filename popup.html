@@ -16,7 +16,7 @@
             <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
           </svg>
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label" class="g-sr-only">v4.18.0</span>
+          <span id="dev-version-label" class="g-sr-only">v4.18.2</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -49,6 +49,17 @@
           </svg>
           <span id="watch-bg-open-badge" class="g-top-icon-badge" aria-hidden="true"></span>
         </button>
+        <button id="usage-meter-btn" type="button" class="g-icon-action-btn g-usage-meter-btn" aria-expanded="false" aria-controls="usage-meter-popover" aria-label="Gemini 使用量上限" data-tip-title="Gemini 使用量上限" data-tip-sub="クリックして5時間枠・週間リミット・ペースを確認">
+          <svg id="usage-meter-svg" class="g-usage-tacho-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path class="g-tacho-track" d="M 4.57 14.67 A 8.2 8.2 0 1 1 19.43 14.67" fill="none" stroke-width="2.1" stroke-linecap="round"/>
+            <path class="g-tacho-redzone" d="M 18.88 6.80 A 8.2 8.2 0 0 1 19.43 14.67" fill="none" stroke-width="2.1" stroke-linecap="round"/>
+            <line id="usage-tacho-needle" class="g-tacho-needle" x1="12" y1="11.2" x2="6.38" y2="13.82" fill="none" stroke-width="1.9" stroke-linecap="round"/>
+            <circle id="usage-tacho-hub" class="g-tacho-hub" cx="12" cy="11.2" r="1.5"/>
+            <rect class="g-fuel-track" x="3" y="19.2" width="18" height="2.4" rx="1.2"/>
+            <rect id="usage-fuel-fill" class="g-fuel-fill" x="3" y="19.2" width="0.8" height="2.4" rx="1.2"/>
+            <line id="usage-fuel-pace" class="g-fuel-pace" x1="12" y1="17.8" x2="12" y2="22.8" fill="none" stroke-width="1.2" stroke-linecap="round" hidden/>
+          </svg>
+        </button>
         <button id="switch-agy-panel-btn" type="button" class="g-icon-action-btn" aria-label="Antigravity Remote Control へ切替" data-tip-title="Antigravity 公式パネルへ切替" data-tip-sub="Antigravity Remote Control へ切替 (⌥⇧G でいつでも往復)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2.5"/>
@@ -79,7 +90,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.18.0</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.18.2</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -100,6 +111,60 @@
           </svg>
           <span>今すぐ更新を確認</span>
         </button>
+      </div>
+
+      <div id="usage-meter-popover" class="g-dev-popover g-usage-meter-popover" role="region" aria-label="Gemini 使用量上限" hidden>
+        <div class="g-usage-pop-head">
+          <div class="g-usage-pop-title-group">
+            <span class="g-usage-pop-title">使用量上限</span>
+            <span id="usage-pop-plan" class="g-usage-plan-badge" hidden>ULTRA</span>
+          </div>
+          <div class="g-usage-pop-actions">
+            <button id="usage-pop-sync" type="button" class="g-usage-pop-icon-btn" aria-label="使用量を更新" title="公式使用量を今すぐ取得">
+              <svg id="usage-pop-sync-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+                <polyline points="21 3 21 9 15 9"/>
+              </svg>
+            </button>
+            <button id="usage-pop-open" type="button" class="g-usage-pop-link-btn" title="gemini.google.com/usage を開く">公式 ↗</button>
+          </div>
+        </div>
+
+        <div id="usage-pop-updated" class="g-usage-pop-updated">未取得 — 更新を押して公式使用量を同期</div>
+
+        <div class="g-usage-quota-card">
+          <div class="g-usage-quota-row">
+            <span class="g-usage-quota-label">現在の使用量（5時間枠）</span>
+            <span id="usage-pop-5h-pct" class="g-usage-quota-val">--%</span>
+          </div>
+          <div class="g-usage-bar-track">
+            <div id="usage-pop-5h-bar" class="g-usage-bar-fill" style="width: 0%;"></div>
+          </div>
+          <div class="g-usage-quota-sub">
+            <span id="usage-pop-5h-reset">リセット時刻未取得</span>
+            <span id="usage-pop-5h-status" class="g-usage-sub-status">未取得</span>
+          </div>
+        </div>
+
+        <div class="g-usage-quota-card">
+          <div class="g-usage-quota-row">
+            <span class="g-usage-quota-label">1週間の上限</span>
+            <span id="usage-pop-wk-pct" class="g-usage-quota-val">--%</span>
+          </div>
+          <div class="g-usage-bar-track">
+            <div id="usage-pop-wk-bar" class="g-usage-bar-fill" style="width: 0%;"></div>
+            <div id="usage-pop-wk-pace-marker" class="g-usage-pace-marker" style="left: 0%;" hidden title="現時点の理想ペース"></div>
+          </div>
+          <div class="g-usage-quota-sub">
+            <span id="usage-pop-wk-reset">リセット日時未取得</span>
+            <span id="usage-pop-wk-pace-pill" class="g-usage-pace-pill">未取得</span>
+          </div>
+        </div>
+
+        <div class="g-usage-total-card">
+          <div id="usage-pop-total-line" class="g-usage-total-line">週間残余: -- · 週末予測: --</div>
+          <div id="usage-pop-actions-line" class="g-usage-total-sub">自動承認累計: 本日 0回 / 直近7日 0回</div>
+        </div>
       </div>
     </div>
   </header>

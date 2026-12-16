@@ -25,6 +25,28 @@ const devVersionDot = document.querySelector("#dev-version-dot");
 const devVersionLabel = document.querySelector("#dev-version-label");
 const devVersionChev = document.querySelector("#dev-version-chev");
 const devPopover = document.querySelector("#dev-popover");
+const usageMeterBtn = document.querySelector("#usage-meter-btn");
+const usageMeterPopover = document.querySelector("#usage-meter-popover");
+const usageTachoNeedle = document.querySelector("#usage-tacho-needle");
+const usageFuelFill = document.querySelector("#usage-fuel-fill");
+const usageFuelPace = document.querySelector("#usage-fuel-pace");
+const usagePopPlan = document.querySelector("#usage-pop-plan");
+const usagePopUpdated = document.querySelector("#usage-pop-updated");
+const usagePopSyncBtn = document.querySelector("#usage-pop-sync");
+const usagePopSyncIcon = document.querySelector("#usage-pop-sync-icon");
+const usagePopOpenBtn = document.querySelector("#usage-pop-open");
+const usagePop5hPct = document.querySelector("#usage-pop-5h-pct");
+const usagePop5hBar = document.querySelector("#usage-pop-5h-bar");
+const usagePop5hReset = document.querySelector("#usage-pop-5h-reset");
+const usagePop5hStatus = document.querySelector("#usage-pop-5h-status");
+const usagePopWkPct = document.querySelector("#usage-pop-wk-pct");
+const usagePopWkBar = document.querySelector("#usage-pop-wk-bar");
+const usagePopWkPaceMarker = document.querySelector("#usage-pop-wk-pace-marker");
+const usagePopWkReset = document.querySelector("#usage-pop-wk-reset");
+const usagePopWkPacePill = document.querySelector("#usage-pop-wk-pace-pill");
+const usagePopTotalLine = document.querySelector("#usage-pop-total-line");
+const usagePopActionsLine = document.querySelector("#usage-pop-actions-line");
+const usageMeterUiState = { popoverOpen: false, syncing: false };
 const devPopVersion = document.querySelector("#dev-pop-version");
 const autoReload = document.querySelector("#auto-reload");
 const checkBuild = document.querySelector("#check-build");
@@ -309,8 +331,22 @@ function isWarnBuildMessage(text) {
   return typeof text === "string" && /権限が増える|保留|エラー|できません/.test(text);
 }
 
+function setUsageMeterPopoverOpen(open) {
+  if (!usageMeterPopover || !usageMeterBtn) return;
+  if (open) {
+    closeModeMenu();
+    if (devUiState.popoverOpen) setDevPopoverOpen(false);
+  }
+  usageMeterUiState.popoverOpen = Boolean(open);
+  usageMeterPopover.hidden = !usageMeterUiState.popoverOpen;
+  usageMeterBtn.setAttribute("aria-expanded", String(usageMeterUiState.popoverOpen));
+}
+
 function setDevPopoverOpen(open) {
-  if (open) closeModeMenu();
+  if (open) {
+    closeModeMenu();
+    if (usageMeterUiState.popoverOpen) setUsageMeterPopoverOpen(false);
+  }
   devUiState.popoverOpen = Boolean(open && devUiState.available);
   devPopover.hidden = !devUiState.popoverOpen;
   devVersionPill.setAttribute("aria-expanded", String(devUiState.popoverOpen));
@@ -1161,6 +1197,7 @@ for (const item of modeMenuItems) {
 
 document.addEventListener("click", () => {
   if (devUiState.popoverOpen) setDevPopoverOpen(false);
+  if (usageMeterUiState.popoverOpen) setUsageMeterPopoverOpen(false);
   if (modeMenuState.open) closeModeMenu();
 });
 
@@ -1170,6 +1207,9 @@ document.addEventListener("keydown", (event) => {
       const anchor = modeMenuState.anchorEl;
       closeModeMenu();
       anchor?.focus();
+    } else if (usageMeterUiState.popoverOpen) {
+      setUsageMeterPopoverOpen(false);
+      usageMeterBtn?.focus();
     } else if (devUiState.popoverOpen) {
       setDevPopoverOpen(false);
       devVersionPill.focus();
@@ -3269,7 +3309,175 @@ function renderUsageCountdownOnly(quotaState, quotaConfig) {
   }
 }
 
+function formatRelativeUsageAge(fetchedAt) {
+  if (!Number.isFinite(fetchedAt)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - fetchedAt) / 1000));
+  if (diffSec < 60) return "たった今";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}分前`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}時間前`;
+  return `${Math.floor(diffHr / 24)}日前`;
+}
+
+function renderUsageMeterHeaderAndPopover(payload) {
+  if (!usageMeterBtn) return;
+  const u = payload?.officialUsage;
+  const stats = payload?.usageStats ?? { lastHourCount: 0, todayCount: 0, weekTotalCount: 0, totalCount: 0 };
+  const hasData = Boolean(u?.hasData);
+  const p5 = hasData && Number.isFinite(u.fiveHourPct) ? Math.max(0, Math.min(100, u.fiveHourPct)) : null;
+  const pw = hasData && Number.isFinite(u.weeklyPct) ? Math.max(0, Math.min(100, u.weeklyPct)) : null;
+  const pe = hasData && Number.isFinite(u.elapsedPct) ? Math.max(0, Math.min(100, u.elapsedPct)) : null;
+
+  // Update Tachometer needle (5h limit: -115deg .. +115deg)
+  if (usageTachoNeedle) {
+    const angleDeg = -115 + ((p5 ?? 0) / 100) * 230;
+    const rad = ((angleDeg - 90) * Math.PI) / 180;
+    const x2 = 12 + 6.2 * Math.cos(rad);
+    const y2 = 11.2 + 6.2 * Math.sin(rad);
+    usageTachoNeedle.setAttribute("x2", x2.toFixed(2));
+    usageTachoNeedle.setAttribute("y2", y2.toFixed(2));
+  }
+
+  // Update Fuel bar (weekly limit) & pace tick
+  if (usageFuelFill) {
+    const w = pw !== null ? Math.max(0.8, (pw / 100) * 18) : 0.8;
+    usageFuelFill.setAttribute("width", w.toFixed(2));
+  }
+  if (usageFuelPace) {
+    if (pe !== null) {
+      const px = 3 + (pe / 100) * 18;
+      usageFuelPace.setAttribute("x1", px.toFixed(2));
+      usageFuelPace.setAttribute("x2", px.toFixed(2));
+      usageFuelPace.hidden = false;
+    } else {
+      usageFuelPace.hidden = true;
+    }
+  }
+
+  usageMeterBtn.classList.toggle("is-idle", !hasData);
+  usageMeterBtn.classList.toggle("is-5h-warn", u?.fiveHourLevel === "warn");
+  usageMeterBtn.classList.toggle("is-5h-over", u?.fiveHourLevel === "over");
+  usageMeterBtn.classList.toggle("is-wk-warn", u?.paceLevel === "warn");
+  usageMeterBtn.classList.toggle("is-wk-over", u?.paceLevel === "over");
+
+  if (hasData) {
+    const diffStr = Number.isFinite(u.diffPt) ? ` (${u.diffPt >= 0 ? "+" : ""}${u.diffPt}pt)` : "";
+    usageMeterBtn.dataset.tipTitle = `Gemini 使用量: 5h ${p5 ?? "--"}% / 週 ${pw ?? "--"}%`;
+    usageMeterBtn.dataset.tipSub = `${u.paceLabel || "適正ペース"}${diffStr} · クリックして詳細を表示`;
+  } else {
+    usageMeterBtn.dataset.tipTitle = "Gemini 使用量上限";
+    usageMeterBtn.dataset.tipSub = "クリックして公式使用量を取得・表示";
+  }
+
+  if (usagePopPlan) {
+    if (u?.planLabel) {
+      usagePopPlan.textContent = u.planLabel;
+      usagePopPlan.hidden = false;
+    } else {
+      usagePopPlan.hidden = true;
+    }
+  }
+
+  if (usagePopUpdated) {
+    if (usageMeterUiState.syncing) {
+      usagePopUpdated.textContent = "公式使用量ページから同期中…";
+    } else if (hasData) {
+      const age = formatRelativeUsageAge(u.fetchedAt);
+      usagePopUpdated.textContent = `更新: ${age || u.updatedLabel || "たった今"}`;
+    } else {
+      usagePopUpdated.textContent = "未取得 — 更新を押すか gemini.google.com/usage を開くと自動同期";
+    }
+  }
+
+  if (usagePop5hPct) usagePop5hPct.textContent = p5 !== null ? `${p5}% 使用中` : "--%";
+  if (usagePop5hBar) {
+    usagePop5hBar.style.width = `${p5 ?? 0}%`;
+    usagePop5hBar.className = "g-usage-bar-fill" + (u?.fiveHourLevel === "over" ? " is-over" : u?.fiveHourLevel === "warn" ? " is-warn" : "");
+  }
+  if (usagePop5hReset) usagePop5hReset.textContent = u?.fiveHourResetLabel || "リセット時刻未取得";
+  if (usagePop5hStatus) usagePop5hStatus.textContent = u?.fiveHourLabel || "未取得";
+
+  if (usagePopWkPct) usagePopWkPct.textContent = pw !== null ? `${pw}% 使用中` : "--%";
+  if (usagePopWkBar) {
+    usagePopWkBar.style.width = `${pw ?? 0}%`;
+    usagePopWkBar.className = "g-usage-bar-fill" + (u?.paceLevel === "over" ? " is-over" : u?.paceLevel === "warn" ? " is-warn" : "");
+  }
+  if (usagePopWkPaceMarker) {
+    if (pe !== null) {
+      usagePopWkPaceMarker.style.left = `${pe}%`;
+      usagePopWkPaceMarker.hidden = false;
+    } else {
+      usagePopWkPaceMarker.hidden = true;
+    }
+  }
+  if (usagePopWkReset) usagePopWkReset.textContent = u?.weeklyResetLabel || "リセット日時未取得";
+  if (usagePopWkPacePill) {
+    const diffPart = Number.isFinite(u?.diffPt) ? ` (${u.diffPt >= 0 ? "+" : ""}${u.diffPt}pt)` : "";
+    usagePopWkPacePill.textContent = hasData ? `${u.paceLabel || "適正ペース"}${diffPart}` : "未取得";
+    usagePopWkPacePill.className = "g-usage-pace-pill" + (u?.paceLevel === "over" ? " is-over" : u?.paceLevel === "warn" ? " is-warn" : u?.paceLevel === "ok" ? " is-ok" : "");
+  }
+
+  if (usagePopTotalLine) {
+    if (hasData && pw !== null) {
+      const remain = Number.isFinite(u.remainingWeeklyPct) ? `${u.remainingWeeklyPct}%` : "--";
+      const elapsedPart = pe !== null ? `経過 ${pe}%` : "";
+      const projPart = Number.isFinite(u.projectedWeeklyPct) ? `週末予測 ${u.projectedWeeklyPct}%` : "";
+      usagePopTotalLine.textContent = [`週間残余 ${remain}`, elapsedPart, projPart].filter(Boolean).join(" · ");
+    } else {
+      usagePopTotalLine.textContent = "週間残余: -- · 週末予測: --";
+    }
+  }
+  if (usagePopActionsLine) {
+    const weekCnt = Number.isFinite(stats.weekTotalCount) ? stats.weekTotalCount : stats.todayCount;
+    usagePopActionsLine.textContent = `自動承認累計: 本日 ${stats.todayCount}回 / 直近7日 ${weekCnt}回`;
+  }
+}
+
+async function triggerOfficialUsageSync() {
+  if (usageMeterUiState.syncing) return;
+  usageMeterUiState.syncing = true;
+  usagePopSyncIcon?.classList.add("is-spinning");
+  if (usagePopSyncBtn) usagePopSyncBtn.disabled = true;
+  renderUsageMeterHeaderAndPopover(uiState.lastPayload);
+  try {
+    const nextPayload = await autoApprovalAction("sync-official-usage", { openTempTabIfMissing: true });
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    if (usagePopUpdated) usagePopUpdated.textContent = error?.message || "同期に失敗しました";
+  } finally {
+    usageMeterUiState.syncing = false;
+    usagePopSyncIcon?.classList.remove("is-spinning");
+    if (usagePopSyncBtn) usagePopSyncBtn.disabled = false;
+    renderUsageMeterHeaderAndPopover(uiState.lastPayload);
+  }
+}
+
+usageMeterBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const nextOpen = !usageMeterUiState.popoverOpen;
+  setUsageMeterPopoverOpen(nextOpen);
+  if (nextOpen && !uiState.lastPayload?.officialUsage?.hasData && !usageMeterUiState.syncing) {
+    void triggerOfficialUsageSync();
+  }
+});
+
+usageMeterPopover?.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+
+usagePopSyncBtn?.addEventListener("click", () => {
+  void triggerOfficialUsageSync();
+});
+
+usagePopOpenBtn?.addEventListener("click", async () => {
+  try {
+    await autoApprovalAction("open-official-usage-tab");
+  } catch {}
+});
+
 function renderUsageAndQuota(payload) {
+  renderUsageMeterHeaderAndPopover(payload);
   if (!usageStripBtn) return;
   const quotaState = payload.quotaState ?? { limited: false };
   const quotaConfig = payload.quotaConfig ?? {
