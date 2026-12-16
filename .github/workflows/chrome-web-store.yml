@@ -44,50 +44,54 @@ jobs:
             }
             console.log("Verified manifest version:", m.version);
           '
-          for f in background.js page-bridge.js content.js popup.js storage/*.mjs agy/*.mjs agy/*.js scripts/cws-publish.mjs; do
+          for f in background.js page-bridge.js content.js popup.js storage/*.mjs agy/*.mjs agy/*.js bridge-ext/*.mjs bridge-host/*.mjs scripts/cws-publish.mjs; do
             node --check "$f"
           done
           node --test tests/*.test.mjs
 
-      - name: Build clean Chrome Web Store ZIP
+      - name: Build Dual Packages (Clean CWS Store ZIP + OSS Full Edition ZIP)
         id: pkg
         run: |
           VERSION=$(node --input-type=module -e 'import fs from "node:fs"; console.log(JSON.parse(fs.readFileSync("manifest.json","utf8")).version)')
           ZIP_NAME="gemini-gravity-in-chrome-v${VERSION}.zip"
-          STAGE_DIR="store-pkg"
-          rm -rf "$STAGE_DIR" "$ZIP_NAME"
-          mkdir -p "$STAGE_DIR"
-          for f in manifest.json background.js page-bridge.js content.js popup.html popup.css popup.js; do
-            cp "$f" "$STAGE_DIR/"
-          done
-          for d in _locales icons storage agy vendor; do
-            if [ -d "$d" ]; then cp -R "$d" "$STAGE_DIR/"; fi
-          done
-          (cd "$STAGE_DIR" && zip -r "../${ZIP_NAME}" .)
+          OSS_ZIP_NAME="gemini-gravity-oss-full-v${VERSION}.zip"
+          rm -rf store-pkg oss-pkg "$ZIP_NAME" "$OSS_ZIP_NAME"
+
+          node publish-build.mjs --edition=cws --out-dir=store-pkg --no-build-info
+          (cd store-pkg && zip -r "../${ZIP_NAME}" .)
+
+          mkdir -p oss-pkg/extension
+          node publish-build.mjs --edition=oss --out-dir=oss-pkg/extension
+          cp -R bridge-host README.md README.ja.md LICENSE oss-pkg/
+          (cd oss-pkg && zip -r "../${OSS_ZIP_NAME}" .)
+
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "oss_zip_name=${OSS_ZIP_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload ZIP artifact
+      - name: Upload ZIP artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: gemini-gravity-in-chrome-v${{ steps.pkg.outputs.version }}
-          path: ${{ steps.pkg.outputs.zip_name }}
+          name: gemini-gravity-packages-v${{ steps.pkg.outputs.version }}
+          path: |
+            ${{ steps.pkg.outputs.zip_name }}
+            ${{ steps.pkg.outputs.oss_zip_name }}
 
-      - name: Create or update GitHub Release
+      - name: Create or update GitHub Release (CWS + OSS Full Edition)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ steps.pkg.outputs.version }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${{ steps.pkg.outputs.zip_name }}" --clobber
+            gh release upload "$TAG" "${{ steps.pkg.outputs.zip_name }}" "${{ steps.pkg.outputs.oss_zip_name }}" --clobber
           else
-            gh release create "$TAG" "${{ steps.pkg.outputs.zip_name }}" \
+            gh release create "$TAG" "${{ steps.pkg.outputs.zip_name }}" "${{ steps.pkg.outputs.oss_zip_name }}" \
               --target "${{ github.sha }}" \
               --title "Gemini Gravity in Chrome ${TAG}" \
               --generate-notes
           fi
 
-      - name: Submit or re-submit to Chrome Web Store (API v2)
+      - name: Submit or re-submit CWS Edition ZIP to Chrome Web Store (API v2)
         env:
           CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID }}
           CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}

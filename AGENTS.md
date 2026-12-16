@@ -26,3 +26,14 @@
 1. ソースを変更したら `manifest.json` の `version` を上げ、`node --test tests/*.test.mjs` で全単体テストを通過させたうえで `node publish-build.mjs` を実行する。
 2. `publish-build.mjs` は全 `.js` / `.mjs` の構文チェック・`build-info.json` 更新・`dist/<safe-branch>/` 出力（`_locales/`, `icons/`, `agy/`, `vendor/` を含む、最後に `build-info.json` を書き出し）・Google Drive `repo/gemini-permissions/dist/<safe-branch>/` ミラーを行う。
 3. `manifest.json` の権限を増やす変更を行った直後の 1 回のみ、`addsChromeAccess()` により自動リロードが保留されるため `chrome://extensions` で手動更新する。
+
+## Agent CDP Bridge & デュアルエディション設計（v4.19.0）
+
+- **エディション分離（`publish-build.mjs`）**:
+  - **CWS Edition**（`node publish-build.mjs --edition=cws` / `dist/cws/` / `production` ブランチ CWS ZIP）: ルート `manifest.json` の最小権限を維持し、`bridge-ext/cws-stub.mjs` を `bridge-ext/controller.mjs` として配置。`debugger` / `nativeMessaging` 権限および関連 API 文字列を完全除外（`verifyCleanCwsDirectory` で静的検証）。UI 上では OSS Full Edition への導入案内を表示。
+  - **OSS Full Edition**（`node publish-build.mjs --edition=oss` / `dist/<safe-branch>/` / `dist/oss/`）: 出力先 `manifest.json` にのみ `"debugger"`, `"nativeMessaging"` を注入し、`bridge-ext/controller.mjs` + `bridge-ext/semantic-dom.mjs` を同梱。
+- **Side Panel 連動 Kill Switch & 4段階権限ゲート**:
+  - `popup.html` が開いている間のみ `com.kamihicouki.gemini_gravity_bridge`（Native Messaging）へ接続し、パネル閉鎖時は全タブ即時 `chrome.debugger.detach` ＋ `503 GEMINI_GRAVITY_PANEL_CLOSED` 遮断。
+  - 権限モード: `off` / `inspect`（読み取り専用）/ `confirm`（書き込み操作をパネル上で都度承認）/ `turbo`（許可スコープ内自動実行・30秒無通信で自動デタッチ）。
+- **ローカルブリッジホスト（`bridge-host/`）と `canban` 非衝突設計**:
+  - Native Host 名 `com.kamihicouki.gemini_gravity_bridge`、設定保存先 `~/.gemini-gravity/`、MCP ツール空間 `gravity_*`（Streamable HTTP `POST /mcp` および純粋 HTTPS REST `/v1/*`）に完全分離されており、セッション管理側の `canban`（`com.kamihicouki.canban` / `~/.canban/` / `canban_*`）と一切衝突せず相互補完で同時稼働する。

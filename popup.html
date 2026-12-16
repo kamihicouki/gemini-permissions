@@ -16,7 +16,7 @@
             <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
           </svg>
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label" class="g-sr-only">v4.18.0</span>
+          <span id="dev-version-label" class="g-sr-only">v4.19.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -49,6 +49,13 @@
           </svg>
           <span id="watch-bg-open-badge" class="g-top-icon-badge" aria-hidden="true"></span>
         </button>
+        <button id="bridge-header-btn" type="button" class="g-icon-action-btn g-bridge-head-btn" aria-label="Agent CDP Bridge 設定と接続ヘルプ" data-tip-title="Agent CDP Bridge (OFF)" data-tip-sub="他のAIエージェントからのChrome操作権限・URL・接続ヘルプを表示">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5"/>
+            <line x1="12" y1="19" x2="20" y2="19"/>
+          </svg>
+          <span id="bridge-header-dot" class="g-bridge-led is-off" aria-hidden="true"></span>
+        </button>
         <button id="switch-agy-panel-btn" type="button" class="g-icon-action-btn" aria-label="Antigravity Remote Control へ切替" data-tip-title="Antigravity 公式パネルへ切替" data-tip-sub="Antigravity Remote Control へ切替 (⌥⇧G でいつでも往復)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2.5"/>
@@ -79,7 +86,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.18.0</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.19.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -103,6 +110,20 @@
       </div>
     </div>
   </header>
+
+  <div id="bridge-confirm-banner" class="g-bridge-confirm-banner" role="alert" hidden>
+    <div class="g-bridge-confirm-main">
+      <span class="g-bridge-confirm-badge">承認待ち</span>
+      <div class="g-bridge-confirm-texts">
+        <div id="bridge-confirm-summary" class="g-bridge-confirm-summary"></div>
+        <div id="bridge-confirm-tab" class="g-bridge-confirm-tab"></div>
+      </div>
+    </div>
+    <div class="g-bridge-confirm-actions">
+      <button id="bridge-confirm-approve" type="button" class="g-mini-btn is-primary">許可</button>
+      <button id="bridge-confirm-deny" type="button" class="g-mini-btn g-danger-mini-btn">拒否</button>
+    </div>
+  </div>
 
   <main class="g-main">
     <!-- ==================== 0. 状態ダッシュボードタブ（Pattern A: Braun 計器パネル本実装） ==================== -->
@@ -464,6 +485,112 @@
 
     <!-- ==================== 3. 設定タブ（自動再開・通知音・手動ツール） ==================== -->
     <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="g-tab-panel" hidden>
+      <section id="bridge-cockpit-card" class="g-card g-bridge-card" aria-label="Agent CDP Bridge (マルチエージェント Chrome 操作)">
+        <div class="g-card-head">
+          <div class="g-agy-head-left">
+            <h2>Agent CDP Bridge</h2>
+            <span id="bridge-conn-chip" class="g-agy-status-chip">確認中</span>
+          </div>
+          <div class="g-inline-actions">
+            <button id="bridge-detach-btn" type="button" class="g-mini-btn g-danger-mini-btn" hidden title="デバッガを即座に切断して上部のバーを消します">デタッチ</button>
+            <button id="bridge-reconnect-btn" type="button" class="g-mini-btn" title="ローカルブリッジホストと再同期">再確認</button>
+          </div>
+        </div>
+
+        <div id="bridge-cws-showcase" class="g-bridge-cws-box" hidden>
+          <p class="g-bridge-cws-lead">
+            <strong>Chrome Web Store 版（軽量導入パッケージ）</strong>で動作中です。外部 AI エージェント（Gemini Spark / Claude Code / Codex / Hermes）からこの Chrome を CDP・MCP 操作するには、<code>debugger</code> 権限を有効化した <strong>OSS Full Edition</strong> を読み込んでください。
+          </p>
+          <pre id="bridge-cws-cmd" class="g-bridge-code-box">git clone https://github.com/kamihicouki/gemini-permissions.git
+cd gemini-permissions &amp;&amp; npm run build:oss</pre>
+          <div class="g-agy-inline-actions">
+            <button id="bridge-cws-copy-btn" type="button" class="g-mini-btn">導入コマンドをコピー</button>
+          </div>
+        </div>
+
+        <div id="bridge-oss-controls" class="g-bridge-oss-wrap">
+          <p class="g-bridge-killswitch-note">
+            サイドパネルを開いている間だけ有効です（パネルを閉じると即座に全タブをデタッチし外部アクセスを遮断します）。
+          </p>
+
+          <div class="g-delete-sec-row" role="group" aria-label="ブリッジ権限モード">
+            <span class="g-usage-box-title">権限モード</span>
+            <div class="g-delete-sec-pills">
+              <button type="button" data-bridge-mode="off" class="g-chip-btn">OFF</button>
+              <button type="button" data-bridge-mode="inspect" class="g-chip-btn is-active">Inspect (読取)</button>
+              <button type="button" data-bridge-mode="confirm" class="g-chip-btn">Confirm (承認)</button>
+              <button type="button" data-bridge-mode="turbo" class="g-chip-btn">⚡ Turbo</button>
+            </div>
+          </div>
+
+          <div class="g-delete-sec-row" role="group" aria-label="操作対象タブのスコープ">
+            <span class="g-usage-box-title">対象スコープ</span>
+            <div class="g-delete-sec-pills">
+              <button type="button" data-bridge-scope="active-tab" class="g-chip-btn is-active">現在のタブのみ</button>
+              <button type="button" data-bridge-scope="leased-tabs" class="g-chip-btn">CDP グループのみ</button>
+              <button id="bridge-lease-tab-btn" type="button" class="g-mini-btn" title="現在開いているタブを許可リストへ追加">＋現タブ許可</button>
+            </div>
+          </div>
+
+          <div class="g-delete-sec-row" role="group" aria-label="外部トンネル・ドメイン方式">
+            <span class="g-usage-box-title">公開経路</span>
+            <div class="g-delete-sec-pills">
+              <button type="button" data-bridge-provider="quick" class="g-chip-btn is-active" title="設定不要・Mac起動中は開閉しても同じランダムURLを維持">ランダム継続</button>
+              <button type="button" data-bridge-provider="relay" class="g-chip-btn" title="Tailscale Funnel または Ed25519 永続ランダムスラッグ">永続ランダム</button>
+              <button type="button" data-bridge-provider="named" class="g-chip-btn" title="Cloudflare Named Tunnel の独自固定ドメイン">固定ドメイン</button>
+            </div>
+          </div>
+
+          <form id="bridge-domain-form" class="g-desktop-url-row" hidden novalidate>
+            <div class="g-dev-switch-label">
+              <span id="bridge-domain-label" class="g-dev-switch-title">固定ドメイン（Cloudflare Tunnel）</span>
+              <span id="bridge-domain-sub" class="g-dev-switch-sub">http://127.0.0.1:9229 へルーティングされたホスト名</span>
+            </div>
+            <div class="g-desktop-url-controls">
+              <input id="bridge-domain-input" type="text" class="g-input g-desktop-url-input" placeholder="gravity-cdp.solutus.jp" maxlength="220">
+              <button type="submit" class="g-mini-btn">適用</button>
+            </div>
+            <label class="g-bridge-cf-check">
+              <input id="bridge-cf-access-check" type="checkbox">
+              <span>Cloudflare Access Service Token ヘッダーを接続例に含める</span>
+            </label>
+          </form>
+
+          <div class="g-bridge-endpoint-box">
+            <div class="g-bridge-ep-row">
+              <span class="g-bridge-ep-label">接続 URL</span>
+              <code id="bridge-endpoint-url" class="g-bridge-ep-val">http://127.0.0.1:9229</code>
+            </div>
+            <div class="g-bridge-ep-row">
+              <span class="g-bridge-ep-label">個体 ID</span>
+              <code id="bridge-device-slug" class="g-bridge-ep-val">未接続（初回導入を実行）</code>
+            </div>
+            <div class="g-agy-inline-actions">
+              <button id="bridge-copy-url" type="button" class="g-mini-btn">URLコピー</button>
+              <button id="bridge-copy-token" type="button" class="g-mini-btn">トークンコピー</button>
+              <button id="bridge-rotate-token" type="button" class="g-mini-btn">トークン再発行</button>
+            </div>
+          </div>
+
+          <div class="g-bridge-help-hub">
+            <div class="g-usage-box-title">他のエージェントからのアクセス経路・ヘルプ</div>
+            <div class="g-bridge-help-tabs" role="tablist" aria-label="エージェント別接続ガイド">
+              <button type="button" data-bridge-help-tab="spark" class="g-chip-btn is-active">Gemini Spark</button>
+              <button type="button" data-bridge-help-tab="mcp" class="g-chip-btn">MCP (Claude/Codex/Hermes)</button>
+              <button type="button" data-bridge-help-tab="skill" class="g-chip-btn">SKILL.md 生成</button>
+              <button type="button" data-bridge-help-tab="setup" class="g-chip-btn">初回1行導入</button>
+            </div>
+            <p id="bridge-help-desc" class="g-bridge-help-desc"></p>
+            <pre id="bridge-help-code" class="g-bridge-code-box" tabindex="0"></pre>
+            <div class="g-agy-inline-actions">
+              <button id="bridge-copy-snippet" type="button" class="g-mini-btn is-primary">このガイドをコピー</button>
+              <button id="bridge-download-skill" type="button" class="g-mini-btn" hidden>SKILL.md を保存</button>
+            </div>
+          </div>
+          <p id="bridge-feedback" class="g-agy-feedback" role="status" hidden></p>
+        </div>
+      </section>
+
       <section class="g-card g-agy-card" aria-label="Antigravity Remote Control 連携">
         <div class="g-card-head">
           <div class="g-agy-head-left">
