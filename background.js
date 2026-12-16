@@ -143,7 +143,7 @@ function isGeminiOriginUrl(value) {
 function isGeminiTaskUrl(value) {
   if (!isGeminiOriginUrl(value)) return false;
   const url = new URL(value);
-  return /^(?:\/u\/\d+)?\/app\/[A-Za-z0-9_-]+(?:\/|$)/.test(url.pathname);
+  return /^(?:\/u\/\d+)?\/(?:app\/[A-Za-z0-9_-]+|gem\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)(?:\/|$)/.test(url.pathname);
 }
 
 function isGeminiAppUrl(value) {
@@ -661,7 +661,29 @@ function recordRecentSpaTransition(tabId, { targetCid = "", prevTitle = "", expe
   });
 }
 
+function isTitleOwnedByOtherSidebarConv(title, cid, sidebarCatalog) {
+  if (!title || !sidebarCatalog) return false;
+  const entries = sidebarCatalog instanceof Map
+    ? sidebarCatalog.values()
+    : (Array.isArray(sidebarCatalog) ? sidebarCatalog : Object.values(sidebarCatalog));
+  for (const entry of entries) {
+    if (!entry || !entry.id || entry.id === cid) continue;
+    const otherTitle = cleanGeminiTitle(entry.title || "");
+    if (otherTitle && otherTitle === title) return true;
+  }
+  return false;
+}
+
 function resolveTabConversationTitle(tab, cid, config, sidebarCatalog) {
+  // v4.18.0: Official sidebar title is the canonical source of truth.
+  // Checking it before tab.title prevents momentary title mismatches when Gemini SPA
+  // updates location.href before document.title catches up.
+  const catEntry = lookupSidebarCatalogEntry(sidebarCatalog, cid);
+  const catTitle = cleanGeminiTitle(catEntry?.title || "");
+  if (catTitle && !isPlaceholderConversationTitle(catTitle)) {
+    return { title: catTitle, reliableForPersist: true };
+  }
+
   const rawCleaned = cleanGeminiTitle(tab?.title);
   const tr = typeof tab?.id === "number" ? recentSpaTransitions.get(tab.id) : null;
   const isFreshTransition = Boolean(
@@ -677,6 +699,10 @@ function resolveTabConversationTitle(tab, cid, config, sidebarCatalog) {
     }
   }
   if (rawCleaned && !isPlaceholderConversationTitle(rawCleaned)) {
+    if (isTitleOwnedByOtherSidebarConv(rawCleaned, cid, sidebarCatalog)) {
+      const known = resolveKnownConversationTitle(cid, config, sidebarCatalog);
+      return { title: known || `会話 ${cid.slice(0, 8)}`, reliableForPersist: false };
+    }
     return { title: rawCleaned, reliableForPersist: true };
   }
   const known = resolveKnownConversationTitle(cid, config, sidebarCatalog);
@@ -691,8 +717,8 @@ function extractConversationId(value) {
   if (!URL.canParse(trimmed)) return "";
   const url = new URL(trimmed);
   if (url.origin !== geminiOrigin) return "";
-  const match = url.pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
-  return match ? match[1] : "";
+  const match = url.pathname.match(/^(?:\/u\/\d+)?\/(?:app\/([A-Za-z0-9_-]+)|gem\/[A-Za-z0-9_-]+\/([A-Za-z0-9_-]+))(?:\/|$)/);
+  return match ? (match[1] || match[2] || "") : "";
 }
 
 function normalizeTargetUrl(value, id) {
@@ -3408,8 +3434,8 @@ async function autoApprovalPanelState(options = {}) {
     const open = openByConv.get(target.id);
     const bestTitle =
       (cat?.inLatestScan && cat.title && !isPlaceholderConversationTitle(cat.title) ? cat.title : "") ||
-      (open && open.reliableTitle && open.title && !isPlaceholderConversationTitle(open.title) ? open.title : "") ||
-      (cat?.title && !isPlaceholderConversationTitle(cat.title) ? cat.title : "");
+      (cat?.title && !isPlaceholderConversationTitle(cat.title) ? cat.title : "") ||
+      (open && open.reliableTitle && open.title && !isPlaceholderConversationTitle(open.title) ? open.title : "");
     if (bestTitle && (isPlaceholderConversationTitle(target.title) || target.title !== bestTitle)) {
       target.title = bestTitle;
       configChanged = true;
@@ -3427,7 +3453,7 @@ async function autoApprovalPanelState(options = {}) {
     null;
   const focusedUrl = focused?.url || focused?.pendingUrl || "";
   const focusedTransition = typeof focused?.id === "number" ? recentSpaTransitions.get(focused.id) : null;
-  const freshFocusedTargetId = (focusedTransition && (nowCheck - focusedTransition.at) < 450)
+  const freshFocusedTargetId = (focusedTransition && (nowCheck - focusedTransition.at) < 1200)
     ? focusedTransition.targetCid
     : "";
   const rawFocusedId = freshFocusedTargetId || (focused && isGeminiTaskUrl(focusedUrl) ? extractConversationId(focusedUrl) : "");
@@ -3584,12 +3610,39 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       }
       if (message.type === "human-left-conversation") {
         const leftCid = extractConversationId(message.id || "");
+        const targetCid = extractConversationId(message.targetId || message.targetUrl || "");
+        if (targetCid && typeof sender.tab?.id === "number") {
+          recordRecentSpaTransition(sender.tab.id, {
+            targetCid,
+            prevTitle: sender.tab?.title || "",
+            expectedTitle: message.targetTitle || ""
+          });
+          broadcastRealtimeSync("sidebar_link_click", {
+            tabId: sender.tab.id,
+            conversationId: targetCid
+          });
+        }
         if (leftCid) {
           const cfg = await getAutoApprovalConfig();
           if (!cfg.masterPaused && cfg.watchStrategy !== "multi-tab" && isTargetWatching(cfg, leftCid)) {
             markConversationHotForPatrol(leftCid, false);
             schedulePatrolTick(650);
           }
+        }
+        return { ok: true };
+      }
+      if (message.type === "active-url-changed") {
+        const cid = extractConversationId(message.id || message.url || "");
+        if (cid && typeof sender.tab?.id === "number") {
+          recordRecentSpaTransition(sender.tab.id, {
+            targetCid: cid,
+            prevTitle: sender.tab?.title || "",
+            expectedTitle: message.title || ""
+          });
+          broadcastRealtimeSync("tab_url_changed", {
+            tabId: sender.tab.id,
+            conversationId: cid
+          });
         }
         return { ok: true };
       }

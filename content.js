@@ -58,8 +58,12 @@
   let pendingEvaluate = false;
   const observer = new MutationObserver(onDomMutation);
 
+  const sidebarConvLinkSelector = "a[href*='/app/'], a[href*='/gem/']";
+
   function currentUrl() {
-    return /^(?:\/u\/\d+)?\/app\/[A-Za-z0-9_-]+(?:\/|$)/.test(location.pathname) ? location.href : null;
+    return /^(?:\/u\/\d+)?\/(?:app\/[A-Za-z0-9_-]+|gem\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)(?:\/|$)/.test(location.pathname)
+      ? location.href
+      : null;
   }
 
   function extractConversationId(value) {
@@ -79,8 +83,8 @@
       return "";
     }
     if (!url || url.origin !== pageOrigin) return "";
-    const match = url.pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
-    return match ? match[1] : "";
+    const match = url.pathname.match(/^(?:\/u\/\d+)?\/(?:app\/([A-Za-z0-9_-]+)|gem\/[A-Za-z0-9_-]+\/([A-Za-z0-9_-]+))(?:\/|$)/);
+    return match ? (match[1] || match[2] || "") : "";
   }
 
   function currentTargetMode() {
@@ -182,6 +186,14 @@
         wasInTopSidebar: Boolean(unScrolled && sbNow.some((x) => x.id === nowCid))
       };
       scheduleNotFoundCheckForConversation(nowCid);
+      const sbEntryNow = sbNow.find((x) => x.id === nowCid);
+      void chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "active-url-changed",
+        id: nowCid,
+        url: location.href,
+        title: sbEntryNow?.title || ""
+      }).catch(() => {});
     } else if (
       isRootGeminiAppLocation() &&
       activeConvEntryWatch.cid &&
@@ -1101,7 +1113,7 @@
     if (!(targetEl instanceof Element)) return "";
     const navRoot = targetEl.closest(sidebarNavSelector);
     if (!navRoot) return "";
-    const directAnchor = targetEl.closest("a[href*='/app/']");
+    const directAnchor = targetEl.closest(sidebarConvLinkSelector);
     if (directAnchor && navRoot.contains(directAnchor)) {
       try {
         return extractConversationId(new URL(directAnchor.getAttribute("href") || directAnchor.href || "", location.origin).href);
@@ -1109,7 +1121,7 @@
     }
     let cur = targetEl;
     for (let depth = 0; depth < 6 && cur && cur !== navRoot && cur !== document.body; depth++) {
-      const links = cur.querySelectorAll("a[href*='/app/']");
+      const links = cur.querySelectorAll(sidebarConvLinkSelector);
       const ids = new Set();
       for (const link of links) {
         try {
@@ -1152,7 +1164,7 @@
     const sidebarRowCid = extractRowCidFromSidebarElement(target);
     if (sidebarRowCid) {
       const inRowButton = target.closest("button, [role='button']");
-      if (inRowButton && !inRowButton.matches("a[href*='/app/']")) {
+      if (inRowButton && !inRowButton.matches(sidebarConvLinkSelector)) {
         lastActionMenuTarget = { cid: sidebarRowCid, source: "sidebar-row", at: Date.now() };
       }
       return;
@@ -2483,7 +2495,7 @@
     let best = a;
     let cur = a.parentElement;
     for (let depth = 0; depth < 5 && cur && cur !== navRoot && cur !== document.body; depth++) {
-      const links = cur.querySelectorAll("a[href*='/app/']");
+      const links = cur.querySelectorAll(sidebarConvLinkSelector);
       const ids = new Set();
       for (const link of links) {
         const href = link.href || link.getAttribute("href") || "";
@@ -2502,6 +2514,101 @@
       }
     }
     return best;
+  }
+
+  // v4.18.0: Official Sidebar Archive Hiding (non-destructive CSS-only hiding)
+  const ARCHIVED_STYLE_ID = "gemini-gravity-archived-style";
+  const ARCHIVED_ROW_ATTR = "data-gemini-gravity-archived";
+  const ARCHIVED_ROW_ID_ATTR = "data-gemini-gravity-archived-id";
+  const ARCHIVED_FORBIDDEN_CONTAINER_SEL = "nav, ul, ol, [role='navigation'], [role='list'], bard-sidenav, side-navigation-content, .conversations-container, .conversation-items-container";
+  const archivedConvIds = new Set();
+
+  function ensureOfficialSidebarArchiveStyle() {
+    if (typeof document === "undefined" || !document.getElementById) return;
+    if (document.getElementById(ARCHIVED_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = ARCHIVED_STYLE_ID;
+    style.textContent = `[${ARCHIVED_ROW_ATTR}="true"] { display: none !important; }`;
+    (document.head || document.documentElement)?.appendChild(style);
+  }
+
+  function getHideableSidebarRowContainer(a, id) {
+    const candidate = getSidebarRowContainer(a, id) || a;
+    if (!candidate || candidate === document.body || candidate === document.documentElement) return a;
+    try {
+      if (candidate.matches?.(ARCHIVED_FORBIDDEN_CONTAINER_SEL)) return a;
+    } catch {}
+    return candidate;
+  }
+
+  function applyOfficialSidebarArchiveVisibility() {
+    ensureOfficialSidebarArchiveStyle();
+    const navRoot = resolveSidebarNavRoot();
+    if (!navRoot) return;
+
+    const currentlyHidden = navRoot.querySelectorAll(`[${ARCHIVED_ROW_ATTR}="true"]`);
+    for (const el of currentlyHidden) {
+      const hiddenId = el.getAttribute(ARCHIVED_ROW_ID_ATTR) || "";
+      if (!hiddenId || !archivedConvIds.has(hiddenId)) {
+        el.removeAttribute(ARCHIVED_ROW_ATTR);
+        el.removeAttribute(ARCHIVED_ROW_ID_ATTR);
+      }
+    }
+
+    const links = navRoot.querySelectorAll(sidebarConvLinkSelector);
+    for (const a of links) {
+      const href = a.href || a.getAttribute("href") || "";
+      if (!href) continue;
+      let absUrl = href;
+      try { absUrl = new URL(href, location.origin).href; } catch { continue; }
+      const id = extractConversationId(absUrl);
+      if (!id) continue;
+      const row = getHideableSidebarRowContainer(a, id);
+      if (archivedConvIds.has(id)) {
+        if (row.getAttribute(ARCHIVED_ROW_ATTR) !== "true") {
+          row.setAttribute(ARCHIVED_ROW_ATTR, "true");
+        }
+        if (row.getAttribute(ARCHIVED_ROW_ID_ATTR) !== id) {
+          row.setAttribute(ARCHIVED_ROW_ID_ATTR, id);
+        }
+      } else {
+        if (row.hasAttribute(ARCHIVED_ROW_ATTR)) {
+          row.removeAttribute(ARCHIVED_ROW_ATTR);
+          row.removeAttribute(ARCHIVED_ROW_ID_ATTR);
+        }
+        if (a !== row && a.hasAttribute(ARCHIVED_ROW_ATTR)) {
+          a.removeAttribute(ARCHIVED_ROW_ATTR);
+          a.removeAttribute(ARCHIVED_ROW_ID_ATTR);
+        }
+      }
+    }
+  }
+
+  function rebuildArchivedConvIds(taxonomyMap, catalogMap) {
+    archivedConvIds.clear();
+    const tax = taxonomyMap && typeof taxonomyMap === "object" ? taxonomyMap : {};
+    const cat = catalogMap && typeof catalogMap === "object" ? catalogMap : {};
+    for (const [id, entry] of Object.entries(tax)) {
+      if (entry && entry.archived === true) archivedConvIds.add(id);
+    }
+    for (const [id, entry] of Object.entries(cat)) {
+      if (!(id in tax) && entry && entry.archived === true) archivedConvIds.add(id);
+    }
+    applyOfficialSidebarArchiveVisibility();
+  }
+
+  async function loadArchivedConvIdsFromStorage() {
+    try {
+      const data = await chrome.storage.local.get(["geminiTaskTaxonomy", "geminiSidebarCatalog"]);
+      rebuildArchivedConvIds(data?.geminiTaskTaxonomy, data?.geminiSidebarCatalog);
+    } catch {}
+  }
+
+  function onStorageChangedForArchive(changes, areaName) {
+    if (areaName !== "local") return;
+    if ("geminiTaskTaxonomy" in changes || "geminiSidebarCatalog" in changes) {
+      void loadArchivedConvIdsFromStorage();
+    }
   }
 
   function detectSidebarNativePin(a, row) {
@@ -2666,7 +2773,9 @@
       try { sidebarObserver.disconnect(); } catch {}
     }
     observedSidebarRoot = navRoot;
+    applyOfficialSidebarArchiveVisibility();
     sidebarObserver = new MutationObserver(() => {
+      applyOfficialSidebarArchiveVisibility();
       scheduleSidebarCatalogScan(60);
     });
     try {
@@ -2705,6 +2814,7 @@
 
   function scanAndReportSidebarConversations(force = false) {
     ensureSidebarObserver();
+    applyOfficialSidebarArchiveVisibility();
     const navRoot = resolveSidebarNavRoot();
     const items = extractSidebarConversations();
     if (items.length === 0) return Promise.resolve(null);
@@ -3342,7 +3452,7 @@
     if (!(target instanceof Element)) return;
     const navRoot = target.closest(sidebarNavSelector);
     if (!navRoot) return;
-    const a = target.closest("a[href*='/app/']");
+    const a = target.closest(sidebarConvLinkSelector);
     if (!a || !navRoot.contains(a)) return;
     const innerControl = target.closest("button, [role='menu'], [role='menuitem']");
     if (innerControl && innerControl !== a) return;
@@ -3354,14 +3464,20 @@
     if (!targetCid) return;
     const currentCid = extractConversationId(location.href);
     if (targetCid === currentCid) return;
+    const clickedTitleNode = a.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
+    const clickedTitle = (clickedTitleNode?.textContent || a.getAttribute("aria-label") || a.textContent || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 140);
     if (!autoApprovalConfig || autoApprovalConfig.watchStrategy !== "multi-tab") {
-      if (currentCid) {
-        void chrome.runtime.sendMessage({
-          source: "gemini-auto-approval-content",
-          type: "human-left-conversation",
-          id: currentCid
-        }).catch(() => {});
-      }
+      void chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "human-left-conversation",
+        id: currentCid || "",
+        targetId: targetCid,
+        targetUrl: absUrl,
+        targetTitle: clickedTitle
+      }).catch(() => {});
       return;
     }
     event.preventDefault();
@@ -3389,7 +3505,7 @@
   function findSidebarLinkById(cid) {
     const navRoot = resolveSidebarNavRoot();
     if (!navRoot) return null;
-    const links = navRoot.querySelectorAll("a[href*='/app/']");
+    const links = navRoot.querySelectorAll(sidebarConvLinkSelector);
     for (const a of links) {
       const href = a.href || a.getAttribute("href") || "";
       if (!href) continue;
@@ -4046,9 +4162,15 @@
       } catch {
         // 旧コンテキストは拡張の再読み込みで無効化される。
       }
+      try {
+        chrome.storage?.onChanged?.removeListener(onStorageChangedForArchive);
+      } catch {}
     }
   };
   chrome.runtime.onMessage.addListener(handleMessage);
+  try {
+    chrome.storage?.onChanged?.addListener(onStorageChangedForArchive);
+  } catch {}
   window.addEventListener("popstate", onUrlChanged);
   window.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("visibilitychange", onVisibilityChange);
@@ -4058,6 +4180,7 @@
   void chrome.runtime.sendMessage({ source: "gemini-auto-approval-content", type: "get-config" })
     .then((config) => { if (autoApprovalRevision === 0 && config) setAutoApprovalConfig(config, true); }).catch(() => {});
   ensureSidebarObserver();
+  void loadArchivedConvIdsFromStorage();
   ensureConversationContentObserver();
   if (activeConvEntryWatch.cid) {
     scheduleNotFoundCheckForConversation(activeConvEntryWatch.cid);
