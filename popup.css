@@ -6926,3 +6926,289 @@ body {
   align-items: center;
   gap: 5px;
 }
+
+
+/* === v4.18.1: タコメーター＋燃料バー使用量アイコン & 公式スタイル・ポップオーバー === */
+.g-usage-meter-btn {
+  --u-ok: var(--g-text);
+  --u-warn: var(--g-warn-text);
+  --u-over: light-dark(#c5221f, #f28b82);
+  --u-over-bg: light-dark(#fce8e6, #421816);
+}
+
+.g-usage-tacho-svg {
+  width: 19px;
+  height: 19px;
+  display: block;
+}
+
+.g-tacho-track,
+.g-fuel-track {
+  stroke: var(--g-border);
+  fill: var(--g-border);
+}
+
+.g-tacho-track {
+  fill: none;
+}
+
+.g-tacho-redzone {
+  stroke: var(--u-over);
+  opacity: 0.45;
+}
+
+.g-tacho-needle {
+  stroke: var(--g-text);
+  transition: stroke .15s ease;
+}
+
+.g-tacho-hub {
+  fill: var(--g-text);
+  transition: fill .15s ease;
+}
+
+.g-fuel-fill {
+  fill: var(--g-text);
+  transition: fill .15s ease;
+}
+
+.g-fuel-pace {
+  stroke: var(--g-text);
+  opacity: 0.9;
+}
+
+.g-usage-meter-btn.is-idle .g-tacho-needle,
+.g-usage-meter-btn.is-idle .g-fuel-fill {
+  stroke: var(--g-muted);
+  fill: var(--g-muted);
+  opacity: 0.65;
+}
+
+.g-usage-meter-btn.is-idle .g-tacho-hub {
+  fill: var(--g-muted);
+  opacity: 0.65;
+}
+
+.g-usage-meter-btn.is-5h-warn .g-tacho-needle {
+  stroke: var(--u-warn);
+}
+.g-usage-meter-btn.is-5h-warn .g-tacho-hub {
+  fill: var(--u-warn);
+}
+.g-usage-meter-btn.is-5h-over .g-tacho-needle {
+  stroke: var(--u-over);
+}
+.g-usage-meter-btn.is-5h-over .g-tacho-hub {
+  fill: var(--u-over);
+}
+
+.g-usage-meter-btn.is-wk-warn .g-fuel-fill {
+  fill: var(--u-warn);
+}
+.g-usage-meter-btn.is-wk-over .g-fuel-fill {
+  fill: var(--u-over);
+}
+
+.g-usage-meter-btn[aria-expanded="true"] {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+.g-usage-meter-popover {
+  z-index: 31;
+  gap: .5rem;
+}
+
+.g-usage-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+}
+
+.g-usage-pop-title-group {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  min-width: 0;
+}
+
+.g-usage-pop-title {
+  font-size: .84rem;
+  font-weight: 700;
+  color: var(--g-text);
+}
+
+.g-usage-plan-badge {
+  font-size: .64rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  padding: .08rem .38rem;
+  border-radius: 6px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-muted);
+}
+
+.g-usage-pop-actions {
+  display: flex;
+  align-items: center;
+  gap: .28rem;
+}
+
+.g-usage-pop-icon-btn,
+.g-usage-pop-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .2rem;
+  height: 24px;
+  border-radius: 8px;
+  border: 1px solid var(--g-border);
+  background: var(--g-surface);
+  color: var(--g-muted);
+  font-size: .68rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 .45rem;
+  transition: background .12s ease, color .12s ease;
+}
+
+.g-usage-pop-icon-btn {
+  width: 24px;
+  padding: 0;
+}
+
+.g-usage-pop-icon-btn:hover,
+.g-usage-pop-link-btn:hover {
+  background: var(--g-hover);
+  color: var(--g-text);
+}
+
+.g-usage-pop-updated {
+  font-size: .68rem;
+  color: var(--g-muted);
+  margin-top: -.15rem;
+}
+
+.g-usage-quota-card {
+  background: var(--g-surface);
+  border: 1px solid var(--g-border);
+  border-radius: 12px;
+  padding: .55rem .65rem;
+  display: grid;
+  gap: .4rem;
+}
+
+.g-usage-quota-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.g-usage-quota-label {
+  font-size: .75rem;
+  font-weight: 600;
+  color: var(--g-text);
+}
+
+.g-usage-quota-val {
+  font-size: .75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--g-text);
+}
+
+.g-usage-bar-track {
+  position: relative;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--g-soon-bg);
+  overflow: visible;
+}
+
+.g-usage-bar-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--g-text);
+  transition: width .2s ease, background .15s ease;
+}
+
+.g-usage-bar-fill.is-warn {
+  background: var(--g-warn-text);
+}
+
+.g-usage-bar-fill.is-over {
+  background: light-dark(#c5221f, #f28b82);
+}
+
+.g-usage-pace-marker {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 12px;
+  border-radius: 1px;
+  background: var(--g-muted);
+  transform: translateX(-50%);
+}
+
+.g-usage-quota-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+  flex-wrap: wrap;
+  font-size: .68rem;
+  color: var(--g-muted);
+}
+
+.g-usage-sub-status {
+  font-variant-numeric: tabular-nums;
+}
+
+.g-usage-pace-pill {
+  font-size: .66rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: .08rem .45rem;
+  border-radius: 9999px;
+  background: var(--g-card);
+  color: var(--g-muted);
+}
+
+.g-usage-pace-pill.is-ok {
+  background: var(--g-ok-bg);
+  color: var(--g-ok-text);
+}
+
+.g-usage-pace-pill.is-warn {
+  background: var(--g-warn-bg);
+  color: var(--g-warn-text);
+}
+
+.g-usage-pace-pill.is-over {
+  background: light-dark(#fce8e6, #421816);
+  color: light-dark(#c5221f, #f28b82);
+}
+
+.g-usage-total-card {
+  background: var(--g-surface);
+  border: 1px solid var(--g-border);
+  border-radius: 12px;
+  padding: .48rem .65rem;
+  display: grid;
+  gap: .16rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.g-usage-total-line {
+  font-size: .72rem;
+  font-weight: 600;
+  color: var(--g-text);
+}
+
+.g-usage-total-sub {
+  font-size: .67rem;
+  color: var(--g-muted);
+}
