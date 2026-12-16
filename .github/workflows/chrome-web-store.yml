@@ -6,6 +6,10 @@ on:
       - production
   workflow_dispatch:
     inputs:
+      verify_access:
+        description: "Verify service-account access and read store status without submitting"
+        type: boolean
+        default: false
       cancel_pending_review:
         description: "Cancel an existing PENDING_REVIEW submission before re-submitting"
         type: boolean
@@ -20,11 +24,15 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-submit:
+  package:
+    if: github.ref == 'refs/heads/production'
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pkg.outputs.version }}
+      zip_name: ${{ steps.pkg.outputs.zip_name }}
     steps:
       - name: Checkout production branch
         uses: actions/checkout@v4
@@ -72,30 +80,75 @@ jobs:
         with:
           name: gemini-gravity-in-chrome-v${{ steps.pkg.outputs.version }}
           path: ${{ steps.pkg.outputs.zip_name }}
+          overwrite: true
+
+  release:
+    needs: package
+    if: github.ref == 'refs/heads/production' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download ZIP artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: gemini-gravity-in-chrome-v${{ needs.package.outputs.version }}
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v${{ steps.pkg.outputs.version }}"
+          TAG="v${{ needs.package.outputs.version }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${{ steps.pkg.outputs.zip_name }}" --clobber
+            gh release upload "$TAG" "${{ needs.package.outputs.zip_name }}" --clobber
           else
-            gh release create "$TAG" "${{ steps.pkg.outputs.zip_name }}" \
+            gh release create "$TAG" "${{ needs.package.outputs.zip_name }}" \
               --target "${{ github.sha }}" \
               --title "Gemini Gravity in Chrome ${TAG}" \
               --generate-notes
           fi
 
-      - name: Submit or re-submit to Chrome Web Store (API v2)
+  submit:
+    needs: package
+    if: github.ref == 'refs/heads/production' && (inputs.verify_access == true || vars.CWS_PUBLISH_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    environment: chrome-web-store
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout production branch
+        uses: actions/checkout@v4
+
+      - name: Download ZIP artifact
+        if: inputs.verify_access != true
+        uses: actions/download-artifact@v4
+        with:
+          name: gemini-gravity-in-chrome-v${{ needs.package.outputs.version }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+
+      - name: Submit or verify Chrome Web Store (API v2)
         env:
-          CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID }}
-          CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
-          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
-          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
-          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
-          ZIP_FILE: ${{ steps.pkg.outputs.zip_name }}
-          MANIFEST_VERSION: ${{ steps.pkg.outputs.version }}
+          CWS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID || secrets.CHROME_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID || secrets.CHROME_EXTENSION_ID }}
+          ZIP_FILE: ${{ needs.package.outputs.zip_name }}
+          MANIFEST_VERSION: ${{ needs.package.outputs.version }}
+          VERIFY_ACCESS: ${{ inputs.verify_access == true && 'true' || 'false' }}
           CANCEL_PENDING_REVIEW: ${{ inputs.cancel_pending_review != '' && inputs.cancel_pending_review || 'true' }}
           SKIP_PUBLISH: ${{ inputs.skip_publish != '' && inputs.skip_publish || 'false' }}
         run: node scripts/cws-publish.mjs
