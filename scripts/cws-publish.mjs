@@ -1,13 +1,20 @@
 #!/usr/bin/env node
 /**
- * Chrome Web Store API v2 publisher with automatic pending-review cancellation (re-submission).
+ * Chrome Web Store API v2 publisher with keyless Workload Identity Federation
+ * (CWS_ACCESS_TOKEN) support, --verify-access mode, and automatic pending-review
+ * cancellation for re-submission.
  * Zero external dependencies (Node.js 22+ built-in fetch).
  */
 
 import fs from "node:fs";
 
-const PUBLISHER_ID = (process.env.CHROME_PUBLISHER_ID || "").trim();
-const EXTENSION_ID = (process.env.CHROME_EXTENSION_ID || "").trim();
+const VERIFY_ACCESS =
+  process.argv.includes("--verify-access") ||
+  (process.env.VERIFY_ACCESS || "false").toLowerCase() === "true";
+
+const PUBLISHER_ID = (process.env.CWS_PUBLISHER_ID || process.env.CHROME_PUBLISHER_ID || "").trim();
+const EXTENSION_ID = (process.env.CWS_EXTENSION_ID || process.env.CHROME_EXTENSION_ID || "").trim();
+const DIRECT_ACCESS_TOKEN = (process.env.CWS_ACCESS_TOKEN || "").trim();
 const CLIENT_ID = (process.env.CHROME_CLIENT_ID || "").trim();
 const CLIENT_SECRET = (process.env.CHROME_CLIENT_SECRET || "").trim();
 const REFRESH_TOKEN = (process.env.CHROME_REFRESH_TOKEN || "").trim();
@@ -16,25 +23,28 @@ const MANIFEST_VERSION = (process.env.MANIFEST_VERSION || "").trim();
 const CANCEL_PENDING = (process.env.CANCEL_PENDING_REVIEW || "true").toLowerCase() !== "false";
 const SKIP_PUBLISH = (process.env.SKIP_PUBLISH || "false").toLowerCase() === "true";
 
+const hasOAuthFallback = Boolean(CLIENT_ID && CLIENT_SECRET && REFRESH_TOKEN);
 const missing = [
-  ["CHROME_PUBLISHER_ID", PUBLISHER_ID],
-  ["CHROME_EXTENSION_ID", EXTENSION_ID],
-  ["CHROME_CLIENT_ID", CLIENT_ID],
-  ["CHROME_CLIENT_SECRET", CLIENT_SECRET],
-  ["CHROME_REFRESH_TOKEN", REFRESH_TOKEN],
+  ["CWS_PUBLISHER_ID / CHROME_PUBLISHER_ID", PUBLISHER_ID],
+  ["CWS_EXTENSION_ID / CHROME_EXTENSION_ID", EXTENSION_ID],
+  ...(DIRECT_ACCESS_TOKEN || hasOAuthFallback
+    ? []
+    : [["CWS_ACCESS_TOKEN (or CHROME_CLIENT_ID/SECRET/REFRESH_TOKEN)", ""]]),
 ]
   .filter(([, v]) => !v)
   .map(([k]) => k);
 
 if (missing.length > 0) {
-  console.log(
-    `Chrome Web Store secrets not fully configured (missing: ${missing.join(", ")}). ` +
-      "Skipping store submission (GitHub Release & ZIP artifact were still created)."
-  );
+  const msg = `Chrome Web Store credentials not fully configured (missing: ${missing.join(", ")}).`;
+  if (VERIFY_ACCESS) {
+    console.error(msg);
+    process.exit(1);
+  }
+  console.log(`${msg} Skipping store submission (GitHub Release & ZIP artifact were still created).`);
   process.exit(0);
 }
 
-if (!ZIP_FILE || !fs.existsSync(ZIP_FILE)) {
+if (!VERIFY_ACCESS && (!ZIP_FILE || !fs.existsSync(ZIP_FILE))) {
   console.error(`ZIP_FILE not found: ${ZIP_FILE}`);
   process.exit(1);
 }
@@ -46,6 +56,9 @@ const UPLOAD_URL = `https://chromewebstore.googleapis.com/upload/v2/${ITEM_PATH}
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function getAccessToken() {
+  if (DIRECT_ACCESS_TOKEN) {
+    return DIRECT_ACCESS_TOKEN;
+  }
   const body = new URLSearchParams({
     client_id: CLIENT_ID,
     client_secret: CLIENT_SECRET,
@@ -101,12 +114,19 @@ function getRevisionInfo(status) {
 }
 
 async function main() {
+  const authMode = DIRECT_ACCESS_TOKEN ? "service-account (WIF access_token)" : "oauth2 (refresh_token)";
+  console.log(`Authenticating to Chrome Web Store API v2 via ${authMode}...`);
   const token = await getAccessToken();
 
   console.log(`Fetching current Chrome Web Store status for ${EXTENSION_ID}...`);
   let status = await fetchStatus(token);
   let info = getRevisionInfo(status);
   console.log("Current status:", JSON.stringify(info));
+
+  if (VERIFY_ACCESS) {
+    console.log("verify_access=true: Service account authentication and CWS API v2 read access verified.");
+    return;
+  }
 
   // Cancel active pending review when re-submitting a new version
   if (["PENDING_REVIEW", "IN_REVIEW"].includes(info.subState)) {
@@ -157,7 +177,7 @@ async function main() {
   try {
     uploadData = uploadText ? JSON.parse(uploadText) : {};
   } catch {
-    uploadData = { raw: uploadText };
+    uploadData = { raw: textOrEmpty(uploadText) };
   }
   if (!uploadRes.ok) {
     throw new Error(`Upload failed (${uploadRes.status}): ${JSON.stringify(uploadData)}`);
@@ -199,7 +219,11 @@ async function main() {
     throw new Error(`Unexpected publish state: ${JSON.stringify(pubData)}`);
   }
 
-  console.log(`Successfully submitted Gemini Permissions v${MANIFEST_VERSION} (state=${pubData.state}).`);
+  console.log(`Successfully submitted Gemini Gravity in Chrome v${MANIFEST_VERSION} (state=${pubData.state}).`);
+}
+
+function textOrEmpty(v) {
+  return typeof v === "string" ? v : "";
 }
 
 main().catch((err) => {
