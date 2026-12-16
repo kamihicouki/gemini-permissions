@@ -3312,7 +3312,7 @@ function renderUsageCountdownOnly(quotaState, quotaConfig) {
 function formatRelativeUsageAge(fetchedAt) {
   if (!Number.isFinite(fetchedAt)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - fetchedAt) / 1000));
-  if (diffSec < 45) return "たった今";
+  if (diffSec < 60) return "たった今";
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin}分前`;
   const diffHr = Math.floor(diffMin / 60);
