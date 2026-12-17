@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.18.4');
+  assert.equal(manifest.version, '4.18.5');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.18.4");
-  assert.equal(pkg.version, "4.18.4");
+  assert.equal(manifest.version, "4.18.5");
+  assert.equal(pkg.version, "4.18.5");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -1088,4 +1088,32 @@ test("v4.18.4: unified circular action orbs (.g-action-orb), zero-shift far-righ
   assert.match(html, /id="dock-filter-tag-btn"[^>]*g-p2-filter-pill/);
   assert.match(pop, /✓ 絞込中 ×/);
   assert.match(pop, /↑ 上段を絞る/);
+});
+
+test("v4.18.5: unified 28px top surface switcher bar on both Gemini and Antigravity with automatic origin permission request", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  const sbJs = fs.readFileSync(new URL("../agy/surface-bar.js", import.meta.url), "utf8");
+  const sbCss = fs.readFileSync(new URL("../agy/surface-bar.css", import.meta.url), "utf8");
+
+  // 1) Gemini side top surface bar (28px, Gemini / Antigravity pills)
+  assert.match(html, /id="gravity-surface-bar"[^>]*g-surface-switcher-bar/);
+  assert.match(html, /id="surface-switch-to-gemini"/);
+  assert.match(html, /id="surface-switch-to-agy"/);
+  assert.match(css, /\.g-surface-switcher-bar\s*\{[\s\S]*?height:\s*28px;/);
+
+  // 2) Automatic origin permission request before switching to Antigravity panel so registerSurfaceBar() succeeds
+  assert.match(pop, /origins:\s*\["https:\/\/antigravity\.google\.com\/\*"\]/);
+  assert.match(pop, /chrome\.permissions\.request\(surfaceOrigin\)/);
+  assert.match(pop, /#surface-switch-to-agy/);
+
+  // 3) Antigravity side identical 28px top surface bar with non-overlapping body offset
+  assert.match(sbJs, /gravity-surface-bar/);
+  assert.match(sbJs, /surface-switch-to-gemini/);
+  assert.match(sbJs, /surface-switch-to-agy/);
+  assert.match(sbJs, /action:\s*'switch-to-gravity'/);
+  assert.match(sbJs, /offsetFixedTopBars\(/);
+  assert.match(sbCss, /padding-top:\s*28px\s*!important;/);
+  assert.match(sbCss, /\.gravity-surface-bar\s*\{[\s\S]*?height:\s*28px\s*!important;/);
 });

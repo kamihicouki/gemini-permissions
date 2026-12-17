@@ -6214,6 +6214,13 @@ async function openAgyRemoteMode(mode, chooseAgain = false) {
   const feedbackEl = document.querySelector("#agy-launch-feedback");
   setAgyFeedback(feedbackEl, "");
   try {
+    if (mode === "panel" && chrome.permissions?.contains && chrome.permissions?.request) {
+      const surfaceOrigin = { origins: ["https://antigravity.google.com/*"] };
+      const hasOrigin = await chrome.permissions.contains(surfaceOrigin).catch(() => false);
+      if (!hasOrigin) {
+        await chrome.permissions.request(surfaceOrigin).catch(() => false);
+      }
+    }
     const res = await sendAgyAction("open-remote", {
       mode,
       chooseAgain,
@@ -6235,6 +6242,9 @@ async function openAgyRemoteMode(mode, chooseAgain = false) {
 }
 
 switchAgyPanelBtn?.addEventListener("click", () => {
+  void openAgyRemoteMode("panel", false);
+});
+document.querySelector("#surface-switch-to-agy")?.addEventListener("click", () => {
   void openAgyRemoteMode("panel", false);
 });
 document.querySelector("#agy-launch-panel")?.addEventListener("click", () => {

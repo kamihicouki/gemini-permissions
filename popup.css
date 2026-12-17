@@ -8263,3 +8263,78 @@ body {
   margin: 0 !important;
   min-width: 0;
 }
+
+/* =====================================================================
+ * v4.18.5: Unified Top Surface Switcher Bar (Gemini <-> Antigravity)
+ * ===================================================================== */
+.g-surface-switcher-bar {
+  position: relative;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: light-dark(#eef3fa, #131314);
+  border-bottom: 1px solid light-dark(rgba(68, 71, 70, 0.12), rgba(255, 255, 255, 0.08));
+  flex-shrink: 0;
+  user-select: none;
+  z-index: 40;
+}
+
+.g-surface-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: light-dark(rgba(68, 71, 70, 0.07), rgba(255, 255, 255, 0.06));
+}
+
+.g-surface-pill {
+  height: 20px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: light-dark(#5f6368, #9aa0a6);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.g-surface-pill:hover:not(.is-active) {
+  color: light-dark(#1f1f1f, #e8eaed);
+  background: light-dark(rgba(68, 71, 70, 0.07), rgba(255, 255, 255, 0.08));
+}
+
+.g-surface-pill.is-active {
+  background: light-dark(#ffffff, #282a2c);
+  color: light-dark(#0b57d0, #a8c7fa);
+  box-shadow: light-dark(0 1px 2px rgba(15, 23, 42, 0.10), 0 1px 2px rgba(0, 0, 0, 0.35));
+  cursor: default;
+}
+
+.g-surface-pill svg {
+  width: 11.5px;
+  height: 11.5px;
+  flex-shrink: 0;
+}
+
+.g-surface-kbd {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: light-dark(#747775, #8e918f);
+  opacity: 0.75;
+  pointer-events: none;
+}
