@@ -8,26 +8,6 @@
   <script src="popup.js" defer></script>
 </head>
 <body>
-  <!-- v4.18.5: 共通サーフェス切替バー（Gemini ⇄ Antigravity 同一レイアウト・非干渉） -->
-  <nav id="gravity-surface-bar" class="g-surface-switcher-bar" aria-label="サーフェス切替">
-    <div class="g-surface-seg" role="group" aria-label="表示サーフェス">
-      <button id="surface-switch-to-gemini" type="button" class="g-surface-pill is-active" aria-current="page">
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
-          <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
-        </svg>
-        <span>Gemini</span>
-      </button>
-      <button id="surface-switch-to-agy" type="button" class="g-surface-pill" data-tip-title="Antigravity Remote Control へ切替" data-tip-sub="Antigravity 画面へ切替（同じ上部バーまたは ⌥⇧G でいつでも戻れます）">
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="3" width="18" height="18" rx="3"/>
-          <line x1="14" y1="3" x2="14" y2="21"/>
-          <polyline points="7.5 9 10.5 12 7.5 15"/>
-        </svg>
-        <span>Antigravity</span>
-      </button>
-    </div>
-    <span class="g-surface-kbd" title="ショートカット ⌥⇧G で往復切替">⌥⇧G</span>
-  </nav>
   <header class="g-header is-v45-topbar">
     <div class="g-header-top">
       <div class="g-brand">
@@ -1166,5 +1146,22 @@
     <div id="g-tt-title" class="g-tt-title"></div>
     <div id="g-tt-sub" class="g-tt-sub"></div>
   </div>
+
+  <!-- v4.18.6: Edge Dock Tab サーフェス切替 (Gemini -> Antigravity) -->
+  <div id="gravity-edge-drop-guide" class="g-edge-drop-guide" data-side="right" hidden aria-hidden="true"></div>
+  <button
+    id="gravity-edge-dock"
+    type="button"
+    class="g-edge-dock"
+    data-side="right"
+    aria-label="Antigravity Remote Control へ切替 (⌥⇧G)"
+    title="Antigravity Remote Control へ切替 (⌥⇧G) — ドラッグで上下・左右エッジへ移動"
+  >
+    <span class="g-edge-dock-bar" aria-hidden="true"></span>
+    <span class="g-edge-dock-content" aria-hidden="true">
+      <span class="g-edge-dock-label">◫ AGY へ</span>
+      <span class="g-edge-dock-grip">⋮</span>
+    </span>
+  </button>
 </body>
 </html>
