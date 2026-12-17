@@ -8027,3 +8027,239 @@ body {
   font-size: 12px;
   min-height: 26px;
 }
+
+/* =====================================================================
+ * v4.18.4: Unified Circular Action Orbs (.g-action-orb),
+ *          Zero-Shift Far-Right Pin, Shared Category Modal, Plan A Pills
+ * ===================================================================== */
+
+/* 1. Shared Circular Action Orb — IDENTICAL size (26px) & SVG (14px) across Upper & Lower panels */
+.g-action-orb,
+.g-p2-icon-btn,
+.g-row-hover-actions .g-action-orb {
+  width: 26px !important;
+  height: 26px !important;
+  min-width: 26px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: var(--g-muted) !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.13s ease, color 0.13s ease, transform 0.1s ease, opacity 0.13s ease !important;
+}
+
+.g-action-orb svg,
+.g-p2-icon-btn svg,
+.g-row-hover-actions .g-action-orb svg {
+  width: 14px !important;
+  height: 14px !important;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.g-action-orb:hover,
+.g-p2-icon-btn:hover,
+.g-row-hover-actions .g-action-orb:hover {
+  background: var(--g-liquid-tonal-2) !important;
+  color: var(--g-text) !important;
+}
+
+.g-action-orb:active,
+.g-p2-icon-btn:active {
+  transform: scale(0.92);
+}
+
+.g-action-orb[aria-pressed="true"],
+.g-action-orb.is-pinned,
+.g-action-orb.is-active,
+.g-p2-icon-btn[aria-pressed="true"] {
+  background: var(--g-liquid-selected-bg) !important;
+  color: var(--g-liquid-selected-ink) !important;
+}
+
+.g-action-orb.is-danger:hover,
+.g-p2-icon-btn.is-danger:hover {
+  background: light-dark(rgba(179, 38, 30, 0.11), rgba(242, 184, 181, 0.16)) !important;
+  color: light-dark(#b3261e, #f2b8b5) !important;
+}
+
+/* 2. Upper Row Zero-Shift Far-Right Pin + Hover Action Orbs */
+.g-square-panel.is-upper .g-dense-main-row {
+  position: relative;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-pinned .g-conv-btn {
+  padding-right: 34px !important;
+}
+
+.g-square-panel.is-upper .g-row-hover-actions {
+  position: absolute !important;
+  right: 4px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 2px !important;
+  padding: 2px 2px 2px 14px !important;
+  opacity: 1 !important;
+  pointer-events: none !important;
+  background: transparent !important;
+  border-radius: 999px;
+}
+
+.g-square-panel.is-upper .g-row-hover-actions > * {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+/* Keep pinned orb anchored at the exact far-right slot even at rest (zero horizontal shift!) */
+.g-square-panel.is-upper .g-row-hover-actions > .g-dense-pin-btn.is-pinned {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill:hover .g-row-hover-actions,
+.g-square-panel.is-upper .g-conv-pill:focus-within .g-row-hover-actions {
+  pointer-events: auto !important;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--g-liquid-tonal-1) 18%,
+    var(--g-liquid-tonal-1) 100%
+  ) !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill.is-active:hover .g-row-hover-actions,
+.g-square-panel.is-upper .g-conv-pill.is-active:focus-within .g-row-hover-actions {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--g-liquid-selected-bg) 18%,
+    var(--g-liquid-selected-bg) 100%
+  ) !important;
+}
+
+.g-square-panel.is-upper .g-conv-pill:hover .g-row-hover-actions > *,
+.g-square-panel.is-upper .g-conv-pill:focus-within .g-row-hover-actions > * {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+/* Hide resting status cluster while hovering row so right-side orbs stay clean */
+.g-square-panel.is-upper .g-conv-pill:hover .g-dense-status-cluster,
+.g-square-panel.is-upper .g-conv-pill:focus-within .g-dense-status-cluster {
+  opacity: 0 !important;
+}
+
+.g-row-approve-chip {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--g-muted);
+  background: color-mix(in srgb, var(--g-liquid-tonal-2) 78%, transparent);
+  display: inline-flex;
+  align-items: center;
+  margin-right: 1px;
+  flex-shrink: 0;
+}
+
+/* 3. Lower Dock Project + Category Paired Pills */
+.g-p2-proj-meta-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.g-p2-proj-dropdown-btn.is-cat-pill {
+  border-color: var(--g-border) !important;
+  color: light-dark(#444746, #c4c7c5);
+  font-weight: 600;
+  max-width: 126px;
+}
+
+.g-p2-proj-dropdown-btn.is-cat-pill:hover,
+.g-p2-proj-dropdown-btn.is-cat-pill.is-filter-active {
+  border-color: var(--g-accent) !important;
+  color: var(--g-accent);
+}
+
+.g-p2-proj-subbar {
+  padding: 4px 10px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* 4. Plan A: Explicit Action Filter Pill ("↑ 上段を絞る" / "✓ 絞込中 ×") */
+.g-p2-filter-pill {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--g-accent) 34%, transparent);
+  background: color-mix(in srgb, var(--g-liquid-surface) 92%, transparent);
+  color: var(--g-accent);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.g-p2-filter-pill:hover {
+  background: var(--g-liquid-selected-bg);
+  border-color: var(--g-accent);
+}
+
+.g-p2-filter-pill:active {
+  transform: scale(0.95);
+}
+
+.g-p2-filter-pill.is-active,
+.g-p2-filter-pill[aria-pressed="true"] {
+  background: var(--g-accent);
+  color: #ffffff;
+  border-color: var(--g-accent);
+}
+
+.g-p2-filter-pill[hidden] {
+  display: none !important;
+}
+
+/* 5. Shared Category Modal Subtitle & Add Form */
+.g-obj-modal-sub {
+  font-size: 11.2px;
+  color: var(--g-muted);
+  padding: 0 14px 6px;
+}
+
+.g-obj-modal-add-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--g-border);
+}
+
+.g-obj-modal-add-form .g-obj-modal-search {
+  flex: 1;
+  margin: 0 !important;
+  min-width: 0;
+}

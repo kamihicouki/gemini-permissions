@@ -219,6 +219,16 @@
               <span id="watch-projects-btn-dot" class="g-obj-active-dot" hidden></span>
             </button>
 
+            <button id="watch-categories-modal-btn" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-label="カテゴリ一覧" data-tip-title="カテゴリで絞り込み" data-tip-sub="共通モーダルからカテゴリで上段一覧を絞り込みます">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+              </svg>
+              <span id="watch-categories-btn-dot" class="g-obj-active-dot" hidden></span>
+            </button>
+
             <button id="watch-tags-modal-btn" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-label="タグ一覧">
               <span id="watch-tag-filter-label">#</span>
             </button>
@@ -292,25 +302,29 @@
             </div>
 
             <div class="g-dock-sheet-quick is-p2-quick">
-              <button id="dock-cat-dropdown-btn" type="button" class="g-p2-cat-btn" aria-haspopup="menu" aria-expanded="false" data-tip-title="カテゴリを変更" data-tip-sub="開発・調査・運用・カスタムカテゴリを切り替え">
-                <span id="dock-cat-dropdown-label">その他</span>
-                <span class="g-p2-caret" aria-hidden="true">▾</span>
+              <button id="dock-sheet-turbo" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn g-action-orb" aria-pressed="false" aria-label="自動承認 (Turbo) 切替" data-tip-title="自動承認 (Turbo)" data-tip-sub="このタスクの自動承認 ON / OFF を切り替え">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
               </button>
-              <button id="dock-sheet-turbo" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn" aria-pressed="false" aria-label="自動承認 (Turbo) 切替" data-tip-title="自動承認 (Turbo)" data-tip-sub="このタスクの自動承認 ON / OFF を切り替え">
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
-              </button>
-              <button id="dock-sheet-pin" type="button" class="g-dock-quick-btn" aria-pressed="false" hidden>📌 ピン</button>
-              <button id="dock-p2-pin-btn" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn" aria-pressed="false" aria-label="ピン留め切替" data-tip-title="ピン留め" data-tip-sub="公式サイドバーと連動してピン留めを切り替え">
-                <svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <line x1="12" y1="17" x2="12" y2="22"/>
-                  <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
-                </svg>
-              </button>
-              <button id="dock-sheet-archive" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn" aria-pressed="false" aria-label="会話をアーカイブ" data-tip-title="会話をアーカイブ" data-tip-sub="通常一覧から隠してアーカイブへ移動">
-                <svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <button id="dock-sheet-archive" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn g-action-orb" aria-pressed="false" aria-label="会話をアーカイブ" data-tip-title="会話をアーカイブ" data-tip-sub="通常一覧から隠してアーカイブへ移動">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="2" y="4" width="20" height="5" rx="1"/>
                   <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/>
                   <path d="M10 13h4"/>
+                </svg>
+              </button>
+              <button id="dock-p2-delete-btn" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn g-action-orb is-danger" aria-label="一覧から除外" data-tip-title="一覧から除外" data-tip-sub="拡張サイドバーからこの項目を消去します">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3 6 5 6 21 6"/>
+                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                  <path d="M10 11v6"/>
+                  <path d="M14 11v6"/>
+                </svg>
+              </button>
+              <button id="dock-sheet-pin" type="button" class="g-dock-quick-btn" aria-pressed="false" hidden>📌 ピン</button>
+              <button id="dock-p2-pin-btn" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn g-action-orb" aria-pressed="false" aria-label="ピン留め切替" data-tip-title="ピン留め" data-tip-sub="公式サイドバーと連動してピン留めを切り替え">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 17v5"/>
+                  <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
                 </svg>
               </button>
               <button id="dock-sheet-close" type="button" class="g-dock-close-btn" aria-label="閉じる" hidden>▼</button>
@@ -365,17 +379,23 @@
               <!-- 1. プロジェクト直結カード -->
               <div id="dock-p2-project-card" class="g-p2-proj-card">
                 <div class="g-p2-proj-head">
-                  <button id="dock-proj-dropdown-btn" type="button" class="g-p2-proj-dropdown-btn" aria-haspopup="menu" aria-expanded="false">
-                    <span id="dock-proj-dropdown-dot" class="g-p2-proj-dot"></span>
-                    <span id="dock-proj-dropdown-name" class="g-p2-proj-name">未分類</span>
-                    <span class="g-p2-caret" aria-hidden="true">▾</span>
-                  </button>
-                  <div class="g-p2-proj-tools">
-                    <span id="dock-p2-proj-count" class="g-p2-count-label">プロジェクト未設定</span>
-                    <button id="dock-filter-project-btn" type="button" class="g-p2-funnel-btn" aria-pressed="false" aria-label="このプロジェクトで上段を絞り込み" data-tip-title="このプロジェクトで上段を絞り込み" data-tip-sub="選択中タスクのプロジェクトで上段一覧を絞り込み・解除します">
-                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                  <div class="g-p2-proj-meta-pills">
+                    <button id="dock-proj-dropdown-btn" type="button" class="g-p2-proj-dropdown-btn" aria-haspopup="menu" aria-expanded="false">
+                      <span id="dock-proj-dropdown-dot" class="g-p2-proj-dot"></span>
+                      <span id="dock-proj-dropdown-name" class="g-p2-proj-name">未分類</span>
+                      <span class="g-p2-caret" aria-hidden="true">▾</span>
+                    </button>
+                    <button id="dock-cat-dropdown-btn" type="button" class="g-p2-proj-dropdown-btn is-cat-pill" aria-haspopup="dialog" aria-expanded="false" data-tip-title="カテゴリを変更" data-tip-sub="共通モーダルからカテゴリを設定・追加します">
+                      <span id="dock-cat-dropdown-label">その他</span>
+                      <span class="g-p2-caret" aria-hidden="true">▾</span>
                     </button>
                   </div>
+                  <div class="g-p2-proj-tools">
+                    <button id="dock-filter-project-btn" type="button" class="g-p2-filter-pill" aria-pressed="false" aria-label="このプロジェクトで上段を絞り込み" data-tip-title="このプロジェクトで上段を絞り込み" data-tip-sub="選択中タスクのプロジェクトで上段一覧を絞り込み・解除します">↑ 上段を絞る</button>
+                  </div>
+                </div>
+                <div class="g-p2-proj-subbar">
+                  <span id="dock-p2-proj-count" class="g-p2-count-label">プロジェクト未設定</span>
                 </div>
                 <div id="dock-p2-proj-siblings" class="g-p2-proj-siblings"></div>
               </div>
@@ -390,9 +410,7 @@
                       <input id="dock-tag-input" type="text" placeholder="タグ名 Enter" maxlength="24" autocomplete="off">
                     </form>
                   </div>
-                  <button id="dock-filter-tag-btn" type="button" class="g-p2-funnel-btn" aria-pressed="false" aria-label="選択中のタグで上段を絞り込み" data-tip-title="タグで上段を絞り込み" data-tip-sub="選択中のタグレンズで上段一覧を絞り込み・解除します">
-                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-                  </button>
+                  <button id="dock-filter-tag-btn" type="button" class="g-p2-filter-pill" aria-pressed="false" aria-label="選択中のタグで上段を絞り込み" data-tip-title="タグで上段を絞り込み" data-tip-sub="選択中のタグレンズで上段一覧を絞り込み・解除します">↑ 上段を絞る</button>
                 </div>
                 <div id="dock-p2-lens-stage" class="g-p2-lens-stage"></div>
               </div>
@@ -974,6 +992,30 @@
       </div>
       <input id="tags-modal-search" type="search" class="g-obj-modal-search" placeholder="タグを絞り込み…" autocomplete="off">
       <div id="tags-modal-list" class="g-obj-list" role="listbox" aria-label="タグを選択"></div>
+    </div>
+  </div>
+
+  <!-- v4.18.4: 共通カテゴリモーダル（上段絞り込み＆下段カテゴリ設定を同一コンポーネントで完結） -->
+  <div id="categories-list-modal-backdrop" class="g-modal-backdrop" hidden>
+    <div id="categories-list-modal" class="g-obj-modal" role="dialog" aria-modal="true" aria-labelledby="categories-modal-title">
+      <div class="g-obj-modal-head">
+        <div class="g-obj-modal-title-wrap">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+          </svg>
+          <h3 id="categories-modal-title" class="g-project-modal-title">カテゴリ</h3>
+        </div>
+        <button id="categories-modal-close" type="button" class="g-modal-x-btn" aria-label="閉じる">×</button>
+      </div>
+      <div id="categories-modal-subtitle" class="g-obj-modal-sub">カテゴリで絞り込み</div>
+      <div id="categories-modal-list" class="g-obj-list" role="listbox" aria-label="カテゴリを選択"></div>
+      <form id="categories-modal-add-form" class="g-obj-modal-add-form">
+        <input id="categories-modal-add-input" type="text" class="g-obj-modal-search" placeholder="カスタムカテゴリを追加…" maxlength="24" autocomplete="off">
+        <button type="submit" class="g-mini-btn is-primary">追加</button>
+      </form>
     </div>
   </div>
 
