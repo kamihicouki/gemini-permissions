@@ -6244,9 +6244,153 @@ async function openAgyRemoteMode(mode, chooseAgain = false) {
 switchAgyPanelBtn?.addEventListener("click", () => {
   void openAgyRemoteMode("panel", false);
 });
-document.querySelector("#surface-switch-to-agy")?.addEventListener("click", () => {
-  void openAgyRemoteMode("panel", false);
-});
+
+/* v4.18.6: Edge Dock Tab surface switcher (drag to reposition/snap, click to switch) */
+(function initGeminiEdgeDockTab() {
+  const STORAGE_KEY = "gravity_surface_dock_pos_v1";
+  const DEFAULT_POS = { side: "right", topPct: 58 };
+  const TAB_HALF_H = 23;
+  const TOP_MIN_PX = 58;
+  const BOTTOM_MIN_PX = 46;
+  const DRAG_THRESHOLD_PX = 5;
+
+  const dockBtn = document.querySelector("#gravity-edge-dock");
+  const guideEl = document.querySelector("#gravity-edge-drop-guide");
+  if (!dockBtn) return;
+
+  let currentPos = { ...DEFAULT_POS };
+  let isDragging = false;
+  let justDragged = false;
+  let activePointerId = null;
+  let startX = 0;
+  let startY = 0;
+
+  function clampTopPct(pct) {
+    const vh = Math.max(window.innerHeight || 0, 1);
+    const minCenter = TOP_MIN_PX + TAB_HALF_H;
+    const maxCenter = vh - BOTTOM_MIN_PX - TAB_HALF_H;
+    const rawY = (Number.isFinite(pct) ? pct : DEFAULT_POS.topPct) / 100 * vh;
+    const clampedY = minCenter <= maxCenter
+      ? Math.max(minCenter, Math.min(maxCenter, rawY))
+      : vh / 2;
+    return Math.round((clampedY / vh) * 1000) / 10;
+  }
+
+  function sanitizePos(raw) {
+    const side = raw?.side === "left" ? "left" : "right";
+    const topPct = clampTopPct(Number(raw?.topPct));
+    return { side, topPct };
+  }
+
+  function applyPos(pos) {
+    currentPos = sanitizePos(pos);
+    dockBtn.dataset.side = currentPos.side;
+    dockBtn.style.top = `${currentPos.topPct}%`;
+    if (guideEl) {
+      guideEl.dataset.side = currentPos.side;
+      guideEl.style.top = `${currentPos.topPct}%`;
+    }
+  }
+
+  function persistPos(pos) {
+    try {
+      chrome.storage?.local?.set?.({ [STORAGE_KEY]: pos });
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  applyPos(DEFAULT_POS);
+
+  try {
+    chrome.storage?.local?.get?.(STORAGE_KEY, (data) => {
+      if (chrome.runtime?.lastError) return;
+      if (data && data[STORAGE_KEY]) {
+        applyPos(data[STORAGE_KEY]);
+      }
+    });
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    chrome.storage?.onChanged?.addListener?.((changes, areaName) => {
+      if (areaName !== "local" || isDragging) return;
+      const next = changes?.[STORAGE_KEY]?.newValue;
+      if (next) applyPos(next);
+    });
+  } catch {
+    // ignore storage listener errors
+  }
+
+  window.addEventListener("resize", () => {
+    if (!isDragging) applyPos(currentPos);
+  });
+
+  dockBtn.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    activePointerId = event.pointerId;
+    startX = event.clientX;
+    startY = event.clientY;
+    isDragging = false;
+    justDragged = false;
+    try {
+      dockBtn.setPointerCapture(event.pointerId);
+    } catch {
+      // ignore capture failure
+    }
+  });
+
+  dockBtn.addEventListener("pointermove", (event) => {
+    if (activePointerId === null || event.pointerId !== activePointerId) return;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (!isDragging && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+      isDragging = true;
+      dockBtn.classList.add("is-dragging");
+      if (guideEl) guideEl.hidden = false;
+    }
+    if (!isDragging) return;
+    const vw = Math.max(window.innerWidth || 0, 1);
+    const vh = Math.max(window.innerHeight || 0, 1);
+    const nextSide = event.clientX < vw / 2 ? "left" : "right";
+    const nextTopPct = clampTopPct((event.clientY / vh) * 100);
+    applyPos({ side: nextSide, topPct: nextTopPct });
+  });
+
+  function finishPointer(event, canceled) {
+    if (activePointerId === null || event.pointerId !== activePointerId) return;
+    try {
+      if (dockBtn.hasPointerCapture?.(event.pointerId)) {
+        dockBtn.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // ignore release failure
+    }
+    activePointerId = null;
+    if (isDragging) {
+      isDragging = false;
+      justDragged = true;
+      dockBtn.classList.remove("is-dragging");
+      if (guideEl) guideEl.hidden = true;
+      if (!canceled) {
+        persistPos(currentPos);
+      }
+    }
+  }
+
+  dockBtn.addEventListener("pointerup", (event) => finishPointer(event, false));
+  dockBtn.addEventListener("pointercancel", (event) => finishPointer(event, true));
+
+  dockBtn.addEventListener("click", (event) => {
+    if (justDragged) {
+      justDragged = false;
+      event.preventDefault();
+      return;
+    }
+    void openAgyRemoteMode("panel", false);
+  });
+})();
 document.querySelector("#agy-launch-panel")?.addEventListener("click", () => {
   void openAgyRemoteMode("panel", false);
 });
