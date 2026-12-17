@@ -16,7 +16,7 @@
             <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
           </svg>
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label" class="g-sr-only">v4.18.2</span>
+          <span id="dev-version-label" class="g-sr-only">v4.18.3</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -60,7 +60,7 @@
             <line id="usage-fuel-pace" class="g-fuel-pace" x1="12" y1="17.8" x2="12" y2="22.8" fill="none" stroke-width="1.2" stroke-linecap="round" hidden/>
           </svg>
         </button>
-        <button id="switch-agy-panel-btn" type="button" class="g-icon-action-btn" aria-label="Antigravity Remote Control へ切替" data-tip-title="Antigravity 公式パネルへ切替" data-tip-sub="Antigravity Remote Control へ切替 (⌥⇧G でいつでも往復)">
+        <button id="switch-agy-panel-btn" type="button" class="g-icon-action-btn" hidden aria-label="Antigravity Remote Control へ切替" data-tip-title="Antigravity 公式パネルへ切替" data-tip-sub="Antigravity Remote Control へ切替 (⌥⇧G でいつでも往復)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2.5"/>
             <line x1="14" y1="3" x2="14" y2="21"/>
@@ -90,7 +90,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.18.2</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.18.3</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -219,11 +219,23 @@
               <span id="watch-projects-btn-dot" class="g-obj-active-dot" hidden></span>
             </button>
 
+            <button id="watch-categories-modal-btn" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-label="カテゴリ一覧" data-tip-title="カテゴリで絞り込み" data-tip-sub="共通モーダルからカテゴリで上段一覧を絞り込みます">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+              </svg>
+              <span id="watch-categories-btn-dot" class="g-obj-active-dot" hidden></span>
+            </button>
+
             <button id="watch-tags-modal-btn" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-label="タグ一覧">
               <span id="watch-tag-filter-label">#</span>
             </button>
 
-            <button id="watch-turbo-filter-toggle" type="button" class="g-obj-icon-btn" aria-pressed="false" data-tip-title="Turbo 監視中のみ表示" data-tip-sub="自動承認が有効なタスクだけに絞り込みます">⚡</button>
+            <button id="watch-turbo-filter-toggle" type="button" class="g-obj-icon-btn" aria-pressed="false" aria-label="Turbo 監視中のみ表示" data-tip-title="Turbo 監視中のみ表示" data-tip-sub="自動承認が有効なタスクだけに絞り込みます">
+              <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="currentColor" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
+            </button>
 
             <button id="watch-archive-filter-toggle" type="button" class="g-obj-icon-btn" aria-pressed="false" aria-label="アーカイブ済みを表示" data-tip-title="アーカイブ済みを表示" data-tip-sub="アーカイブした会話一覧と通常一覧を切り替え">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -273,107 +285,134 @@
       </section>
 
       <!-- 下段正方形パネル: 選択中タスクの詳細（属性 / リンク / 使用状況） -->
-      <section id="active-task-dock" class="g-square-panel is-lower g-active-dock is-always-open" aria-label="選択中タスク詳細パネル">
-        <div id="active-task-dock-sheet" class="g-active-dock-sheet is-embedded-square">
-          <div class="g-dock-sheet-head">
-            <div class="g-dock-sheet-title-wrap">
+      <section id="active-task-dock" class="g-square-panel is-lower g-active-dock is-always-open is-pattern2-dock" aria-label="選択中タスク詳細パネル">
+        <div id="active-task-dock-sheet" class="g-active-dock-sheet is-embedded-square is-p2-sheet">
+          <!-- Pattern 2: 1行ユーティリティヘッダー（2タブ切替 ＋ カテゴリ・Turbo・ピン・アーカイブ） -->
+          <div class="g-dock-sheet-head is-p2-head">
+            <div class="g-dock-sheet-title-wrap g-sr-only">
               <span class="g-dock-live-dot" aria-hidden="true"></span>
               <span id="dock-sheet-title" class="g-dock-sheet-title">タスクを選択してください</span>
             </div>
-            <div class="g-dock-sheet-quick">
-              <button id="dock-sheet-turbo" type="button" class="g-dock-quick-btn" aria-pressed="false">⚡ Turbo</button>
-              <button id="dock-sheet-pin" type="button" class="g-dock-quick-btn" aria-pressed="false" hidden>📌 ピン</button>
-              <button id="dock-sheet-archive" type="button" class="g-dock-quick-btn is-icon-only" aria-pressed="false" aria-label="会話をアーカイブ" data-tip-title="会話をアーカイブ" data-tip-sub="通常一覧から隠してアーカイブへ移動">
-                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+
+            <div class="g-lower-subtabs is-p2-subtabs" role="tablist" aria-label="タスク詳細タブ">
+              <button id="dock-tab-btn-related" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="related" hidden>関連</button>
+              <button id="dock-tab-btn-meta" type="button" role="tab" aria-selected="true" class="g-subtab-btn is-active" data-dock-tab="meta">関連・属性</button>
+              <button id="dock-tab-btn-links" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="links">リンク</button>
+              <button id="dock-tab-btn-usage" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="usage" hidden>使用状況</button>
+            </div>
+
+            <div class="g-dock-sheet-quick is-p2-quick">
+              <button id="dock-sheet-turbo" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn g-action-orb" aria-pressed="false" aria-label="自動承認 (Turbo) 切替" data-tip-title="自動承認 (Turbo)" data-tip-sub="このタスクの自動承認 ON / OFF を切り替え">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
+              </button>
+              <button id="dock-sheet-archive" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn g-action-orb" aria-pressed="false" aria-label="会話をアーカイブ" data-tip-title="会話をアーカイブ" data-tip-sub="通常一覧から隠してアーカイブへ移動">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="2" y="4" width="20" height="5" rx="1"/>
                   <path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/>
                   <path d="M10 13h4"/>
+                </svg>
+              </button>
+              <button id="dock-p2-delete-btn" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn g-action-orb is-danger" aria-label="一覧から除外" data-tip-title="一覧から除外" data-tip-sub="拡張サイドバーからこの項目を消去します">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3 6 5 6 21 6"/>
+                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                  <path d="M10 11v6"/>
+                  <path d="M14 11v6"/>
+                </svg>
+              </button>
+              <button id="dock-sheet-pin" type="button" class="g-dock-quick-btn" aria-pressed="false" hidden>📌 ピン</button>
+              <button id="dock-p2-pin-btn" type="button" class="g-dock-quick-btn is-icon-only g-p2-icon-btn g-action-orb" aria-pressed="false" aria-label="ピン留め切替" data-tip-title="ピン留め" data-tip-sub="公式サイドバーと連動してピン留めを切り替え">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 17v5"/>
+                  <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
                 </svg>
               </button>
               <button id="dock-sheet-close" type="button" class="g-dock-close-btn" aria-label="閉じる" hidden>▼</button>
             </div>
           </div>
 
-          <div class="g-lower-subtabs" role="tablist" aria-label="タスク詳細タブ">
-            <button id="dock-tab-btn-related" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="related">関連</button>
-            <button id="dock-tab-btn-meta" type="button" role="tab" aria-selected="true" class="g-subtab-btn is-active" data-dock-tab="meta">属性</button>
-            <button id="dock-tab-btn-links" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="links">リンク</button>
-            <button id="dock-tab-btn-usage" type="button" role="tab" aria-selected="false" class="g-subtab-btn" data-dock-tab="usage">使用状況</button>
+          <!-- フローティング・プロジェクト選択メニュー -->
+          <div id="dock-proj-popover" class="g-p2-floating-menu" role="menu" aria-label="プロジェクト選択" hidden>
+            <div id="dock-project-chips" class="g-p2-proj-menu-list"></div>
+            <div class="g-p2-menu-divider"></div>
+            <div class="g-p2-proj-create-bar">
+              <button id="dock-p2-inline-proj-btn" type="button" class="g-p2-menu-create-trigger">＋ 新規プロジェクトを作成…</button>
+              <button id="dock-new-project-btn" type="button" class="g-attr-icon-btn" aria-label="プロジェクト詳細設定で新規作成" data-tip-title="色・自動ルールを指定して作成" data-tip-sub="プロジェクト作成モーダルを開きます">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
+            </div>
+            <form id="dock-p2-inline-proj-form" class="g-p2-inline-proj-form" hidden>
+              <input id="dock-p2-inline-proj-input" type="text" placeholder="新規プロジェクト名…" maxlength="28" autocomplete="off">
+              <button type="submit" class="g-mini-btn g-p2-primary-mini">作成</button>
+            </form>
           </div>
 
-          <div class="g-lower-body">
-            <!-- Subtab 0: 関連タスク（同プロジェクト・共通タグ・同リポジトリ） -->
+          <!-- フローティング・カテゴリ選択メニュー -->
+          <div id="dock-cat-popover" class="g-p2-floating-menu is-compact-right" role="menu" aria-label="カテゴリ選択" hidden>
+            <div class="g-p2-cat-pop-head">
+              <span class="g-p2-cat-pop-title">カテゴリ</span>
+              <div class="g-attr-section-actions">
+                <button id="dock-filter-category-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このカテゴリで上段を絞り込み" data-tip-title="このカテゴリで上段を絞り込み" data-tip-sub="選択中タスクのカテゴリで上段一覧を絞り込み・解除します">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                </button>
+                <button id="dock-new-category-btn" type="button" class="g-attr-icon-btn" aria-expanded="false" aria-label="新規カテゴリを追加" data-tip-title="新規カテゴリを追加" data-tip-sub="カスタムカテゴリを追加してこのタスクへ割り当てます">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                </button>
+              </div>
+            </div>
+            <div id="dock-category-pills" class="g-p2-cat-menu-list"></div>
+            <form id="dock-category-form" class="g-meta-tag-form g-inline-attr-form" hidden>
+              <input id="dock-category-input" type="text" placeholder="カテゴリ名（例: デザイン）" maxlength="24">
+              <button type="submit" class="g-mini-btn">追加</button>
+            </form>
+          </div>
+
+          <div class="g-lower-body is-p2-body">
+            <!-- 互換用非表示ペイン -->
             <div id="dock-pane-related" class="g-dock-pane" hidden>
               <div id="dock-related-context" class="g-related-context" hidden></div>
               <div id="dock-related-list" class="g-related-list"></div>
             </div>
 
-            <!-- Subtab 1: 属性（デフォルト表示） -->
-            <div id="dock-pane-meta" class="g-dock-pane">
-              <div class="g-dock-section g-attr-section">
-                <div class="g-dock-section-head">
-                  <span class="g-attr-section-title">プロジェクト</span>
-                  <div class="g-attr-section-actions">
-                    <button id="dock-filter-project-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このプロジェクトで上段を絞り込み" data-tip-title="このプロジェクトで上段を絞り込み" data-tip-sub="選択中タスクのプロジェクトで上段一覧を絞り込み・解除します">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+            <!-- Pattern 2 統合メインペイン: プロジェクト直結カード ＋ タグ・レンズ切替 -->
+            <div id="dock-pane-meta" class="g-dock-pane is-p2-pane">
+              <!-- 1. プロジェクト直結カード -->
+              <div id="dock-p2-project-card" class="g-p2-proj-card">
+                <div class="g-p2-proj-head">
+                  <div class="g-p2-proj-meta-pills">
+                    <button id="dock-proj-dropdown-btn" type="button" class="g-p2-proj-dropdown-btn" aria-haspopup="menu" aria-expanded="false">
+                      <span id="dock-proj-dropdown-dot" class="g-p2-proj-dot"></span>
+                      <span id="dock-proj-dropdown-name" class="g-p2-proj-name">未分類</span>
+                      <span class="g-p2-caret" aria-hidden="true">▾</span>
                     </button>
-                    <button id="dock-new-project-btn" type="button" class="g-attr-icon-btn" aria-label="新規プロジェクトを追加" data-tip-title="新規プロジェクトを追加" data-tip-sub="プロジェクト名とカラーを指定して作成します">
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                    </button>
-                  </div>
-                </div>
-                <div id="dock-project-chips" class="g-dock-chip-wrap"></div>
-              </div>
-
-              <div class="g-dock-section g-attr-section">
-                <div class="g-dock-section-head">
-                  <span class="g-attr-section-title">カテゴリ</span>
-                  <div class="g-attr-section-actions">
-                    <button id="dock-filter-category-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このカテゴリで上段を絞り込み" data-tip-title="このカテゴリで上段を絞り込み" data-tip-sub="選択中タスクのカテゴリで上段一覧を絞り込み・解除します">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-                    </button>
-                    <button id="dock-new-category-btn" type="button" class="g-attr-icon-btn" aria-expanded="false" aria-label="新規カテゴリを追加" data-tip-title="新規カテゴリを追加" data-tip-sub="カスタムカテゴリを追加してこのタスクへ割り当てます">
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <button id="dock-cat-dropdown-btn" type="button" class="g-p2-proj-dropdown-btn is-cat-pill" aria-haspopup="dialog" aria-expanded="false" data-tip-title="カテゴリを変更" data-tip-sub="共通モーダルからカテゴリを設定・追加します">
+                      <span id="dock-cat-dropdown-label">その他</span>
+                      <span class="g-p2-caret" aria-hidden="true">▾</span>
                     </button>
                   </div>
-                </div>
-                <div id="dock-category-pills" class="g-meta-tags-list"></div>
-                <form id="dock-category-form" class="g-meta-tag-form g-inline-attr-form" hidden>
-                  <input id="dock-category-input" type="text" placeholder="カテゴリ名を追加（例: デザイン）" maxlength="24">
-                  <button type="submit" class="g-mini-btn">追加</button>
-                </form>
-              </div>
-
-              <div class="g-dock-section g-attr-section">
-                <div class="g-dock-section-head">
-                  <span class="g-attr-section-title">タグ</span>
-                  <div class="g-attr-section-actions">
-                    <button id="dock-filter-tag-btn" type="button" class="g-attr-icon-btn" aria-pressed="false" aria-label="このタスクのタグで上段を絞り込み" data-tip-title="このタスクのタグで上段を絞り込み" data-tip-sub="付与済みタグをまとめて上段一覧の絞り込みへ適用・解除します">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-                    </button>
-                    <button id="dock-new-tag-btn" type="button" class="g-attr-icon-btn" aria-expanded="false" aria-label="新規タグを追加" data-tip-title="新規タグを追加" data-tip-sub="このタスクに新しいタグを追加します">
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                    </button>
+                  <div class="g-p2-proj-tools">
+                    <button id="dock-filter-project-btn" type="button" class="g-p2-filter-pill" aria-pressed="false" aria-label="このプロジェクトで上段を絞り込み" data-tip-title="このプロジェクトで上段を絞り込み" data-tip-sub="選択中タスクのプロジェクトで上段一覧を絞り込み・解除します">↑ 上段を絞る</button>
                   </div>
                 </div>
-                <div id="dock-tags-list" class="g-meta-tags-list"></div>
-                <form id="dock-tag-form" class="g-meta-tag-form g-inline-attr-form" hidden>
-                  <input id="dock-tag-input" type="text" placeholder="タグ名を追加（例: release）" maxlength="24">
-                  <button type="submit" class="g-mini-btn">追加</button>
-                </form>
-              </div>
-
-              <div id="dock-deep-section" class="g-dock-section" hidden>
-                <div class="g-usage-box-title">会話サマリー</div>
-                <div id="dock-deep-body" class="g-meta-deep-body"></div>
-              </div>
-
-              <div id="dock-manage-section" class="g-dock-section">
-                <div class="g-usage-box-title">会話の整理</div>
-                <div class="g-dock-manage-actions">
-                  <button id="dock-meta-archive-btn" type="button" class="g-mini-btn">アーカイブに移動</button>
-                  <button id="dock-meta-remove-btn" type="button" class="g-mini-btn g-danger-mini-btn" data-tip-title="拡張の一覧から除外" data-tip-sub="削除済みの会話の残骸などをサイドバー一覧から消去します">一覧から除外</button>
+                <div class="g-p2-proj-subbar">
+                  <span id="dock-p2-proj-count" class="g-p2-count-label">プロジェクト未設定</span>
                 </div>
+                <div id="dock-p2-proj-siblings" class="g-p2-proj-siblings"></div>
+              </div>
+
+              <!-- 2. タグ・レンズ切替 ＋ カラー連動ステージ -->
+              <div id="dock-p2-tag-section" class="g-p2-tag-section">
+                <div class="g-p2-tag-bar">
+                  <div class="g-p2-tag-rail-wrap">
+                    <div id="dock-tags-list" class="g-p2-tag-rail"></div>
+                    <button id="dock-new-tag-btn" type="button" class="g-p2-tag-add-pill" aria-expanded="false" aria-label="新規タグを追加" data-tip-title="新規タグを追加" data-tip-sub="このタスクに新しいタグを追加します">＋ タグ</button>
+                    <form id="dock-tag-form" class="g-p2-inline-tag-form" hidden>
+                      <input id="dock-tag-input" type="text" placeholder="タグ名 Enter" maxlength="24" autocomplete="off">
+                    </form>
+                  </div>
+                  <button id="dock-filter-tag-btn" type="button" class="g-p2-filter-pill" aria-pressed="false" aria-label="選択中のタグで上段を絞り込み" data-tip-title="タグで上段を絞り込み" data-tip-sub="選択中のタグレンズで上段一覧を絞り込み・解除します">↑ 上段を絞る</button>
+                </div>
+                <div id="dock-p2-lens-stage" class="g-p2-lens-stage"></div>
               </div>
             </div>
 
@@ -444,7 +483,25 @@
                   <div id="usage-breakdown-box" class="g-usage-box" hidden>
                     <div class="g-usage-box-title">本日の会話別内訳</div>
                     <div id="usage-breakdown-list" class="g-breakdown-list"></div>
-                  </div>
+                    <!-- 最下部ピン固定: 折りたたみ会話サマリー＆整理ストリップ -->
+          <div id="dock-p2-summary-strip" class="g-p2-summary-strip">
+            <button id="dock-p2-summary-toggle" type="button" class="g-p2-summary-trigger" aria-expanded="false">
+              <span id="dock-p2-summary-stats">会話サマリー・整理</span>
+              <span id="dock-p2-summary-caret">サマリー ▸</span>
+            </button>
+            <div id="dock-p2-summary-drawer" class="g-p2-summary-drawer" hidden>
+              <div id="dock-deep-section" class="g-dock-section g-p2-deep-section" hidden>
+                <div id="dock-deep-body" class="g-meta-deep-body"></div>
+              </div>
+              <div id="dock-manage-section" class="g-dock-section g-p2-manage-section">
+                <div class="g-dock-manage-actions">
+                  <button id="dock-meta-archive-btn" type="button" class="g-mini-btn">アーカイブに移動</button>
+                  <button id="dock-meta-remove-btn" type="button" class="g-mini-btn g-danger-mini-btn" data-tip-title="拡張の一覧から除外" data-tip-sub="削除済みの会話の残骸などをサイドバー一覧から消去します">一覧から除外</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
                 </section>
               </div>
             </div>
@@ -938,6 +995,30 @@
     </div>
   </div>
 
+  <!-- v4.18.4: 共通カテゴリモーダル（上段絞り込み＆下段カテゴリ設定を同一コンポーネントで完結） -->
+  <div id="categories-list-modal-backdrop" class="g-modal-backdrop" hidden>
+    <div id="categories-list-modal" class="g-obj-modal" role="dialog" aria-modal="true" aria-labelledby="categories-modal-title">
+      <div class="g-obj-modal-head">
+        <div class="g-obj-modal-title-wrap">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+          </svg>
+          <h3 id="categories-modal-title" class="g-project-modal-title">カテゴリ</h3>
+        </div>
+        <button id="categories-modal-close" type="button" class="g-modal-x-btn" aria-label="閉じる">×</button>
+      </div>
+      <div id="categories-modal-subtitle" class="g-obj-modal-sub">カテゴリで絞り込み</div>
+      <div id="categories-modal-list" class="g-obj-list" role="listbox" aria-label="カテゴリを選択"></div>
+      <form id="categories-modal-add-form" class="g-obj-modal-add-form">
+        <input id="categories-modal-add-input" type="text" class="g-obj-modal-search" placeholder="カスタムカテゴリを追加…" maxlength="24" autocomplete="off">
+        <button type="submit" class="g-mini-btn is-primary">追加</button>
+      </form>
+    </div>
+  </div>
+
   <!-- v4.12.0: 表示・並び替え設定モーダル（プロジェクト・タグと同スタイル） -->
   <div id="watch-view-modal-backdrop" class="g-modal-backdrop" hidden>
     <div id="watch-view-popover" class="g-obj-modal g-view-modal" role="dialog" aria-modal="true" aria-labelledby="watch-view-modal-title">
@@ -1065,5 +1146,22 @@
     <div id="g-tt-title" class="g-tt-title"></div>
     <div id="g-tt-sub" class="g-tt-sub"></div>
   </div>
+
+  <!-- v4.18.6: Edge Dock Tab サーフェス切替 (Gemini -> Antigravity) -->
+  <div id="gravity-edge-drop-guide" class="g-edge-drop-guide" data-side="right" hidden aria-hidden="true"></div>
+  <button
+    id="gravity-edge-dock"
+    type="button"
+    class="g-edge-dock"
+    data-side="right"
+    aria-label="Antigravity Remote Control へ切替 (⌥⇧G)"
+    title="Antigravity Remote Control へ切替 (⌥⇧G) — ドラッグで上下・左右エッジへ移動"
+  >
+    <span class="g-edge-dock-bar" aria-hidden="true"></span>
+    <span class="g-edge-dock-content" aria-hidden="true">
+      <span class="g-edge-dock-label">◫ AGY へ</span>
+      <span class="g-edge-dock-grip">⋮</span>
+    </span>
+  </button>
 </body>
 </html>

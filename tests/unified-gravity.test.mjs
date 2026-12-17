@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.18.2');
+  assert.equal(manifest.version, '4.18.6');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.18.2");
-  assert.equal(pkg.version, "4.18.2");
+  assert.equal(manifest.version, "4.18.6");
+  assert.equal(pkg.version, "4.18.6");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -758,7 +758,7 @@ test("v4.13.0: unified multi-select AND attribute filtering across desktop, repo
   assert.match(pop, /async function toggleAttributeFilter\(/);
   assert.match(pop, /activeAttrFilters\.every\(\(f\) => matchesAttributeFilter\(c, f\)\)/);
   assert.match(pop, /g-meta-link-item is-split/);
-  assert.match(pop, /g-meta-tag-chip/);
+  assert.match(pop, /g-p2-lens-pill|g-meta-tag-chip/);
   assert.match(pop, /activeFilters:\s*\[\]/);
   assert.match(css, /\.g-attr-filter-pill/);
   assert.match(css, /\.g-meta-link-item\.is-split/);
@@ -771,8 +771,9 @@ test("v4.13.0: title-left pin button is always subtly visible with strict vertic
 
   assert.match(html, /id="dock-sheet-pin"[^>]*hidden/);
   assert.match(html, /id="task-meta-pin"[^>]*hidden/);
-  assert.match(pop, /pinBtn\.className\s*=\s*"g-dense-pin-btn"/);
-  assert.match(pop, /mainRow\.append\(pinBtn, btn, hoverActions\)/);
+  assert.match(pop, /pinBtn\.className\s*=\s*"g-dense-pin-btn g-action-orb"/);
+  assert.match(pop, /hoverActions\.append\(pinBtn\);/);
+  assert.match(pop, /mainRow\.append\(btn, hoverActions\);/);
   assert.match(pop, /g-dense-proj-dot"\s*\+\s*\(conv\.project\s*\?\s*""\s*:\s*" is-empty"\)/);
   assert.match(css, /\.g-dense-pin-btn\s*\{[\s\S]*?width:\s*20px;[\s\S]*?opacity:\s*0\.24;/);
   assert.match(css, /\.g-dense-proj-dot\.is-empty\s*\{[\s\S]*?visibility:\s*hidden;/);
@@ -1011,4 +1012,129 @@ test("v4.18.0: official sidebar title takes precedence over lagging tab.title an
     decChunk.indexOf("sidebarEntry?.title") < decChunk.indexOf("openEntry?.reliableTitle"),
     "popup.js decorate must prioritize sidebarEntry.title over openEntry.title"
   );
+});
+
+test("v4.18.3: Pattern 2 unified lower dock (Project Direct Card + Color-Linked Tag Lens) and upper micro project dot", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  // 1) Upper list micro project dot (6px) & calm hover-only count/turbo badges
+  assert.match(css, /\.g-square-panel\.is-upper \.g-dense-proj-dot\s*\{[\s\S]*?width:\s*6px\s*!important;/);
+  assert.match(css, /:not\(:hover\) \.g-pure-count-badge[\s\S]*?display:\s*none\s*!important;/);
+  assert.doesNotMatch(pop, /if \(selectedProjectId === "all"\) \{\s*const dot = document\.createElement\("span"\);/);
+
+  // 2) Pattern 2 lower dock structure: 2 visible tabs (関連・属性 / リンク), Category dropdown, Project Direct Card, Tag Lens Stage, Summary Strip
+  for (const id of [
+    "dock-p2-project-card",
+    "dock-proj-dropdown-btn",
+    "dock-proj-popover",
+    "dock-p2-inline-proj-btn",
+    "dock-p2-inline-proj-form",
+    "dock-p2-proj-siblings",
+    "dock-p2-tag-section",
+    "dock-p2-lens-stage",
+    "dock-cat-dropdown-btn",
+    "dock-cat-popover",
+    "dock-p2-pin-btn",
+    "dock-p2-summary-strip",
+    "dock-p2-summary-toggle",
+    "dock-p2-summary-drawer"
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `missing Pattern 2 element #${id} in popup.html`);
+  }
+
+  assert.match(html, /id="dock-tab-btn-related"[^>]*hidden/);
+  assert.match(html, /id="dock-tab-btn-usage"[^>]*hidden/);
+  assert.match(pop, /function getP2TagPalette\(/);
+  assert.match(pop, /function buildP2ConnectedTaskRow\(/);
+  assert.match(pop, /p2SiblingsExpandedForId/);
+  assert.match(pop, /p2SelectedTagLens/);
+});
+
+test("v4.18.4: unified circular action orbs (.g-action-orb), zero-shift far-right pin, shared category modal, and Plan A filter pills", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  // 1) Identical circular orb size (26px, 14px SVG) across Upper & Lower panels + zero-shift far-right pin
+  assert.match(css, /\.g-action-orb,[\s\S]*?width:\s*26px\s*!important;[\s\S]*?height:\s*26px\s*!important;[\s\S]*?border-radius:\s*50%\s*!important;/);
+  assert.match(css, /\.g-action-orb svg,[\s\S]*?width:\s*14px\s*!important;[\s\S]*?height:\s*14px\s*!important;/);
+  assert.match(css, /\.g-row-hover-actions > \.g-dense-pin-btn\.is-pinned\s*\{[\s\S]*?opacity:\s*1\s*!important;/);
+  assert.match(html, /id="dock-p2-delete-btn"[^>]*g-action-orb/);
+  assert.match(html, /id="dock-p2-pin-btn"[^>]*g-action-orb/);
+  assert.ok(
+    html.indexOf('id="dock-sheet-archive"') < html.indexOf('id="dock-p2-pin-btn"'),
+    "dock-p2-pin-btn must be anchored at the far right of lower dock actions"
+  );
+
+  // 2) Shared category modal + upper toolbar category filter button + paired category pill inside project card
+  for (const id of [
+    "watch-categories-modal-btn",
+    "watch-categories-btn-dot",
+    "categories-list-modal-backdrop",
+    "categories-list-modal",
+    "categories-modal-list",
+    "categories-modal-add-form"
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `missing v4.18.4 element #${id} in popup.html`);
+  }
+  assert.match(pop, /function openCategoriesListModal\(/);
+  assert.match(pop, /openCategoriesListModal\("assign"\)/);
+  assert.match(pop, /openCategoriesListModal\("filter"\)/);
+
+  // 3) Plan A explicit filter pills ("↑ 上段を絞る" / "✓ 絞込中 ×")
+  assert.match(html, /id="dock-filter-project-btn"[^>]*g-p2-filter-pill/);
+  assert.match(html, /id="dock-filter-tag-btn"[^>]*g-p2-filter-pill/);
+  assert.match(pop, /✓ 絞込中 ×/);
+  assert.match(pop, /↑ 上段を絞る/);
+});
+
+test("v4.18.6: Edge Dock Tab surface switcher on both Gemini and Antigravity, replacing 28px fixed top bar", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  const sbJs = fs.readFileSync(new URL("../agy/surface-bar.js", import.meta.url), "utf8");
+  const sbCss = fs.readFileSync(new URL("../agy/surface-bar.css", import.meta.url), "utf8");
+
+  // 1) v4.18.5 28px fixed top bar and body padding-top: 28px are completely removed
+  assert.doesNotMatch(html, /g-surface-switcher-bar|id="gravity-surface-bar"/);
+  assert.doesNotMatch(css, /\.g-surface-switcher-bar/);
+  assert.doesNotMatch(sbJs, /gravity-surface-bar|offsetFixedTopBars/);
+  assert.doesNotMatch(sbCss, /\.gravity-surface-bar|padding-top:\s*28px/);
+
+  // 2) Gemini side Edge Dock Tab (18px resting -> 112px hover/drag, 46px height, z-index 2147483640, ◫ AGY へ + ⋮)
+  assert.match(html, /id="gravity-edge-dock"[^>]*class="g-edge-dock"/);
+  assert.match(html, /id="gravity-edge-drop-guide"[^>]*class="g-edge-drop-guide"/);
+  assert.match(html, /◫ AGY へ/);
+  assert.match(html, /⋮/);
+  assert.match(css, /\.g-edge-dock\s*\{[\s\S]*?z-index:\s*2147483640;[\s\S]*?width:\s*18px;[\s\S]*?height:\s*46px;/);
+  assert.match(css, /\.g-edge-dock:hover[\s\S]*?width:\s*112px;/);
+  assert.match(css, /backdrop-filter:\s*blur\(12px\)/);
+  assert.match(css, /linear-gradient\(180deg,\s*#3b82f6,\s*#6366f1\)/);
+  assert.match(css, /\.g-edge-drop-guide\s*\{[\s\S]*?width:\s*6px;/);
+
+  // 3) Gemini JS: drag/click/snap/clamp + storage sync + preserved in-gesture origin permission request
+  assert.match(pop, /origins:\s*\["https:\/\/antigravity\.google\.com\/\*"\]/);
+  assert.match(pop, /chrome\.permissions\.request\(surfaceOrigin\)/);
+  assert.match(pop, /gravity_surface_dock_pos_v1/);
+  assert.match(pop, /topPct:\s*58/);
+  assert.match(pop, /Math\.hypot\(dx,\s*dy\)\s*>\s*DRAG_THRESHOLD_PX/);
+  assert.match(pop, /chrome\.storage\?\.onChanged\?\.addListener/);
+
+  // 4) Antigravity side Edge Dock Tab (identical geometry/persistence, dark theme, ✦ Gemini へ + ⋮)
+  assert.match(sbJs, /gravity-edge-dock/);
+  assert.match(sbJs, /gravity-edge-drop-guide/);
+  assert.match(sbJs, /✦ Gemini へ/);
+  assert.match(sbJs, /⋮/);
+  assert.match(sbJs, /gravity_surface_dock_pos_v1/);
+  assert.match(sbJs, /topPct:\s*58/);
+  assert.match(sbJs, /Math\.hypot\(dx,\s*dy\)\s*>\s*DRAG_THRESHOLD_PX/);
+  assert.match(sbJs, /chrome\.storage\?\.onChanged\?\.addListener/);
+  assert.match(sbJs, /action:\s*'switch-to-gravity'/);
+  assert.match(sbCss, /\.gravity-edge-dock\s*\{[\s\S]*?z-index:\s*2147483640\s*!important;[\s\S]*?width:\s*18px\s*!important;[\s\S]*?height:\s*46px\s*!important;/);
+  assert.match(sbCss, /\.gravity-edge-dock:hover[\s\S]*?width:\s*112px\s*!important;/);
+  assert.match(sbCss, /backdrop-filter:\s*blur\(12px\)\s*!important;/);
+  assert.match(sbCss, /linear-gradient\(180deg,\s*#38bdf8,\s*#818cf8\)/);
+  assert.match(sbCss, /\.gravity-edge-drop-guide\s*\{[\s\S]*?width:\s*6px\s*!important;/);
 });
