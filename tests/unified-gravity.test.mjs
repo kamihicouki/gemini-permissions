@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.18.3');
+  assert.equal(manifest.version, '4.18.4');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.18.3");
-  assert.equal(pkg.version, "4.18.3");
+  assert.equal(manifest.version, "4.18.4");
+  assert.equal(pkg.version, "4.18.4");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -771,8 +771,9 @@ test("v4.13.0: title-left pin button is always subtly visible with strict vertic
 
   assert.match(html, /id="dock-sheet-pin"[^>]*hidden/);
   assert.match(html, /id="task-meta-pin"[^>]*hidden/);
-  assert.match(pop, /pinBtn\.className\s*=\s*"g-dense-pin-btn"/);
-  assert.match(pop, /mainRow\.append\(pinBtn, btn, hoverActions\)/);
+  assert.match(pop, /pinBtn\.className\s*=\s*"g-dense-pin-btn g-action-orb"/);
+  assert.match(pop, /hoverActions\.append\(pinBtn\);/);
+  assert.match(pop, /mainRow\.append\(btn, hoverActions\);/);
   assert.match(pop, /g-dense-proj-dot"\s*\+\s*\(conv\.project\s*\?\s*""\s*:\s*" is-empty"\)/);
   assert.match(css, /\.g-dense-pin-btn\s*\{[\s\S]*?width:\s*20px;[\s\S]*?opacity:\s*0\.24;/);
   assert.match(css, /\.g-dense-proj-dot\.is-empty\s*\{[\s\S]*?visibility:\s*hidden;/);
@@ -1049,4 +1050,42 @@ test("v4.18.3: Pattern 2 unified lower dock (Project Direct Card + Color-Linked 
   assert.match(pop, /function buildP2ConnectedTaskRow\(/);
   assert.match(pop, /p2SiblingsExpandedForId/);
   assert.match(pop, /p2SelectedTagLens/);
+});
+
+test("v4.18.4: unified circular action orbs (.g-action-orb), zero-shift far-right pin, shared category modal, and Plan A filter pills", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+  const pop = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  // 1) Identical circular orb size (26px, 14px SVG) across Upper & Lower panels + zero-shift far-right pin
+  assert.match(css, /\.g-action-orb,[\s\S]*?width:\s*26px\s*!important;[\s\S]*?height:\s*26px\s*!important;[\s\S]*?border-radius:\s*50%\s*!important;/);
+  assert.match(css, /\.g-action-orb svg,[\s\S]*?width:\s*14px\s*!important;[\s\S]*?height:\s*14px\s*!important;/);
+  assert.match(css, /\.g-row-hover-actions > \.g-dense-pin-btn\.is-pinned\s*\{[\s\S]*?opacity:\s*1\s*!important;/);
+  assert.match(html, /id="dock-p2-delete-btn"[^>]*g-action-orb/);
+  assert.match(html, /id="dock-p2-pin-btn"[^>]*g-action-orb/);
+  assert.ok(
+    html.indexOf('id="dock-sheet-archive"') < html.indexOf('id="dock-p2-pin-btn"'),
+    "dock-p2-pin-btn must be anchored at the far right of lower dock actions"
+  );
+
+  // 2) Shared category modal + upper toolbar category filter button + paired category pill inside project card
+  for (const id of [
+    "watch-categories-modal-btn",
+    "watch-categories-btn-dot",
+    "categories-list-modal-backdrop",
+    "categories-list-modal",
+    "categories-modal-list",
+    "categories-modal-add-form"
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `missing v4.18.4 element #${id} in popup.html`);
+  }
+  assert.match(pop, /function openCategoriesListModal\(/);
+  assert.match(pop, /openCategoriesListModal\("assign"\)/);
+  assert.match(pop, /openCategoriesListModal\("filter"\)/);
+
+  // 3) Plan A explicit filter pills ("↑ 上段を絞る" / "✓ 絞込中 ×")
+  assert.match(html, /id="dock-filter-project-btn"[^>]*g-p2-filter-pill/);
+  assert.match(html, /id="dock-filter-tag-btn"[^>]*g-p2-filter-pill/);
+  assert.match(pop, /✓ 絞込中 ×/);
+  assert.match(pop, /↑ 上段を絞る/);
 });
