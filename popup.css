@@ -8392,3 +8392,224 @@ body {
   left: 4px;
   right: auto;
 }
+
+/* =====================================================================
+ * v4.18.7: Narrow-Width Responsive Layout Fixes (300px–440px Side Panel)
+ * ===================================================================== */
+
+/* Fix 4: Auto-Assign Suggestion Banner responsive + hidden guard */
+.g-autoassign-bar[hidden] {
+  display: none !important;
+}
+
+.g-autoassign-bar {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.g-autoassign-text {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.g-autoassign-actions {
+  margin-left: auto;
+}
+
+/* Fix 2 (base): Search bar & FTS5 hit count never overflow out of search pill */
+.g-watch-search-bar,
+.g-upper-header .g-watch-search-bar.is-inline {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.g-watch-search-bar input,
+.g-upper-header .g-watch-search-bar.is-inline input {
+  min-width: 0;
+  flex: 1 1 40px;
+}
+
+.g-search-count {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Fix 3 (base): Lower dock project/category/tag rows wrap & truncate cleanly */
+.g-p2-proj-head {
+  flex-wrap: wrap;
+  row-gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.g-p2-proj-meta-pills {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.g-p2-tag-bar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.g-p2-proj-dropdown-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.g-p2-proj-name {
+  min-width: 0;
+}
+
+/* Fix 5: General narrow-viewport horizontal overflow guards */
+html,
+body,
+.g-app {
+  overflow-x: hidden;
+  max-width: 100%;
+}
+
+.g-search-meta-bar,
+.g-search-op-chips,
+.g-fts-snippet,
+.g-conv-match-snippet {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.g-conv-pill.is-dense-row,
+.g-conv-pill.is-dense-row .g-dense-main-row,
+.g-conv-pill.is-dense-row .g-dense-title {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.g-edge-dock {
+  max-width: calc(100vw - 8px);
+}
+
+/* Fix 1: Top Header Navigation & Action Icons (<= 440px) */
+@media (max-width: 440px) {
+  .g-header-top,
+  .g-header.is-v45-topbar .g-header-top {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 6px;
+    align-items: center;
+  }
+
+  .g-brand,
+  .g-header.is-v45-topbar .g-brand {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 auto;
+  }
+
+  .g-seg-tabs.is-compact-seg {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .g-seg-tabs.is-compact-seg .g-seg-tab {
+    padding: 0 7px;
+    font-size: 10.5px;
+    gap: 3px;
+  }
+
+  .g-header-actions,
+  .g-header.is-v45-topbar .g-header-actions {
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+}
+
+/* Fix 2: Upper Search Bar & Filter Icons (<= 430px) */
+@media (max-width: 430px) {
+  .g-watch-top-bar,
+  .g-upper-header .g-watch-top-bar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 4px;
+    justify-content: flex-start;
+  }
+
+  .g-watch-search-bar.is-inline,
+  .g-upper-header .g-watch-search-bar.is-inline {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .g-upper-header .g-obj-icon-btn,
+  .g-obj-icon-btn {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+  }
+}
+
+/* Fix 3: Lower Dock Header & Subtabs / Action Orbs (<= 380px) */
+@media (max-width: 380px) {
+  .g-dock-sheet-head.is-p2-head {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 6px;
+    align-items: center;
+  }
+
+  .g-lower-subtabs.is-p2-subtabs {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .g-lower-subtabs.is-p2-subtabs .g-subtab-btn {
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .g-dock-sheet-quick.is-p2-quick {
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+}
+
+/* Fix 1 (extra narrow): Top Header tighter sizing (<= 360px) */
+@media (max-width: 360px) {
+  .g-header.is-v45-topbar {
+    padding: 6px 8px 4px;
+  }
+
+  .g-seg-tabs.is-compact-seg .g-seg-tab {
+    padding: 0 6px;
+    font-size: 10px;
+    gap: 2px;
+  }
+
+  .g-seg-tabs.is-compact-seg .g-tab-badge {
+    font-size: 9px;
+    padding: 0 3px;
+  }
+
+  .g-header.is-v45-topbar .g-header-actions {
+    gap: 1px;
+  }
+
+  .g-header.is-v45-topbar .g-icon-action-btn {
+    width: 26px;
+    height: 26px;
+  }
+}
