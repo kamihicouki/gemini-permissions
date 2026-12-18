@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.18.6');
+  assert.equal(manifest.version, '4.18.7');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.18.6");
-  assert.equal(pkg.version, "4.18.6");
+  assert.equal(manifest.version, "4.18.7");
+  assert.equal(pkg.version, "4.18.7");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -1137,4 +1137,29 @@ test("v4.18.6: Edge Dock Tab surface switcher on both Gemini and Antigravity, re
   assert.match(sbCss, /backdrop-filter:\s*blur\(12px\)\s*!important;/);
   assert.match(sbCss, /linear-gradient\(180deg,\s*#38bdf8,\s*#818cf8\)/);
   assert.match(sbCss, /\.gravity-edge-drop-guide\s*\{[\s\S]*?width:\s*6px\s*!important;/);
+});
+
+test("v4.18.7: narrow-width responsive layout fixes (300px-440px) and styled #watch-autoassign-bar", () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+
+  // 1) Responsive @media rules exist in popup.css for top header, watch top bar, search bar, and lower dock header
+  assert.match(css, /@media\s*\(max-width:\s*440px\)\s*\{[\s\S]*?\.g-header-top[\s\S]*?flex-wrap:\s*wrap;/);
+  assert.match(css, /@media\s*\(max-width:\s*440px\)\s*\{[\s\S]*?\.g-header-actions[\s\S]*?margin-left:\s*auto;/);
+  assert.match(css, /@media\s*\(max-width:\s*360px\)\s*\{[\s\S]*?\.g-seg-tabs\.is-compact-seg/);
+  assert.match(css, /@media\s*\(max-width:\s*430px\)\s*\{[\s\S]*?\.g-watch-top-bar[\s\S]*?flex-wrap:\s*wrap;/);
+  assert.match(css, /@media\s*\(max-width:\s*430px\)\s*\{[\s\S]*?\.g-watch-search-bar\.is-inline[\s\S]*?flex:\s*1\s+1\s+100%;/);
+  assert.match(css, /@media\s*\(max-width:\s*380px\)\s*\{[\s\S]*?\.g-dock-sheet-head\.is-p2-head[\s\S]*?flex-wrap:\s*wrap;/);
+
+  // 2) Base overflow & truncation guards for search bar, FTS5 hit count, and lower dock project/tag rows
+  assert.match(css, /\.g-watch-search-bar[\s\S]*?min-width:\s*0;[\s\S]*?overflow:\s*hidden;/);
+  assert.match(css, /\.g-search-count\s*\{[\s\S]*?text-overflow:\s*ellipsis;/);
+  assert.match(css, /\.g-p2-proj-dropdown-btn\s*\{[\s\S]*?text-overflow:\s*ellipsis;/);
+  assert.match(css, /\.g-autoassign-bar\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
+
+  // 3) #watch-autoassign-bar has proper classes and non-empty visible labels on apply & dismiss buttons
+  assert.match(html, /id="watch-autoassign-bar"[^>]*class="[^"]*g-autoassign-bar[^"]*"/);
+  assert.match(html, /id="watch-autoassign-text"[^>]*class="[^"]*g-autoassign-text[^"]*"/);
+  assert.match(html, /id="watch-autoassign-apply"[^>]*class="[^"]*g-mini-btn[^"]*"[^>]*>一括適用<\/button>/);
+  assert.match(html, /id="watch-autoassign-dismiss"[^>]*class="[^"]*g-autoassign-close[^"]*"[^>]*aria-label="閉じる"[^>]*>×<\/button>/);
 });
