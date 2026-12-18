@@ -542,7 +542,13 @@
       <div id="watch-tag-bar" hidden></div>
       <div id="watch-project-pills" hidden></div>
       <div id="watch-subtag-bar" hidden></div>
-      <div id="watch-autoassign-bar" hidden><span id="watch-autoassign-text"></span><button id="watch-autoassign-apply" type="button"></button><button id="watch-autoassign-dismiss" type="button"></button></div>
+      <div id="watch-autoassign-bar" class="g-autoassign-bar" hidden>
+        <span id="watch-autoassign-text" class="g-autoassign-text"></span>
+        <div class="g-autoassign-actions">
+          <button id="watch-autoassign-apply" type="button" class="g-mini-btn is-primary">一括適用</button>
+          <button id="watch-autoassign-dismiss" type="button" class="g-autoassign-close" aria-label="閉じる" title="閉じる">×</button>
+        </div>
+      </div>
       <button id="watch-tag-filter-toggle" type="button" hidden></button>
       <span id="auto-approval-active-count" hidden>0</span>
       <span id="auto-approval-off-count" hidden>0</span>
