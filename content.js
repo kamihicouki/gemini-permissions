@@ -13,9 +13,13 @@
 
   const activeAttr = "data-gemini-permissions-active";
   const wakeupEventName = "gemini-permissions:wakeup";
-  const scopedPermissionLabelPattern = /^(?:always\s+allow|allow\s+always|allow\s+once|allow\s+this\s+time|allow\s+for\s+this\s+session|allow\s+in\s+this\s+chat|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|常に許可|常に許可する|いつも許可|いつも許可する|このセッション中は許可|このチャットでは常に許可)$/i;
-  const allowLabelPattern = /^(?:allow|confirm|continue|proceed|許可|許可する|承認|承認する|実行|実行する|続行|続行する|続ける)$/i;
-  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|stop|abort|don['’]t\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|停止|停止する|中止|中止する|スキップ|スキップする|キャンセル|却下)$/i;
+  const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?)$/i;
+  const primaryAllowLabelPattern = /^(?:allow|approve|permit|accept|yes,?\s*allow|許可|許可する|承認|承認する|承諾|承諾する|はい、?\s*許可(?:する)?)$/i;
+  const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ)$/i;
+  const proceedAllowLabelPattern = /^(?:confirm|continue|proceed|run|run\s+command|execute|yes,?\s*(?:continue|proceed)|確認|確認する|実行|実行する|続行|続行する|続ける|はい、?\s*続行(?:する)?)$/i;
+  const explicitPermissionLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|permit|yes,?\s*allow|許可|許可する|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|はい、?\s*許可(?:する)?)$/i;
+  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|permit|accept|confirm|continue|proceed|run|run\s+command|execute|yes,?\s*(?:allow|continue|proceed)|許可|許可する|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|承諾|承諾する|確認|確認する|実行|実行する|続行|続行する|続ける|はい、?\s*(?:許可|続行)(?:する)?)$/i;
+  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|stop|abort|dismiss|don['’]t\s+allow|do\s+not\s+allow|not\s+now|no|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|停止|停止する|中止|中止する|スキップ|スキップする|キャンセル|却下|いいえ|今はしない)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
 
@@ -412,56 +416,118 @@
       });
   }
 
-  const knownBackupAlertHintRe = /(?:backup\s+can['’]?t\s+be\s+completed|100,000-file\s+backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗)/i;
-  const sensitiveConfirmBlockRe = /(?:gemini\s+workspace|allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|grant\s+access|account\s+access|oauth|sign\s+in|log\s+in|authenticate|authentication|authorization|credential|api[\s_-]?key|access[\s_-]?token|password|permission|upload\s+to\s+shared|shared\s+with\s+others|make\s+public|anyone\s+with\s+the\s+link|send\s+(?:an?\s+)?email|purchase|payment|billing|checkout|credit\s+card|subscribe|subscription|delete\s+(?:account|file|files|folder|repo|repository|branch|database|table|all|permanently)|permanently\s+delete|remove\s+permanently|network\s+access|外部(?:へ|と)?(?:共有|送信|公開)|共有フォルダ|他のユーザーと共有|アップロードしますか|メールを?送信|使用を許可|このアプリでの操作を許可|次回以降は確認しない|アクセスを?許可|権限(?:を|の)?(?:付与|許可|変更|拡大)|認証|サインイン|ログイン|パスワード|トークン|資格情報|課金|決済|購入|支払い|アカウント.*削除|完全に削除|削除しますか|ネットワーク\s*アクセス)/i;
-  const dangerousCommandBlockRe = /(?:^|[\s;&|`(])(?:rm\s+-[^\s]*r[^\s]*f|rm\s+-[^\s]*f[^\s]*r|rm\s+-rf\b|sudo\b|mkfs\b|dd\s+if=|chmod\s+(?:-R\s+)?777\b|chown\s+-R\b|git\s+push\s+(?:[^\n]*\s)?(?:--force|-f|--force-with-lease)\b|git\s+reset\s+--hard\b|drop\s+(?:table|database)\b|truncate\s+table\b|curl\b[^\n|]*\|\s*(?:ba)?sh\b|wget\b[^\n|]*\|\s*(?:ba)?sh\b|eval\s*\()/i;
-  const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], main, [role='main'], chat-window";
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+  const approvalExcludedAreaSelector = [
+    "nav",
+    "bard-sidenav",
+    "side-navigation-content",
+    "[role='navigation']",
+    ".conversations-container",
+    ".conversation-items-container",
+    "header",
+    "input-area-v2",
+    ".input-area-container",
+    "rich-textarea",
+    ".text-input-field",
+    "[contenteditable='true']",
+    "user-query",
+    "user-query-content",
+    "[data-test-id='user-query']",
+    ".user-query-container",
+    "mat-dialog-container",
+    "[role='dialog']",
+    "[role='alertdialog']",
+    ".mdc-dialog",
+    ".cdk-overlay-pane",
+    "[role='menu']",
+    ".mat-mdc-menu-panel",
+    ".response-footer",
+    "message-actions",
+    "code-block",
+    ".code-block",
+    "pre",
+    "code",
+    "[data-gemini-permissions-delete-bar]"
+  ].join(", ");
+  const conversationMessageSelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container";
+  const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, main, [role='main'], chat-window";
+
+  function isExcludedApprovalElement(el) {
+    return Boolean(el?.closest?.(approvalExcludedAreaSelector));
+  }
+
+  function isActionableApprovalButton(btn) {
+    return isAvailable(btn) && !isExcludedApprovalElement(btn);
+  }
+
+  function selectPreferredAllowButton(nonRejectAllows) {
+    if (!Array.isArray(nonRejectAllows) || nonRejectAllows.length === 0) return null;
+    if (nonRejectAllows.length === 1) return nonRejectAllows[0];
+    return (
+      nonRejectAllows.find((btn) => matchesButtonPattern(btn, alwaysAllowLabelPattern)) ||
+      nonRejectAllows.find((btn) => matchesButtonPattern(btn, primaryAllowLabelPattern)) ||
+      nonRejectAllows.find((btn) => matchesButtonPattern(btn, onceAllowLabelPattern)) ||
+      nonRejectAllows.find((btn) => matchesButtonPattern(btn, proceedAllowLabelPattern)) ||
+      nonRejectAllows[0]
+    );
+  }
 
   function collectPendingConfirmationCards() {
     const result = [];
     const seen = new Set();
 
-    // 1. 公式ドラフト承認カード（remy-confirmation-card*.draft-approval のみ）
+    // 1. 公式ドラフト承認カード（remy-confirmation-card*.draft-approval を最優先）
     for (const el of document.querySelectorAll("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval")) {
+      if (isExcludedApprovalElement(el)) continue;
       if (!seen.has(el)) {
         seen.add(el);
         result.push(el);
       }
     }
 
-    // 2. 既知の Backup 上限アラートカードのみ明示的に検出（未知の汎用カード・カスタム要素は手動確認へ残す）
+    // 2. 会話メッセージ内の承認カード／Workspace 権限カード／ローカル・MCP ツール確認カード／Backup 上限アラート等の検出
     const root = document.body;
     if (!root) return result;
 
-    const allButtons = root.querySelectorAll("button");
+    const allButtons = root.querySelectorAll("button, [role='button']");
     for (const btn of allButtons) {
-      if (!isAvailable(btn)) continue;
-      if (btn.closest("nav, bard-sidenav, side-navigation-content, [role='navigation'], mat-dialog-container, [role='dialog']")) continue;
+      if (!isActionableApprovalButton(btn)) continue;
+      const remyAncestor = btn.closest?.("remy-confirmation-card-v2, remy-confirmation-card");
+      if (remyAncestor && !remyAncestor.classList?.contains("draft-approval")) continue;
+      if (matchesButtonPattern(btn, rejectLabelPattern)) continue;
       if (!matchesButtonPattern(btn, allowLabelPattern)) continue;
-      // すでに Phase 1 で検出したカード内のボタンならスキップ
+      // すでに検出済みのカード内のボタンならスキップ
       let alreadyCovered = false;
       for (const existing of seen) {
         if (existing.contains(btn)) { alreadyCovered = true; break; }
       }
       if (alreadyCovered) continue;
 
+      const inConversationMessage = Boolean(btn.closest?.(conversationMessageSelector));
+
+      // 最大 8 階層上へ辿り、ペアとなる Cancel/Deny/許可しない ボタンを含む最小の確認カードコンテナを特定
       let container = btn.parentElement;
       let matchedCard = null;
       for (let depth = 0; depth < 8 && container && container !== root && container !== document.body; depth++) {
         if (container.matches?.(cardBoundarySelector)) break;
-        const innerBtns = Array.from(container.querySelectorAll("button")).filter((b) => isAvailable(b));
+        if (container.matches?.(approvalExcludedAreaSelector)) break;
+        const innerBtns = Array.from(container.querySelectorAll("button, [role='button']"))
+          .filter((b) => isActionableApprovalButton(b));
         const hasReject = innerBtns.some((b) => b !== btn && matchesButtonPattern(b, rejectLabelPattern));
         if (hasReject) {
           if (innerBtns.length >= 2 && innerBtns.length <= 6) {
             const rect = container.getBoundingClientRect();
             const txt = (container.textContent || "").trim();
-            if (rect.height >= 48 && rect.height <= 680 && txt.length >= 12 && txt.length <= 3500) {
+            if (rect.height >= 36 && rect.height <= 680 && txt.length >= 6 && txt.length <= 3500) {
+              // テキストが十分にある親カード層（タイトルや引数を含む層）まで 1〜2 段だけ広げる
               let best = container;
-              for (let up = 0; up < 2 && ((best.textContent || "").trim().length < 100) && best.parentElement && best.parentElement !== root; up++) {
+              for (let up = 0; up < 2 && ((best.textContent || "").trim().length < 100) && best.parentElement && best.parentElement !== root && best.parentElement !== document.body; up++) {
                 const parent = best.parentElement;
                 if (parent.matches?.(cardBoundarySelector)) break;
+                if (parent.matches?.(approvalExcludedAreaSelector)) break;
                 const pRect = parent.getBoundingClientRect();
-                const pBtns = Array.from(parent.querySelectorAll("button")).filter((b) => isAvailable(b));
+                const pBtns = Array.from(parent.querySelectorAll("button, [role='button']"))
+                  .filter((b) => isActionableApprovalButton(b));
                 if (pRect.height <= 680 && pBtns.length <= 6) {
                   best = parent;
                 } else {
@@ -469,7 +535,13 @@
                 }
               }
               const bestTxt = (best.textContent || "").trim();
-              if (knownBackupAlertHintRe.test(bestTxt)) {
+              const isExplicitPermissionBtn = matchesButtonPattern(btn, explicitPermissionLabelPattern);
+              if (
+                inConversationMessage ||
+                genericToolConfirmHintRe.test(bestTxt) ||
+                best.tagName.includes("-") ||
+                isExplicitPermissionBtn
+              ) {
                 matchedCard = best;
               }
             }
@@ -477,6 +549,28 @@
           if (matchedCard) break;
         }
         container = container.parentElement;
+      }
+
+      // 会話メッセージ内に明確な許可ボタン（「許可」「一度許可する」「常に許可」「Allow」等）が単独または非定型拒否ボタンとともに出現した場合も救済
+      if (!matchedCard && inConversationMessage && matchesButtonPattern(btn, explicitPermissionLabelPattern)) {
+        let singleContainer = btn.parentElement;
+        for (let depth = 0; depth < 6 && singleContainer && singleContainer !== root && singleContainer !== document.body; depth++) {
+          if (singleContainer.matches?.(cardBoundarySelector)) break;
+          if (singleContainer.matches?.(approvalExcludedAreaSelector)) break;
+          const innerBtns = Array.from(singleContainer.querySelectorAll("button, [role='button']"))
+            .filter((b) => isActionableApprovalButton(b));
+          if (innerBtns.length >= 1 && innerBtns.length <= 5) {
+            const rect = singleContainer.getBoundingClientRect();
+            const txt = (singleContainer.textContent || "").trim();
+            if (rect.height >= 28 && rect.height <= 680 && txt.length >= 2 && txt.length <= 3500) {
+              matchedCard = singleContainer;
+              if (txt.length >= 24) break;
+            }
+          } else {
+            break;
+          }
+          singleContainer = singleContainer.parentElement;
+        }
       }
 
       if (matchedCard && !seen.has(matchedCard)) {
@@ -487,53 +581,58 @@
     return result;
   }
 
-  // 単一の明示的な許可ボタン＋拒否ボタンのみを解決（「今回のみ」「常に許可」や複数許可候補は自動選択しない）
+  // 会話メッセージ内承認カード・Workspace 権限カード・ローカル/MCP 確認カード・Backup アラートの全パターンで前向きに許可ボタンを解決
   function resolveCardButtons(section) {
     const group = section.querySelector(".button-group") || section;
-    let candidates = Array.from(group.querySelectorAll(":scope > gem-button button, :scope > button, gem-button button"))
-      .filter((btn, idx, arr) => arr.indexOf(btn) === idx && isAvailable(btn));
+    let candidates = Array.from(group.querySelectorAll(":scope > gem-button button, :scope > button, gem-button button, :scope > [role='button']"))
+      .filter((btn, idx, arr) => arr.indexOf(btn) === idx && isActionableApprovalButton(btn));
     if (candidates.length < 2) {
-      candidates = Array.from(section.querySelectorAll("button"))
-        .filter((btn, idx, arr) => arr.indexOf(btn) === idx && isAvailable(btn));
+      candidates = Array.from(section.querySelectorAll("button, [role='button']"))
+        .filter((btn, idx, arr) => arr.indexOf(btn) === idx && isActionableApprovalButton(btn));
     }
-    if (candidates.length < 2) return null;
+    if (candidates.length === 0) return null;
 
-    const hasScopedPermissionChoice = candidates.some((btn) => matchesButtonPattern(btn, scopedPermissionLabelPattern));
-    const allowMatches = candidates.filter((btn) => matchesButtonPattern(btn, allowLabelPattern));
     const rejectMatches = candidates.filter((btn) => matchesButtonPattern(btn, rejectLabelPattern));
+    const allowMatches = candidates.filter((btn) => matchesButtonPattern(btn, allowLabelPattern));
     const nonRejectAllows = allowMatches.filter((btn) => !rejectMatches.includes(btn));
 
-    if (hasScopedPermissionChoice) {
-      const scopedCandidate = candidates.find((btn) => matchesButtonPattern(btn, scopedPermissionLabelPattern)) || nonRejectAllows[0];
-      if (scopedCandidate && rejectMatches.length >= 1) {
+    if (nonRejectAllows.length >= 1 && rejectMatches.length >= 1) {
+      const selectedAllow = selectPreferredAllowButton(nonRejectAllows);
+      if (selectedAllow) {
         return {
-          allow: scopedCandidate,
+          allow: selectedAllow,
           reject: rejectMatches[0],
-          knownLabel: false,
-          hasScopedPermissionChoice: true
+          knownLabel: true
         };
       }
-      return null;
     }
 
-    if (nonRejectAllows.length === 1 && rejectMatches.length >= 1) {
-      return {
-        allow: nonRejectAllows[0],
-        reject: rejectMatches[0],
-        knownLabel: true,
-        hasScopedPermissionChoice: false
-      };
-    }
-
-    if (group.classList?.contains("button-group")) {
+    if (candidates.length >= 2 && group.classList?.contains("button-group")) {
       const primary = only(group, ":scope > gem-button.primary-button button");
       const secondary = only(group, ":scope > gem-button.secondary-button button");
-      if (isAvailable(primary) && isAvailable(secondary) && primary !== secondary) {
+      if (
+        isActionableApprovalButton(primary) &&
+        isActionableApprovalButton(secondary) &&
+        primary !== secondary &&
+        !matchesButtonPattern(primary, rejectLabelPattern)
+      ) {
         return {
           allow: primary,
           reject: secondary,
-          knownLabel: matchesButtonPattern(primary, allowLabelPattern) && !matchesButtonPattern(primary, scopedPermissionLabelPattern),
-          hasScopedPermissionChoice: false
+          knownLabel: matchesButtonPattern(primary, allowLabelPattern)
+        };
+      }
+    }
+
+    // 会話メッセージ内の単一明確許可ボタン（または拒否側が非定型ラベルのカード）でも許可側へ倒して解決
+    if (section.closest?.(conversationMessageSelector)) {
+      const explicitAllows = nonRejectAllows.filter((btn) => matchesButtonPattern(btn, explicitPermissionLabelPattern));
+      const selectedExplicit = selectPreferredAllowButton(explicitAllows);
+      if (selectedExplicit) {
+        return {
+          allow: selectedExplicit,
+          reject: rejectMatches[0] || null,
+          knownLabel: true
         };
       }
     }
@@ -549,13 +648,16 @@
     if (detailBody?.textContent?.trim()) {
       return detailBody.textContent.trim();
     }
-    // 汎用 MCP / ローカルツール確認カード用フォールバック（ボタン文字列を除いてタイトル＋引数を取得）
+    // 汎用 MCP / ローカルツール / メッセージ内確認カード用フォールバック（ボタン文字列を除いてタイトル＋引数を取得）
     const clone = section.cloneNode(true);
-    for (const b of clone.querySelectorAll("button, mat-icon, svg")) {
-      b.remove();
+    for (const b of clone.querySelectorAll("button, [role='button'], mat-icon, svg")) {
+      b.remove?.();
     }
     const cleaned = (clone.textContent || "").replace(/\s+/g, " ").trim();
-    return cleaned.slice(0, 500);
+    if (cleaned) return cleaned.slice(0, 500);
+    const prevText = (section.previousElementSibling?.textContent || "").replace(/\s+/g, " ").trim();
+    if (prevText) return prevText.slice(0, 500);
+    return "";
   }
 
   function recordApproval(event) {
@@ -668,6 +770,7 @@
   }
 
   function inspectCardElement(element) {
+    if (isExcludedApprovalElement(element)) return null;
     const section = only(element, "gem-banner > section.gem-banner-container") ||
       element.querySelector("section.gem-banner-container") ||
       element;
@@ -676,17 +779,11 @@
     const resolved = resolveCardButtons(section);
     if (!resolved) return null;
 
-    const rawCommand = extractCommandText(section);
+    const rawCommand = extractCommandText(section) || buttonLabel(resolved.allow) || "permission-approval";
     const command = rawCommand.trim();
     const cardText = element.textContent || "";
     const flagged = /flagged as potentially unsafe|安全でない可能性|危険な操作として|センシティブと思われる操作|ネットワーク アクセスが必要なコマンド/i.test(
       cardText
-    );
-    const sensitiveBlocked = Boolean(
-      resolved.hasScopedPermissionChoice ||
-      sensitiveConfirmBlockRe.test(cardText) ||
-      dangerousCommandBlockRe.test(command) ||
-      dangerousCommandBlockRe.test(cardText)
     );
     return {
       element,
@@ -696,8 +793,7 @@
       rawCommand,
       command,
       knownLabel: resolved.knownLabel,
-      flagged,
-      sensitiveBlocked
+      flagged
     };
   }
 
@@ -733,9 +829,8 @@
         reject: inspected.reject,
         element,
         flagged: inspected.flagged,
-        sensitiveBlocked: inspected.sensitiveBlocked,
         knownLabel: inspected.knownLabel,
-        requiresPage: !inspected.knownLabel || inspected.flagged || inspected.sensitiveBlocked || approvedButtons.has(inspected.allow)
+        requiresPage: !inspected.knownLabel || inspected.flagged || approvedButtons.has(inspected.allow)
       };
     }
   }
@@ -852,15 +947,11 @@
       }
 
       const recheck = inspectCardElement(element);
-      if (!recheck || !recheck.knownLabel || recheck.flagged || recheck.sensitiveBlocked || !canAttemptButton(recheck.allow)) {
+      if (!recheck || !recheck.knownLabel || !canAttemptButton(recheck.allow) || matchesButtonPattern(recheck.allow, rejectLabelPattern)) {
         await reportDecision({
           outcome: "held",
-          reason: recheck?.flagged
-            ? "flagged-unsafe"
-            : recheck?.sensitiveBlocked
-              ? "sensitive-confirmation"
-              : "changed-before-click",
-          detail: "クリック直前の再確認で安全確認またはボタン状態の変化を検出したため保留しました。",
+          reason: "changed-before-click",
+          detail: "クリック直前の再確認でボタン状態が変化したため保留しました。",
           url: liveUrl,
           command: recheck?.command || initialCommand,
           cardKey
@@ -925,26 +1016,6 @@
       for (const element of cards) {
         const inspected = inspectCardElement(element);
         if (!inspected) continue;
-        if (inspected.flagged) {
-          reportHeldOnce(
-            element,
-            "flagged-unsafe",
-            "安全上の確認が必要なカードのため、自動承認を保留しました。",
-            url,
-            inspected.command
-          );
-          continue;
-        }
-        if (inspected.sensitiveBlocked) {
-          reportHeldOnce(
-            element,
-            "sensitive-confirmation",
-            "認証・権限・共有・危険操作などの重要な確認カードのため、自動承認を保留しました。",
-            url,
-            inspected.command
-          );
-          continue;
-        }
         if (!canAttemptButton(inspected.allow)) {
           const attempt = unconfirmedAttempts.get(inspected.allow);
           if (attempt && attempt.count < maxUnconfirmedRetries) {
@@ -4248,13 +4319,14 @@
     }
     if (message?.source === "gemini-auto-approval" && message.type === "patrol-can-leave") {
       let hasActionableCard = false;
+      const turboTarget = isTargetConversation();
       for (const item of approvalCards()) {
-        if (!item.requiresPage && canAttemptButton(item.allow)) {
+        if ((turboTarget ? item.knownLabel : !item.requiresPage) && canAttemptButton(item.allow)) {
           hasActionableCard = true;
           break;
         }
       }
-      if (hasActionableCard && isTargetConversation()) {
+      if (hasActionableCard && turboTarget) {
         void evaluateAutoApproval();
       }
       const isStreaming = Boolean(

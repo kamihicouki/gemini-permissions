@@ -1,10 +1,10 @@
 {
-  "version": "4.18.8",
+  "version": "4.18.9",
   "files": {
-    "manifest.json": "88e2bacdcd17a466711507d97b7feb5d95c0b007558ebfa027f83576a5ce0925",
+    "manifest.json": "b6b00bf85bd24c2f7f779716cb11c1b90bb7ee869c581460b353b775c483d6f3",
     "background.js": "f213c9d44339f15ba9ac00f6695aace838ea05c3d4aca2c5cfdacc3ba53fdae5",
     "page-bridge.js": "bf36b452dc3d077b4966bd46288eb75c07023937b18450f6c808bed33cc09723",
-    "content.js": "ad81b6012260d212aa43a2bc3239e909af053f791ba5fe882ab108ce1b1faee3",
+    "content.js": "7144ee1f38e906030cbe1db8bb529172b8835d25abb6c8e0468961b39ce88ed4",
     "popup.html": "caae57b9a213381e1e2267cf1de2abadbb7550947d7dd3ab59101966bbf4beea",
     "popup.css": "331021cb71cec5b65af6a1f37c4495080467f97ba2b297b18595faf31feadf86",
     "popup.js": "aa15db029316ab0048d113a585a5b7b02801afb44eaa40f7f1216fe8c76426fe",

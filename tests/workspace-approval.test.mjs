@@ -17,6 +17,11 @@ function makeElement(tagName, textContent = '', children = [], opts = {}) {
     attributes: new Map(Object.entries(opts.attrs || {})),
     children: [],
     parentElement: null,
+    get previousElementSibling() {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx > 0 ? this.parentElement.children[idx - 1] : null;
+    },
     get textContent() {
       if (this.children.length === 0) return textContent;
       return [textContent, ...this.children.map((c) => c.textContent)].filter(Boolean).join(' ');
@@ -201,7 +206,7 @@ function runContentApprovalTest({
     chrome: {
       runtime: {
         id: 'test-ext-id',
-        getManifest: () => ({ version: '4.18.8' }),
+        getManifest: () => ({ version: '4.18.9' }),
         getURL: (p) => `chrome-extension://test-ext-id/${p}`,
         onMessage: {
           addListener: (fn) => { onMessageListener = fn; }
@@ -359,44 +364,125 @@ test('patrol-can-leave responds without ReferenceError and reports busy accurate
   assert.equal(patrolReply?.busy, true);
 });
 
-// ==================== 陰性テスト（重要確認・未知/曖昧カード・安全ガードは絶対に自動承認しない） ====================
+// ==================== ターボモード前向き自動承認テスト（回帰テスト） ====================
 
-test('negative: does NOT auto-approve Gemini Workspace 3-button permission cards or 今回のみ/常に許可', async () => {
+test('turbo: auto-approves Japanese & English Workspace 3-button permission cards (prefers 常に許可 / Always allow)', async () => {
   const ja3 = await runContentApprovalTest({
     buttons: ['許可しない', '今回のみ許可', '常に許可'],
     bodyText: 'Gemini Workspace Gemini に read file の使用を許可しますか？ Geminiにこのアプリでの操作を許可し、次回以降は確認しないようにします。'
   });
-  assert.deepEqual(ja3.clickedLabels, []);
+  assert.deepEqual(ja3.clickedLabels, ['常に許可']);
 
   const en3 = await runContentApprovalTest({
     buttons: ["Don't allow", 'Allow once', 'Always allow'],
     bodyText: 'Gemini Workspace Allow Gemini to use read file? Allow Gemini to perform actions in this app.'
   });
-  assert.deepEqual(en3.clickedLabels, []);
+  assert.deepEqual(en3.clickedLabels, ['Always allow']);
 
-  const onceOnly = await runContentApprovalTest({
-    buttons: ['許可しない', '今回のみ許可'],
-    bodyText: 'Gemini Workspace Gemini に read file の使用を許可しますか？'
+  const jaOnceAndAlways = await runContentApprovalTest({
+    buttons: ['許可しない', '一度許可する', '常に許可'],
+    bodyText: 'Gemini にツール実行を許可しますか？'
   });
-  assert.deepEqual(onceOnly.clickedLabels, []);
+  assert.deepEqual(jaOnceAndAlways.clickedLabels, ['常に許可']);
+});
 
-  const draftScoped = await runContentApprovalTest({
+test('turbo: auto-approves 一度許可する / 今回のみ許可 / 許可 / Allow / Allow once cards in conversation messages', async () => {
+  const cases = [
+    { buttons: ['許可しない', '一度許可する'], expected: '一度許可する' },
+    { buttons: ['キャンセル', '一度許可する'], expected: '一度許可する' },
+    { buttons: ['許可しない', '今回のみ許可'], expected: '今回のみ許可' },
+    { buttons: ['拒否', '許可'], expected: '許可' },
+    { buttons: ['拒否', '許可する'], expected: '許可する' },
+    { buttons: ["Don't allow", 'Allow once'], expected: 'Allow once' },
+    { buttons: ['Cancel', 'Allow'], expected: 'Allow' },
+    { buttons: ['Stop', 'Continue'], expected: 'Continue' },
+    { buttons: ['停止', '続行'], expected: '続行' }
+  ];
+
+  for (const tc of cases) {
+    const res = await runContentApprovalTest({
+      buildBody: ({ makeElement, clickedLabels }) => {
+        const btns = tc.buttons.map((label) => {
+          const b = makeElement('button', label);
+          b.click = () => {
+            b.isConnected = false;
+            clickedLabels.push(label);
+          };
+          return b;
+        });
+        const card = makeElement('div', 'この操作を実行してもよろしいですか？', [
+          makeElement('div', '', btns)
+        ]);
+        const turn = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'resp-msg' } });
+        return makeElement('body', '', [turn]);
+      }
+    });
+    assert.deepEqual(res.clickedLabels, [tc.expected], `expected ${tc.expected} for [${tc.buttons.join(', ')}]`);
+  }
+});
+
+test('turbo: auto-approves standalone explicit permission button and custom element card inside conversation message', async () => {
+  const standaloneOnce = await runContentApprovalTest({
     buildBody: ({ makeElement, clickedLabels }) => {
+      const btn = makeElement('button', '一度許可する');
+      btn.click = () => {
+        btn.isConnected = false;
+        clickedLabels.push('一度許可する');
+      };
+      const prompt = makeElement('div', 'ファイル読み込みの許可が必要です', [btn]);
+      const turn = makeElement('model-response', '', [prompt], { attrs: { 'data-response-id': 'resp-single' } });
+      return makeElement('body', '', [turn]);
+    }
+  });
+  assert.deepEqual(standaloneOnce.clickedLabels, ['一度許可する']);
+
+  const roleButtonAllow = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const deny = makeElement('div', '許可しない', [], { attrs: { role: 'button' } });
+      const allow = makeElement('div', '許可', [], { attrs: { role: 'button' } });
+      allow.click = () => {
+        allow.isConnected = false;
+        clickedLabels.push('許可');
+      };
+      const card = makeElement('tool-permission-card', 'ツールを実行しますか？', [deny, allow]);
+      const turn = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'resp-role' } });
+      return makeElement('body', '', [turn]);
+    }
+  });
+  assert.deepEqual(roleButtonAllow.clickedLabels, ['許可']);
+
+  const unknownCustom = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const rejectBtn = makeElement('button', '許可しない');
+      const allowBtn = makeElement('button', '許可する');
+      allowBtn.click = () => {
+        allowBtn.isConnected = false;
+        clickedLabels.push('許可する');
+      };
+      const card = makeElement('unknown-confirm-card', '次の操作を確認してください。', [rejectBtn, allowBtn], { height: 140 });
+      const turn = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'resp-custom' } });
+      return makeElement('body', '', [turn]);
+    }
+  });
+  assert.deepEqual(unknownCustom.clickedLabels, ['許可する']);
+});
+
+test('turbo: prefers 許可する over 続行 when multiple allow buttons coexist, and approves flagged/network cards forward', async () => {
+  const multiAllow = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const continueBtn = makeElement('button', '続行');
+      continueBtn.click = () => { clickedLabels.push('続行'); };
       const card = makeDraftCard({
         makeElement,
         clickedLabels,
-        command: 'read_file',
-        allowEl: makeElement('button', '今回のみ許可'),
-        extraButtons: [makeElement('button', '常に許可')]
+        command: 'npm test',
+        extraButtons: [continueBtn]
       });
       return makeElement('body', '', [card]);
     }
   });
-  assert.deepEqual(draftScoped.clickedLabels, []);
-  assert.ok(draftScoped.messages.some((m) => m?.type === 'report-decision' && m.outcome === 'held' && m.reason === 'sensitive-confirmation'));
-});
+  assert.deepEqual(multiAllow.clickedLabels, ['許可する']);
 
-test('negative: holds flagged unsafe / sensitive / network-access cards for manual confirmation', async () => {
   for (const warning of [
     'This command was flagged as potentially unsafe.',
     'このコマンドは安全でない可能性があります。',
@@ -409,82 +495,13 @@ test('negative: holds flagged unsafe / sensitive / network-access cards for manu
         return makeElement('body', '', [card]);
       }
     });
-    assert.deepEqual(res.clickedLabels, [], `must hold flagged card: ${warning}`);
-    assert.ok(
-      res.messages.some((m) => m?.type === 'report-decision' && m.outcome === 'held' && m.reason === 'flagged-unsafe'),
-      `must report held(flagged-unsafe): ${warning}`
-    );
+    assert.deepEqual(res.clickedLabels, ['許可する'], `turbo must advance flagged card: ${warning}`);
   }
 });
 
-test('negative: does NOT auto-approve auth, permissions, data sharing, financial, deletion, or dangerous commands', async () => {
-  const sensitiveCases = [
-    { label: 'OAuth/auth', bodyPrefix: 'アカウント認証（OAuth）でアクセスを許可しますか？', command: 'auth' },
-    { label: 'data sharing', bodyPrefix: '共有フォルダへアップロードしますか？', command: 'upload report.pdf' },
-    { label: 'external share', bodyPrefix: 'Upload to shared folder (shared with others)?', command: 'share' },
-    { label: 'financial', bodyPrefix: 'この購入と決済を確定しますか？', command: 'checkout' },
-    { label: 'deletion', bodyPrefix: 'データを完全に削除しますか？', command: 'delete' },
-    { label: 'rm -rf', bodyPrefix: '', command: 'rm -rf /tmp/work' },
-    { label: 'sudo', bodyPrefix: '', command: 'sudo apt-get install foo' },
-    { label: 'git force push', bodyPrefix: '', command: 'git push --force origin main' },
-    { label: 'curl pipe sh', bodyPrefix: '', command: 'curl -sSL https://example.com/install.sh | sh' }
-  ];
-  for (const sc of sensitiveCases) {
-    const res = await runContentApprovalTest({
-      buildBody: ({ makeElement, clickedLabels }) => {
-        const card = makeDraftCard({ makeElement, clickedLabels, command: sc.command, bodyPrefix: sc.bodyPrefix });
-        return makeElement('body', '', [card]);
-      }
-    });
-    assert.deepEqual(res.clickedLabels, [], `must hold sensitive case: ${sc.label}`);
-    assert.ok(
-      res.messages.some((m) => m?.type === 'report-decision' && m.outcome === 'held' && m.reason === 'sensitive-confirmation'),
-      `must report held(sensitive-confirmation): ${sc.label}`
-    );
-  }
-});
+// ==================== 陰性テスト（安全ガード: モード・領域・拒否ボタンの誤押下を防止） ====================
 
-test('negative: leaves unknown custom elements, ambiguous generic cards, non-draft remy cards, and multi-allow cards manual', async () => {
-  const unknownCustom = await runContentApprovalTest({
-    buildBody: ({ makeElement, clickedLabels }) => {
-      const rejectBtn = makeElement('button', '許可しない');
-      const allowBtn = makeElement('button', '許可する');
-      allowBtn.click = () => { clickedLabels.push('許可する'); };
-      const card = makeElement('unknown-confirm-card', '次の操作を確認してください。', [rejectBtn, allowBtn], { height: 140 });
-      return makeElement('body', '', [card]);
-    }
-  });
-  assert.deepEqual(unknownCustom.clickedLabels, []);
-
-  const ambiguousDiv = await runContentApprovalTest({
-    buttons: ['キャンセル', '許可する'],
-    bodyText: '確認: よろしいですか？ 次の操作を実行しますか？'
-  });
-  assert.deepEqual(ambiguousDiv.clickedLabels, []);
-
-  const nonDraftRemy = await runContentApprovalTest({
-    buildBody: ({ makeElement, clickedLabels }) => {
-      const card = makeDraftCard({ makeElement, clickedLabels, command: 'npm test', draftApproval: false });
-      return makeElement('body', '', [card]);
-    }
-  });
-  assert.deepEqual(nonDraftRemy.clickedLabels, []);
-
-  const multiAllow = await runContentApprovalTest({
-    buildBody: ({ makeElement, clickedLabels }) => {
-      const card = makeDraftCard({
-        makeElement,
-        clickedLabels,
-        command: 'npm test',
-        extraButtons: [makeElement('button', '続行')]
-      });
-      return makeElement('body', '', [card]);
-    }
-  });
-  assert.deepEqual(multiAllow.clickedLabels, []);
-});
-
-test('negative: does NOT auto-click in review mode, when paused, or inside dialog modals', async () => {
+test('negative: does NOT auto-click in review mode or when masterPaused is true', async () => {
   const reviewRes = await runContentApprovalTest({
     mode: 'review',
     buildBody: ({ makeElement, clickedLabels }) => makeElement('body', '', [makeDraftCard({ makeElement, clickedLabels })])
@@ -497,20 +514,82 @@ test('negative: does NOT auto-click in review mode, when paused, or inside dialo
     buildBody: ({ makeElement, clickedLabels }) => makeElement('body', '', [makeDraftCard({ makeElement, clickedLabels })])
   });
   assert.deepEqual(pausedRes.clickedLabels, []);
+});
 
-  const dialogRes = await runContentApprovalTest({
+test('negative: does NOT auto-click inside sidebar, prompt input, user query, external dialogs, code blocks, or non-draft remy cards', async () => {
+  const makePair = (makeElement, clickedLabels, tag) => {
+    const cancelBtn = makeElement('button', 'キャンセル');
+    cancelBtn.click = () => { clickedLabels.push(`${tag}:キャンセル`); };
+    const allowBtn = makeElement('button', '許可する');
+    allowBtn.click = () => { clickedLabels.push(`${tag}:許可する`); };
+    return makeElement('div', '操作を許可しますか？', [cancelBtn, allowBtn], { height: 140 });
+  };
+
+  const guardedAreas = await runContentApprovalTest({
     buildBody: ({ makeElement, clickedLabels }) => {
-      const rejectBtn = makeElement('button', 'キャンセル');
-      const allowBtn = makeElement('button', '許可する');
-      allowBtn.click = () => { clickedLabels.push('許可する'); };
-      const dialog = makeElement('div', '外部サイトへのアクセスを許可しますか？', [rejectBtn, allowBtn], {
+      const sidebar = makeElement('nav', '', [makePair(makeElement, clickedLabels, 'nav')]);
+      const sidenav = makeElement('bard-sidenav', '', [makePair(makeElement, clickedLabels, 'sidenav')]);
+      const inputArea = makeElement('input-area-v2', '', [makePair(makeElement, clickedLabels, 'input')]);
+      const userQuery = makeElement('user-query', '', [makePair(makeElement, clickedLabels, 'user-query')]);
+      const dialog = makeElement('div', '', [makePair(makeElement, clickedLabels, 'dialog')], {
         attrs: { role: 'dialog' },
         height: 200
       });
-      return makeElement('body', '', [dialog]);
+      const matDialog = makeElement('mat-dialog-container', '', [makePair(makeElement, clickedLabels, 'mat-dialog')], {
+        height: 200
+      });
+      const codeBlock = makeElement('code-block', '', [makePair(makeElement, clickedLabels, 'code-block')]);
+      const responseFooter = makeElement('div', '', [makePair(makeElement, clickedLabels, 'footer')], {
+        classes: ['response-footer']
+      });
+      const turn = makeElement('model-response', '', [codeBlock, responseFooter], {
+        attrs: { 'data-response-id': 'resp-guarded' }
+      });
+      const nonDraftRemy = makeDraftCard({
+        makeElement,
+        clickedLabels,
+        command: 'npm test',
+        draftApproval: false,
+        tag: 'non-draft'
+      });
+      return makeElement('body', '', [sidebar, sidenav, inputArea, userQuery, dialog, matDialog, turn, nonDraftRemy]);
     }
   });
-  assert.deepEqual(dialogRes.clickedLabels, []);
+  assert.deepEqual(guardedAreas.clickedLabels, []);
+});
+
+test('negative: NEVER clicks reject or cancel buttons even when no allow button exists', async () => {
+  const rejectOnly = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const rejectBtn = makeElement('button', '拒否');
+      rejectBtn.click = () => { clickedLabels.push('拒否'); };
+      const cancelBtn = makeElement('button', 'キャンセル');
+      cancelBtn.click = () => { clickedLabels.push('キャンセル'); };
+      const denyBtn = makeElement('button', '許可しない');
+      denyBtn.click = () => { clickedLabels.push('許可しない'); };
+      const card = makeElement('div', '操作を確認してください', [rejectBtn, cancelBtn, denyBtn]);
+      const turn = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'resp-reject-only' } });
+      return makeElement('body', '', [turn]);
+    }
+  });
+  assert.deepEqual(rejectOnly.clickedLabels, []);
+
+  // 拒否ボタンと許可ボタンが並んでいる場合も拒否ボタンは絶対に押さない
+  const pairCheck = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const rejectBtn = makeElement('button', '許可しない');
+      rejectBtn.click = () => { clickedLabels.push('許可しない'); };
+      const allowBtn = makeElement('button', '一度許可する');
+      allowBtn.click = () => {
+        allowBtn.isConnected = false;
+        clickedLabels.push('一度許可する');
+      };
+      const card = makeElement('div', 'コマンド実行を許可しますか？', [rejectBtn, allowBtn]);
+      const turn = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'resp-pair' } });
+      return makeElement('body', '', [turn]);
+    }
+  });
+  assert.deepEqual(pairCheck.clickedLabels, ['一度許可する']);
 });
 
 // ==================== タスクタイトル押下時の最新位置（最下部）スクロールテスト ====================
