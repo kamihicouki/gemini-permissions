@@ -1466,6 +1466,33 @@ function selectPreferredHumanGeminiTab(allTabs, preferredWindowId, excludeTabId,
     || candidates[0];
 }
 
+function scheduleScrollToLatestForTab(tabId, cid = "", url = "", delays = [0]) {
+  if (typeof tabId !== "number") return;
+  for (const delay of delays) {
+    const run = async () => {
+      try {
+        const tab = await chrome.tabs.get(tabId).catch(() => null);
+        if (!tab || !tab.active) return;
+        const tabCid = extractConversationId(tab.url || tab.pendingUrl || "");
+        if (cid && tabCid && tabCid !== cid) return;
+        await chrome.tabs.sendMessage(tabId, {
+          source: "gemini-auto-approval",
+          type: "scroll-to-latest",
+          id: cid,
+          url
+        });
+      } catch {
+        // タブ読み込み途中や遷移直後は次の遅延リトライに任せる
+      }
+    };
+    if (delay <= 0) {
+      void run();
+    } else {
+      setTimeout(() => { void run(); }, delay);
+    }
+  }
+}
+
 async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "" } = {}) {
   return enqueueTabEnsure(async () => {
     suppressActivatedReconcileUntil = Date.now() + 1200;
@@ -1522,6 +1549,7 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
       if (!candidateHumanTab.active) {
         await chrome.tabs.update(candidateHumanTab.id, { active: true }).catch(() => {});
       }
+      let needsDelayedScroll = false;
       if (candidatePrevCid !== cid) {
         const expectedTitle = resolveKnownConversationTitle(cid, config, sidebarCatalog);
         await injectPageBridgeIntoTab(candidateHumanTab.id);
@@ -1536,15 +1564,22 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
               type: "human-spa-navigate",
               id: cid,
               url: targetUrl,
-              expectedTitle
+              expectedTitle,
+              scrollToBottom: true
             }).catch(() => null)
           : null;
         if (!spaRes?.ok) {
           await chrome.tabs.update(candidateHumanTab.id, { url: targetUrl, active: true }).catch(() => {});
+          needsDelayedScroll = true;
         }
+      } else if (cid) {
+        scheduleScrollToLatestForTab(candidateHumanTab.id, cid, targetUrl, [0]);
       }
       if (candidateHumanTab.windowId != null) {
         await chrome.windows.update(candidateHumanTab.windowId, { focused: true }).catch(() => {});
+      }
+      if (needsDelayedScroll && cid) {
+        scheduleScrollToLatestForTab(candidateHumanTab.id, cid, targetUrl, [650, 1500, 2600]);
       }
       targetTab = candidateHumanTab;
     } else {
@@ -1563,11 +1598,15 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
           }
         }
         const activated = await chrome.tabs.update(targetTab.id, { active: true }).catch(() => null);
-        if (activated?.discarded || targetTab.discarded) {
+        const reloaded = Boolean(activated?.discarded || targetTab.discarded);
+        if (reloaded) {
           await chrome.tabs.reload(targetTab.id).catch(() => {});
         }
         if (targetTab.windowId != null) {
           await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+        }
+        if (cid) {
+          scheduleScrollToLatestForTab(targetTab.id, cid, targetUrl, reloaded ? [700, 1600, 2800] : [0, 350]);
         }
       } else {
         let targetWindowId;
@@ -1582,6 +1621,9 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
         targetTab = await chrome.tabs.create(createOpts).catch(() => null);
         if (targetTab?.windowId != null) {
           await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+        }
+        if (targetTab?.id !== undefined && cid) {
+          scheduleScrollToLatestForTab(targetTab.id, cid, targetUrl, [700, 1600, 2800]);
         }
       }
     }

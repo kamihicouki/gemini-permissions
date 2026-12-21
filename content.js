@@ -13,9 +13,8 @@
 
   const activeAttr = "data-gemini-permissions-active";
   const wakeupEventName = "gemini-permissions:wakeup";
-  const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|常に許可|いつも許可)$/i;
-  const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|今回のみ許可|今回だけ許可|1回だけ許可)$/i;
-  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|always\s+allow|allow\s+always|confirm|continue|proceed|許可|許可する|今回のみ許可|今回だけ許可|1回だけ許可|常に許可|いつも許可|承認|承認する|実行|実行する|続行|続行する|続ける)$/i;
+  const scopedPermissionLabelPattern = /^(?:always\s+allow|allow\s+always|allow\s+once|allow\s+this\s+time|allow\s+for\s+this\s+session|allow\s+in\s+this\s+chat|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|常に許可|常に許可する|いつも許可|いつも許可する|このセッション中は許可|このチャットでは常に許可)$/i;
+  const allowLabelPattern = /^(?:allow|confirm|continue|proceed|許可|許可する|承認|承認する|実行|実行する|続行|続行する|続ける)$/i;
   const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|stop|abort|don['’]t\s+allow|do\s+not\s+allow|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|停止|停止する|中止|中止する|スキップ|スキップする|キャンセル|却下)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
@@ -346,18 +345,56 @@
     }, 75);
   }
 
-  function buttonLabel(button) {
-    return (button?.getAttribute("aria-label") || button?.textContent || "")
+  const buttonIconNoiseSelector = "mat-icon, .mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .google-symbols, svg, [aria-hidden='true'], kbd, .shortcut, .hotkey, [class*='shortcut']";
+
+  function normalizeButtonCandidateText(raw) {
+    return String(raw || "")
+      .replace(/\s*\((?:enter|return|esc|escape|⌘[^)]*|ctrl\+[^)]*|alt\+[^)]*|shift\+[^)]*)\)\s*$/i, "")
+      .replace(/\s*(?:⌘\s*↵|ctrl\s*\+\s*enter|↵)\s*$/i, "")
       .replace(/\s+/g, " ")
       .trim();
   }
 
+  function extractButtonLabelCandidates(button) {
+    if (!button) return [];
+    const candidates = [];
+    const seen = new Set();
+    const push = (val) => {
+      const normalized = normalizeButtonCandidateText(val);
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        candidates.push(normalized);
+      }
+    };
+    if (typeof button.cloneNode === "function") {
+      try {
+        const clone = button.cloneNode(true);
+        if (typeof clone.querySelectorAll === "function") {
+          for (const noise of clone.querySelectorAll(buttonIconNoiseSelector)) {
+            noise.remove?.();
+          }
+        }
+        push(clone.textContent);
+      } catch {}
+    }
+    push(button.textContent);
+    push(button.getAttribute?.("aria-label"));
+    return candidates;
+  }
+
+  function buttonLabel(button) {
+    return extractButtonLabelCandidates(button)[0] ||
+      (button?.getAttribute("aria-label") || button?.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+  }
+
   function matchesButtonPattern(button, pattern) {
     if (!button) return false;
-    const text = (button.textContent || "").replace(/\s+/g, " ").trim();
-    if (text && pattern.test(text)) return true;
-    const aria = (button.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
-    return Boolean(aria && pattern.test(aria));
+    for (const candidate of extractButtonLabelCandidates(button)) {
+      if (pattern.test(candidate)) return true;
+    }
+    return false;
   }
 
   function only(root, selector) {
@@ -367,6 +404,7 @@
 
   function isAvailable(button) {
     return Boolean(button) &&
+      button.isConnected !== false &&
       !button.closest("[hidden], [inert], [aria-disabled='true']") &&
       !button.matches(":disabled") &&
       button.checkVisibility({
@@ -374,13 +412,16 @@
       });
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+  const knownBackupAlertHintRe = /(?:backup\s+can['’]?t\s+be\s+completed|100,000-file\s+backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗)/i;
+  const sensitiveConfirmBlockRe = /(?:gemini\s+workspace|allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|grant\s+access|account\s+access|oauth|sign\s+in|log\s+in|authenticate|authentication|authorization|credential|api[\s_-]?key|access[\s_-]?token|password|permission|upload\s+to\s+shared|shared\s+with\s+others|make\s+public|anyone\s+with\s+the\s+link|send\s+(?:an?\s+)?email|purchase|payment|billing|checkout|credit\s+card|subscribe|subscription|delete\s+(?:account|file|files|folder|repo|repository|branch|database|table|all|permanently)|permanently\s+delete|remove\s+permanently|network\s+access|外部(?:へ|と)?(?:共有|送信|公開)|共有フォルダ|他のユーザーと共有|アップロードしますか|メールを?送信|使用を許可|このアプリでの操作を許可|次回以降は確認しない|アクセスを?許可|権限(?:を|の)?(?:付与|許可|変更|拡大)|認証|サインイン|ログイン|パスワード|トークン|資格情報|課金|決済|購入|支払い|アカウント.*削除|完全に削除|削除しますか|ネットワーク\s*アクセス)/i;
+  const dangerousCommandBlockRe = /(?:^|[\s;&|`(])(?:rm\s+-[^\s]*r[^\s]*f|rm\s+-[^\s]*f[^\s]*r|rm\s+-rf\b|sudo\b|mkfs\b|dd\s+if=|chmod\s+(?:-R\s+)?777\b|chown\s+-R\b|git\s+push\s+(?:[^\n]*\s)?(?:--force|-f|--force-with-lease)\b|git\s+reset\s+--hard\b|drop\s+(?:table|database)\b|truncate\s+table\b|curl\b[^\n|]*\|\s*(?:ba)?sh\b|wget\b[^\n|]*\|\s*(?:ba)?sh\b|eval\s*\()/i;
+  const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], main, [role='main'], chat-window";
 
   function collectPendingConfirmationCards() {
     const result = [];
     const seen = new Set();
 
-    // 1. 従来の remy-confirmation-card（最優先）
+    // 1. 公式ドラフト承認カード（remy-confirmation-card*.draft-approval のみ）
     for (const el of document.querySelectorAll("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval")) {
       if (!seen.has(el)) {
         seen.add(el);
@@ -388,7 +429,7 @@
       }
     }
 
-    // 2. ローカル／デスクトップ MCP ツール確認カード等の汎用検出（例: "Run git_push?" + Cancel / Allow）
+    // 2. 既知の Backup 上限アラートカードのみ明示的に検出（未知の汎用カード・カスタム要素は手動確認へ残す）
     const root = document.body;
     if (!root) return result;
 
@@ -404,23 +445,21 @@
       }
       if (alreadyCovered) continue;
 
-      // 最大 8 階層上へ辿り、ペアとなる Cancel/Deny/許可しない ボタンを含む最小の確認カードコンテナを特定
       let container = btn.parentElement;
       let matchedCard = null;
       for (let depth = 0; depth < 8 && container && container !== root && container !== document.body; depth++) {
+        if (container.matches?.(cardBoundarySelector)) break;
         const innerBtns = Array.from(container.querySelectorAll("button")).filter((b) => isAvailable(b));
         const hasReject = innerBtns.some((b) => b !== btn && matchesButtonPattern(b, rejectLabelPattern));
         if (hasReject) {
-          // ボタン数が過剰でないコンパクトな確認カードであることを確認
           if (innerBtns.length >= 2 && innerBtns.length <= 6) {
             const rect = container.getBoundingClientRect();
             const txt = (container.textContent || "").trim();
             if (rect.height >= 48 && rect.height <= 680 && txt.length >= 12 && txt.length <= 3500) {
-              // テキストが十分にある親カード層（タイトルや引数を含む層）まで 1〜2 段だけ広げる
               let best = container;
               for (let up = 0; up < 2 && ((best.textContent || "").trim().length < 100) && best.parentElement && best.parentElement !== root; up++) {
                 const parent = best.parentElement;
-                if (parent.matches?.("model-response, message-content, [data-message-id], [data-response-id]")) break;
+                if (parent.matches?.(cardBoundarySelector)) break;
                 const pRect = parent.getBoundingClientRect();
                 const pBtns = Array.from(parent.querySelectorAll("button")).filter((b) => isAvailable(b));
                 if (pRect.height <= 680 && pBtns.length <= 6) {
@@ -430,7 +469,7 @@
                 }
               }
               const bestTxt = (best.textContent || "").trim();
-              if (genericToolConfirmHintRe.test(bestTxt) || best.tagName.includes("-")) {
+              if (knownBackupAlertHintRe.test(bestTxt)) {
                 matchedCard = best;
               }
             }
@@ -448,7 +487,7 @@
     return result;
   }
 
-  // センシティブ操作／ネットワーク確認カード・ローカル MCP ツール確認カードを含む全パターンでボタンを解決
+  // 単一の明示的な許可ボタン＋拒否ボタンのみを解決（「今回のみ」「常に許可」や複数許可候補は自動選択しない）
   function resolveCardButtons(section) {
     const group = section.querySelector(".button-group") || section;
     let candidates = Array.from(group.querySelectorAll(":scope > gem-button button, :scope > button, gem-button button"))
@@ -459,24 +498,31 @@
     }
     if (candidates.length < 2) return null;
 
+    const hasScopedPermissionChoice = candidates.some((btn) => matchesButtonPattern(btn, scopedPermissionLabelPattern));
     const allowMatches = candidates.filter((btn) => matchesButtonPattern(btn, allowLabelPattern));
     const rejectMatches = candidates.filter((btn) => matchesButtonPattern(btn, rejectLabelPattern));
     const nonRejectAllows = allowMatches.filter((btn) => !rejectMatches.includes(btn));
-    if (nonRejectAllows.length >= 1 && rejectMatches.length >= 1) {
-      let selectedAllow = nonRejectAllows.length === 1 ? nonRejectAllows[0] : null;
-      if (!selectedAllow && nonRejectAllows.length >= 2) {
-        selectedAllow =
-          nonRejectAllows.find((btn) => matchesButtonPattern(btn, alwaysAllowLabelPattern)) ||
-          nonRejectAllows.find((btn) => matchesButtonPattern(btn, onceAllowLabelPattern)) ||
-          null;
-      }
-      if (selectedAllow) {
+
+    if (hasScopedPermissionChoice) {
+      const scopedCandidate = candidates.find((btn) => matchesButtonPattern(btn, scopedPermissionLabelPattern)) || nonRejectAllows[0];
+      if (scopedCandidate && rejectMatches.length >= 1) {
         return {
-          allow: selectedAllow,
+          allow: scopedCandidate,
           reject: rejectMatches[0],
-          knownLabel: true
+          knownLabel: false,
+          hasScopedPermissionChoice: true
         };
       }
+      return null;
+    }
+
+    if (nonRejectAllows.length === 1 && rejectMatches.length >= 1) {
+      return {
+        allow: nonRejectAllows[0],
+        reject: rejectMatches[0],
+        knownLabel: true,
+        hasScopedPermissionChoice: false
+      };
     }
 
     if (group.classList?.contains("button-group")) {
@@ -486,7 +532,8 @@
         return {
           allow: primary,
           reject: secondary,
-          knownLabel: matchesButtonPattern(primary, allowLabelPattern)
+          knownLabel: matchesButtonPattern(primary, allowLabelPattern) && !matchesButtonPattern(primary, scopedPermissionLabelPattern),
+          hasScopedPermissionChoice: false
         };
       }
     }
@@ -565,6 +612,23 @@
   }
 
   // 承認済みカード（.draft-approval が外れた要素）も含めて数えることで、同一ターン内の2枚目以降のインデックスずれ・衝突を防ぐ
+  const seenGenericCardsByScope = new WeakMap();
+
+  function getStableScopedCardIndex(scopeEl, cardElement, fallbackOffset = 0) {
+    const scope = scopeEl || document.body || document.documentElement;
+    let list = seenGenericCardsByScope.get(scope);
+    if (!list) {
+      list = [];
+      seenGenericCardsByScope.set(scope, list);
+    }
+    let idx = list.indexOf(cardElement);
+    if (idx < 0) {
+      idx = list.length;
+      list.push(cardElement);
+    }
+    return fallbackOffset + idx;
+  }
+
   function extractResponseInfo(cardElement) {
     const allCardSelector = "remy-confirmation-card-v2, remy-confirmation-card";
     const container = cardElement.closest(
@@ -589,12 +653,18 @@
           const tagIdx = sameTagCards.indexOf(cardElement);
           if (tagIdx >= 0) cardIndex = cardsInTurn.length + tagIdx;
         }
-        return { responseId, cardIndex: cardIndex >= 0 ? cardIndex : 0 };
+        if (cardIndex < 0) {
+          cardIndex = getStableScopedCardIndex(container, cardElement, cardsInTurn.length);
+        }
+        return { responseId, cardIndex };
       }
     }
     const allCards = Array.from(document.querySelectorAll(allCardSelector));
-    const globalIndex = allCards.indexOf(cardElement);
-    return { responseId: "doc-cards", cardIndex: globalIndex >= 0 ? globalIndex : 0 };
+    let globalIndex = allCards.indexOf(cardElement);
+    if (globalIndex < 0) {
+      globalIndex = getStableScopedCardIndex(document.body || document.documentElement, cardElement, allCards.length);
+    }
+    return { responseId: "doc-cards", cardIndex: globalIndex };
   }
 
   function inspectCardElement(element) {
@@ -608,8 +678,15 @@
 
     const rawCommand = extractCommandText(section);
     const command = rawCommand.trim();
+    const cardText = element.textContent || "";
     const flagged = /flagged as potentially unsafe|安全でない可能性|危険な操作として|センシティブと思われる操作|ネットワーク アクセスが必要なコマンド/i.test(
-      element.textContent || ""
+      cardText
+    );
+    const sensitiveBlocked = Boolean(
+      resolved.hasScopedPermissionChoice ||
+      sensitiveConfirmBlockRe.test(cardText) ||
+      dangerousCommandBlockRe.test(command) ||
+      dangerousCommandBlockRe.test(cardText)
     );
     return {
       element,
@@ -619,7 +696,8 @@
       rawCommand,
       command,
       knownLabel: resolved.knownLabel,
-      flagged
+      flagged,
+      sensitiveBlocked
     };
   }
 
@@ -655,8 +733,9 @@
         reject: inspected.reject,
         element,
         flagged: inspected.flagged,
+        sensitiveBlocked: inspected.sensitiveBlocked,
         knownLabel: inspected.knownLabel,
-        requiresPage: !inspected.knownLabel || inspected.flagged || approvedButtons.has(inspected.allow)
+        requiresPage: !inspected.knownLabel || inspected.flagged || inspected.sensitiveBlocked || approvedButtons.has(inspected.allow)
       };
     }
   }
@@ -693,16 +772,17 @@
     void reportDecision({ outcome: "held", reason, detail, url, command, cardKey: null });
   }
 
-  function hasCardTransitioned(element, allow) {
-    if (!element.isConnected || !isAvailable(allow)) return true;
-    if (element.matches("remy-confirmation-card-v2, remy-confirmation-card")) {
+  function hasCardTransitioned(element, allow, hadDraftApproval = false) {
+    if (!element.isConnected || !allow?.isConnected || !isAvailable(allow)) return true;
+    if (hadDraftApproval && element.matches("remy-confirmation-card-v2, remy-confirmation-card")) {
       return !element.classList.contains("draft-approval");
     }
+    if (!matchesButtonPattern(allow, allowLabelPattern)) return true;
     return false;
   }
 
-  function waitForCardTransition(element, allow, timeoutMs = 2000) {
-    if (hasCardTransitioned(element, allow)) return Promise.resolve(true);
+  function waitForCardTransition(element, allow, timeoutMs = 2000, hadDraftApproval = false) {
+    if (hasCardTransitioned(element, allow, hadDraftApproval)) return Promise.resolve(true);
     return new Promise((resolve) => {
       let settled = false;
       const done = (changed) => {
@@ -713,16 +793,17 @@
         resolve(changed);
       };
       const check = () => {
-        if (hasCardTransitioned(element, allow)) done(true);
+        if (hasCardTransitioned(element, allow, hadDraftApproval)) done(true);
       };
       const transitionObserver = new MutationObserver(check);
       transitionObserver.observe(document.documentElement, {
         subtree: true,
         childList: true,
+        characterData: true,
         attributes: true,
         attributeFilter: observedAttributes
       });
-      const timeoutId = setTimeout(() => done(hasCardTransitioned(element, allow)), timeoutMs);
+      const timeoutId = setTimeout(() => done(hasCardTransitioned(element, allow, hadDraftApproval)), timeoutMs);
     });
   }
 
@@ -736,13 +817,14 @@
       const claimResult = await chrome.runtime.sendMessage({
         source: "gemini-auto-approval-content",
         type: "claim",
+        url,
         conversationId,
         cardKey,
         command: initialCommand
       }).catch(() => ({ granted: false, reason: "state-unavailable" }));
 
       if (!claimResult?.granted) {
-        if (claimResult?.reason === "state-unavailable") {
+        if (!claimResult || claimResult.reason === "state-unavailable") {
           reportHeldOnce(
             element,
             "state-unavailable",
@@ -750,7 +832,7 @@
             url,
             initialCommand
           );
-        } else if (claimResult?.reason === "retry-cooldown" || claimResult?.reason === "in-flight") {
+        } else if (claimResult.reason === "retry-cooldown" || claimResult.reason === "in-flight") {
           scheduleDelayedRetry(claimResult.retryAfterMs ?? retryCooldownMs);
         }
         return;
@@ -770,11 +852,15 @@
       }
 
       const recheck = inspectCardElement(element);
-      if (!recheck || !recheck.knownLabel || !canAttemptButton(recheck.allow)) {
+      if (!recheck || !recheck.knownLabel || recheck.flagged || recheck.sensitiveBlocked || !canAttemptButton(recheck.allow)) {
         await reportDecision({
           outcome: "held",
-          reason: "changed-before-click",
-          detail: "クリック直前の再確認でボタン状態が変化したため保留しました。",
+          reason: recheck?.flagged
+            ? "flagged-unsafe"
+            : recheck?.sensitiveBlocked
+              ? "sensitive-confirmation"
+              : "changed-before-click",
+          detail: "クリック直前の再確認で安全確認またはボタン状態の変化を検出したため保留しました。",
           url: liveUrl,
           command: recheck?.command || initialCommand,
           cardKey
@@ -782,10 +868,12 @@
         return;
       }
 
+      const hadDraftApproval = element.matches("remy-confirmation-card-v2, remy-confirmation-card") &&
+        element.classList.contains("draft-approval");
       triggerRealisticApprovalClick(recheck.allow);
       logApproval(liveUrl, recheck.command);
 
-      const changed = await waitForCardTransition(element, recheck.allow, 900);
+      const changed = await waitForCardTransition(element, recheck.allow, 900, hadDraftApproval);
       if (changed) {
         approvedButtons.add(recheck.allow);
         unconfirmedAttempts.delete(recheck.allow);
@@ -837,6 +925,26 @@
       for (const element of cards) {
         const inspected = inspectCardElement(element);
         if (!inspected) continue;
+        if (inspected.flagged) {
+          reportHeldOnce(
+            element,
+            "flagged-unsafe",
+            "安全上の確認が必要なカードのため、自動承認を保留しました。",
+            url,
+            inspected.command
+          );
+          continue;
+        }
+        if (inspected.sensitiveBlocked) {
+          reportHeldOnce(
+            element,
+            "sensitive-confirmation",
+            "認証・権限・共有・危険操作などの重要な確認カードのため、自動承認を保留しました。",
+            url,
+            inspected.command
+          );
+          continue;
+        }
         if (!canAttemptButton(inspected.allow)) {
           const attempt = unconfirmedAttempts.get(inspected.allow);
           if (attempt && attempt.count < maxUnconfirmedRetries) {
@@ -3918,6 +4026,164 @@
     try { scanAndReportSidebarConversations(false); } catch {}
   }, 4000);
 
+  const scrollDownExcludeSelector = "nav, bard-sidenav, side-navigation-content, [role='navigation'], header, [role='dialog'], [role='alertdialog'], mat-dialog-container, remy-confirmation-card, remy-confirmation-card-v2, input-area-v2, .input-area-container, model-response, message-content, .response-footer";
+  const scrollDownLabelRe = /(?:下にスクロール|最下部(?:へ|まで)?(?:スクロール|移動)?|最新(?:へ|まで)?(?:スクロール|移動)|scroll\s+(?:to\s+)?(?:the\s+)?bottom|scroll\s+down|jump\s+to\s+(?:the\s+)?(?:bottom|latest))/i;
+  const scrollDownAttrRe = /scroll[-_ ]?(?:to[-_ ]?)?(?:bottom|down)|jump[-_ ]?to[-_ ]?(?:bottom|latest)/i;
+  const scrollDownIconRe = /^(?:arrow_downward|south|keyboard_arrow_down|expand_more)$/i;
+  let scrollToLatestTimers = [];
+  let scrollToLatestAbortCleanup = null;
+
+  function cancelScheduledScrollToLatest() {
+    for (const tid of scrollToLatestTimers) {
+      clearTimeout(tid);
+    }
+    scrollToLatestTimers = [];
+    if (typeof scrollToLatestAbortCleanup === "function") {
+      try { scrollToLatestAbortCleanup(); } catch {}
+      scrollToLatestAbortCleanup = null;
+    }
+  }
+
+  function findChatScrollToBottomButton() {
+    const mainScope = document.querySelector("chat-window, main, [role='main']");
+    const root = mainScope || document.body;
+    if (!root) return null;
+    const buttons = Array.from(root.querySelectorAll("button"));
+    for (const btn of buttons) {
+      if (!isAvailable(btn)) continue;
+      if (btn.closest?.(scrollDownExcludeSelector)) continue;
+      const aria = (btn.getAttribute?.("aria-label") || "").replace(/\s+/g, " ").trim();
+      const title = (btn.getAttribute?.("title") || "").replace(/\s+/g, " ").trim();
+      const testId = (btn.getAttribute?.("data-test-id") || "").trim();
+      const cls = (btn.getAttribute?.("class") || "").trim();
+      if (
+        scrollDownLabelRe.test(aria) ||
+        scrollDownLabelRe.test(title) ||
+        scrollDownAttrRe.test(testId) ||
+        scrollDownAttrRe.test(cls)
+      ) {
+        return btn;
+      }
+      if (mainScope) {
+        const iconEl = btn.querySelector?.("mat-icon, .google-symbols, .material-symbols-outlined, .material-icons");
+        if (iconEl) {
+          const iconName = (iconEl.getAttribute?.("fonticon") || iconEl.textContent || "").replace(/\s+/g, " ").trim();
+          const cleanText = extractButtonLabelCandidates(btn)[0] || "";
+          if (scrollDownIconRe.test(iconName) && (!cleanText || scrollDownLabelRe.test(cleanText) || scrollDownIconRe.test(cleanText))) {
+            return btn;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function findChatScrollContainer() {
+    const explicit = document.querySelector(
+      "infinite-scroller.chat-history, [data-test-id='chat-history-container'], chat-window infinite-scroller, main infinite-scroller, .chat-history-scroll-container"
+    );
+    if (explicit && (explicit.scrollHeight || 0) > (explicit.clientHeight || 0)) {
+      return explicit;
+    }
+    const mainScope = document.querySelector("chat-window, main, [role='main']");
+    if (mainScope) {
+      const turns = mainScope.querySelectorAll("model-response, message-content, user-query");
+      const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+      let cur = lastTurn?.parentElement || null;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (!cur.closest?.("nav, bard-sidenav, side-navigation-content, [role='navigation']") &&
+            (cur.scrollHeight || 0) > (cur.clientHeight || 0) + 16) {
+          return cur;
+        }
+        cur = cur.parentElement;
+      }
+      if ((mainScope.scrollHeight || 0) > (mainScope.clientHeight || 0) + 16) {
+        return mainScope;
+      }
+    }
+    return explicit || null;
+  }
+
+  function scrollChatToLatestOnce() {
+    let clickedDownButton = false;
+    let scrolledContainer = false;
+    const downBtn = findChatScrollToBottomButton();
+    if (downBtn) {
+      try {
+        downBtn.click();
+        clickedDownButton = true;
+      } catch {}
+    }
+    const scrollEl = findChatScrollContainer();
+    if (scrollEl && (scrollEl.scrollHeight || 0) > (scrollEl.clientHeight || 0)) {
+      const maxTop = scrollEl.scrollHeight;
+      if ((scrollEl.scrollTop || 0) + (scrollEl.clientHeight || 0) < maxTop - 4) {
+        try {
+          if (typeof scrollEl.scrollTo === "function") {
+            scrollEl.scrollTo({ top: maxTop, behavior: "instant" });
+          }
+        } catch {}
+        try {
+          scrollEl.scrollTop = maxTop;
+          scrolledContainer = true;
+        } catch {}
+      }
+    }
+    if (!clickedDownButton && !scrolledContainer) {
+      const mainScope = document.querySelector("chat-window, main, [role='main']");
+      const turns = mainScope ? mainScope.querySelectorAll("model-response, message-content, user-query") : [];
+      const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+      if (lastTurn && typeof lastTurn.scrollIntoView === "function") {
+        try {
+          lastTurn.scrollIntoView({ block: "end" });
+          scrolledContainer = true;
+        } catch {}
+      }
+    }
+    return { ok: true, clickedDownButton, scrolledContainer };
+  }
+
+  function scheduleScrollChatToLatest(expectedCid = "") {
+    cancelScheduledScrollToLatest();
+    const targetCid = normalizeConversationId(expectedCid || "");
+    const initial = scrollChatToLatestOnce();
+
+    const onUserScrollIntent = (event) => {
+      if (event?.type === "keydown") {
+        if (!["ArrowUp", "PageUp", "Home"].includes(event.key)) return;
+      }
+      if (event?.type === "wheel" && typeof event.deltaY === "number" && event.deltaY >= 0) return;
+      cancelScheduledScrollToLatest();
+    };
+    window.addEventListener("wheel", onUserScrollIntent, { passive: true, capture: true });
+    window.addEventListener("touchmove", onUserScrollIntent, { passive: true, capture: true });
+    window.addEventListener("keydown", onUserScrollIntent, true);
+    scrollToLatestAbortCleanup = () => {
+      window.removeEventListener("wheel", onUserScrollIntent, true);
+      window.removeEventListener("touchmove", onUserScrollIntent, true);
+      window.removeEventListener("keydown", onUserScrollIntent, true);
+    };
+
+    const delays = [160, 460, 950, 1600];
+    delays.forEach((delay, idx) => {
+      const tid = setTimeout(() => {
+        if (targetCid) {
+          const curCid = extractConversationId(location.href);
+          if (curCid && curCid !== targetCid) {
+            cancelScheduledScrollToLatest();
+            return;
+          }
+        }
+        scrollChatToLatestOnce();
+        if (idx === delays.length - 1) {
+          cancelScheduledScrollToLatest();
+        }
+      }, delay);
+      scrollToLatestTimers.push(tid);
+    });
+    return initial;
+  }
+
   function handleMessage(message, sender, respond) {
     if (sender.id !== chrome.runtime.id) return;
     if (message?.source === "gemini-dashboard-sync" && message.type === "fill-sync-prompt") {
@@ -3998,7 +4264,7 @@
       );
       respond({
         ok: true,
-        busy: Boolean(autoEvalInFlight || hasActionableCard),
+        busy: Boolean(evaluating || inFlightKeys.size > 0 || hasActionableCard),
         streaming: isStreaming
       });
       return;
@@ -4041,11 +4307,19 @@
         expectedTitle: message.expectedTitle || "",
         verifyTimeoutMs: 550
       }).then((res) => {
+        if (res?.ok && message.scrollToBottom !== false) {
+          scheduleScrollChatToLatest(targetCid);
+        }
         respond(res || { ok: false, reason: "no-response" });
       }).catch((err) => {
         respond({ ok: false, reason: err?.message || "human-spa-error" });
       });
       return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "scroll-to-latest") {
+      const targetCid = normalizeConversationId(message.id || message.url || "");
+      respond(scheduleScrollChatToLatest(targetCid));
+      return;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "verify-deleted-redirect") {
       const targetCid = normalizeConversationId(message.id || "");
@@ -4153,6 +4427,7 @@
       document.removeEventListener("pointerdown", onDocumentPointerDownForDeleteSync, true);
       document.removeEventListener("click", onDocumentClickForDeleteSync, true);
       clearActiveDeleteCountdown("");
+      cancelScheduledScrollToLatest();
       window.removeEventListener("popstate", onUrlChanged);
       window.removeEventListener("keydown", onGlobalKeyDown, true);
       document.removeEventListener("visibilitychange", onVisibilityChange);

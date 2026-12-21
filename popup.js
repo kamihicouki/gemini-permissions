@@ -4926,13 +4926,6 @@ function dashboardSyncAction(type, payload = {}) {
 }
 
 async function jumpToTask({ tabId = null, conversationId = null, url = null } = {}) {
-  if (typeof tabId === "number") {
-    try {
-      const tab = await chrome.tabs.update(tabId, { active: true });
-      if (tab?.windowId != null) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
-      return;
-    } catch {}
-  }
   await dashboardSyncAction("open-conversation", { tabId, conversationId, url });
 }
 
