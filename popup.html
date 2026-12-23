@@ -191,6 +191,18 @@
 
     <!-- ==================== 1. タスクタブ（v4.11.0: 上下正方形2分割 リキッドサーフェス） ==================== -->
     <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="g-tab-panel is-v45-split">
+      <!-- v4.19.0: バックエンド通信制限（429 / 確認リダイレクト）検知時のサーキットブレーカー通知バナー -->
+      <div id="patrol-block-banner" class="g-patrol-block-banner" role="alert" hidden>
+        <div class="g-patrol-block-head">
+          <span id="patrol-block-title" class="g-patrol-block-title">⚠️ 通信制限を検知 — 自動巡回を一時停止中</span>
+        </div>
+        <p id="patrol-block-detail" class="g-patrol-block-detail">バックエンド通信エラーを検知したため、負荷抑制のため自動巡回を一時停止しました。</p>
+        <div class="g-patrol-block-actions">
+          <button id="patrol-block-open-btn" type="button" class="g-mini-btn is-primary">確認タブを開く ↗</button>
+          <button id="patrol-block-resume-btn" type="button" class="g-mini-btn">通信確認して再開</button>
+        </div>
+      </div>
+
       <!-- 未登録の会話を開いている時だけ表示するクイック追加カード -->
       <div id="auto-approval-add-card" class="g-add-card" hidden>
         <div id="auto-approval-current-row" class="g-current-row"></div>

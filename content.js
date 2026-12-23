@@ -3596,6 +3596,7 @@
   }
 
   let lastRpcForwardAt = 0;
+  let lastRpcAnomalyForwardAt = 0;
   function onPageBridgeRpcMessage(event) {
     if (event.source !== window || event.origin !== location.origin) return;
     const data = event.data;
@@ -3604,7 +3605,26 @@
       if (pending) pending.resolve(data.result || { ok: false, reason: "empty-result" });
       return;
     }
-    if (!data || data.source !== "gemini-permissions:rpc-observer" || data.type !== "rpc-response") return;
+    if (!data || data.source !== "gemini-permissions:rpc-observer") return;
+    if (data.type === "rpc-anomaly") {
+      const now = Date.now();
+      const minGap = data.kind === "http-429-or-block" ? 2_500 : 7_500;
+      if (now - lastRpcAnomalyForwardAt < minGap) return;
+      lastRpcAnomalyForwardAt = now;
+      void chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "rpc-anomaly",
+        kind: String(data.kind || ""),
+        status: Number.isFinite(data.status) ? data.status : 0,
+        count: Number.isFinite(data.count) ? data.count : 0,
+        responseUrl: String(data.responseUrl || ""),
+        url: location.href,
+        rpcUrl: String(data.url || ""),
+        observedAt: data.at || now
+      }).catch(() => {});
+      return;
+    }
+    if (data.type !== "rpc-response") return;
     if (typeof data.text !== "string" || data.text.length < 32) return;
     try { ingestTurnTimestampsFromRpc(data.text); } catch {}
     const now = Date.now();

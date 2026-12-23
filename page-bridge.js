@@ -857,6 +857,61 @@
   const nativeXhrOpen = globalThis.XMLHttpRequest?.prototype?.open;
   const nativeXhrSend = globalThis.XMLHttpRequest?.prototype?.send;
   const xhrMetaMap = new WeakMap();
+  let consecutiveRpcNetworkFailures = 0;
+  let firstRpcFailureAt = 0;
+  let lastRpcAnomalyEmitAt = 0;
+
+  function isAbortLikeError(err) {
+    if (!err) return false;
+    const name = typeof err.name === "string" ? err.name : "";
+    if (name === "AbortError") return true;
+    const msg = typeof err.message === "string" ? err.message : "";
+    return /\babort(?:ed)?\b/i.test(msg);
+  }
+
+  function resetRpcFailureTracker() {
+    consecutiveRpcNetworkFailures = 0;
+    firstRpcFailureAt = 0;
+  }
+
+  function emitObservedRpcAnomaly(kind, detail = {}) {
+    const now = Date.now();
+    const minGapMs = kind === "http-429-or-block" ? 3_000 : 8_000;
+    if (now - lastRpcAnomalyEmitAt < minGapMs) return;
+    lastRpcAnomalyEmitAt = now;
+    try {
+      window.postMessage({
+        source: rpcBridgeSource,
+        type: "rpc-anomaly",
+        kind,
+        url: String(detail.url || ""),
+        status: Number.isFinite(detail.status) ? detail.status : 0,
+        count: Number.isFinite(detail.count) ? detail.count : 0,
+        responseUrl: String(detail.responseUrl || ""),
+        href: location.href,
+        at: now
+      }, location.origin);
+    } catch {
+      // Never disturb page execution
+    }
+  }
+
+  function recordRpcNetworkFailure(reqUrl) {
+    if (globalThis.navigator && globalThis.navigator.onLine === false) return;
+    const now = Date.now();
+    if (!firstRpcFailureAt || now - firstRpcFailureAt > 60_000) {
+      firstRpcFailureAt = now;
+      consecutiveRpcNetworkFailures = 1;
+    } else {
+      consecutiveRpcNetworkFailures += 1;
+    }
+    if (consecutiveRpcNetworkFailures >= 2) {
+      emitObservedRpcAnomaly("consecutive-network-error", {
+        url: reqUrl,
+        count: consecutiveRpcNetworkFailures
+      });
+    }
+  }
 
   function isInterestingGeminiRpcUrl(rawUrl) {
     if (typeof rawUrl !== "string" || !rawUrl) return false;
@@ -872,6 +927,7 @@
   function emitObservedRpcPayload(url, text) {
     if (typeof text !== "string" || text.length < 32 || text.length > maxRpcInspectBytes) return;
     if (!text.includes("wrb.fr")) return;
+    resetRpcFailureTracker();
     try {
       window.postMessage({
         source: rpcBridgeSource,
@@ -899,13 +955,29 @@
       if (shouldInspect) {
         promise.then((response) => {
           try {
-            if (!response || !response.ok) return;
+            if (!response) return;
+            if (response.status === 429 || (response.redirected && /\/sorry\//i.test(response.url || ""))) {
+              emitObservedRpcAnomaly("http-429-or-block", {
+                url: reqUrl,
+                status: response.status,
+                responseUrl: response.url || ""
+              });
+              return;
+            }
+            if (!response.ok) return;
+            resetRpcFailureTracker();
             const cloned = response.clone();
             cloned.text().then((txt) => {
               emitObservedRpcPayload(reqUrl, txt);
             }).catch(() => {});
           } catch {}
-        }).catch(() => {});
+        }).catch((err) => {
+          try {
+            if (!isAbortLikeError(err)) {
+              recordRpcNetworkFailure(reqUrl);
+            }
+          } catch {}
+        });
       }
       return promise;
     };
@@ -930,9 +1002,25 @@
         try { globalThis[spaBridgeKey]?.notifyRpcStarted?.(meta.url); } catch {}
         this.addEventListener("load", function onObservedXhrLoad() {
           try {
-            if (this.status >= 200 && this.status < 300 && (this.responseType === "" || this.responseType === "text")) {
-              emitObservedRpcPayload(meta.url, this.responseText);
+            if (this.status === 429 || /\/sorry\//i.test(this.responseURL || "")) {
+              emitObservedRpcAnomaly("http-429-or-block", {
+                url: meta.url,
+                status: this.status,
+                responseUrl: this.responseURL || ""
+              });
+              return;
             }
+            if (this.status >= 200 && this.status < 300) {
+              resetRpcFailureTracker();
+              if (this.responseType === "" || this.responseType === "text") {
+                emitObservedRpcPayload(meta.url, this.responseText);
+              }
+            }
+          } catch {}
+        }, { once: true });
+        this.addEventListener("error", function onObservedXhrError() {
+          try {
+            recordRpcNetworkFailure(meta.url);
           } catch {}
         }, { once: true });
       }

@@ -19,6 +19,16 @@ import {
   normalizeUsageSnapshot,
   computeUsagePaceMetrics
 } from "./storage/usage-meter-utils.mjs";
+import {
+  PATROL_BASE_TIMINGS,
+  applyTriangularJitter,
+  rollTriangularFactor,
+  computeRequiredPatrolCooldownMs,
+  evaluatePatrolRateBudget,
+  recordPatrolRateConsumption,
+  resolveGeminiProbeUrl,
+  classifyGeminiProbeOutcome
+} from "./storage/patrol-throttle-utils.mjs";
 
 installAgyController();
 
@@ -855,15 +865,16 @@ async function resolveWatchedGroupForTab(windowId, tabId, currentTabGroupId, gro
 
 
 // =====================================================================
-// v4.9.0: Hybrid Signal-Driven Patrol Worker Coordinator (Human 1 + Patrol 0-1)
+// v4.9.0 / v4.19.0: Hybrid Signal-Driven Patrol Worker Coordinator
+//                   + Jitter, Adaptive Backoff, Soft Rate Limit & 429 Circuit Breaker
 // =====================================================================
-const PATROL_HOT_TTL_MS = 15 * 60_000;
-const PATROL_ATTENTION_COOLDOWN_MS = 12_000;
-const PATROL_HOT_COOLDOWN_MS = 22_000;
-const PATROL_SWEEP_COOLDOWN_MS = 120_000;
-const PATROL_MIN_DWELL_MS = 5_000;
-const PATROL_POST_APPROVAL_DWELL_MS = 6_500;
-const PATROL_HIBERNATE_IDLE_MS = 3 * 60_000;
+const PATROL_HOT_TTL_MS = PATROL_BASE_TIMINGS.hotTtlMs;
+const PATROL_ATTENTION_COOLDOWN_MS = PATROL_BASE_TIMINGS.attentionCooldownMs;
+const PATROL_HOT_COOLDOWN_MS = PATROL_BASE_TIMINGS.hotCooldownMs;
+const PATROL_SWEEP_COOLDOWN_MS = PATROL_BASE_TIMINGS.sweepCooldownMs;
+const PATROL_MIN_DWELL_MS = PATROL_BASE_TIMINGS.minDwellMs;
+const PATROL_POST_APPROVAL_DWELL_MS = PATROL_BASE_TIMINGS.postApprovalDwellMs;
+const PATROL_HIBERNATE_IDLE_MS = PATROL_BASE_TIMINGS.hibernateIdleMs;
 
 const patrolRuntime = {
   patrolTabId: null,
@@ -876,8 +887,158 @@ const patrolRuntime = {
   tickInFlight: false,
   visitedAtByConv: {},
   hotUntilByConv: {},
+  emptyVisitsByConv: {},
+  jitterFactorByConv: {},
+  rateHistory: [],
+  slowStartUntil: 0,
+  circuitBreaker: {
+    blocked: false,
+    reason: "",
+    detail: "",
+    blockedAt: 0,
+    lastProbeAt: 0,
+    lastClearedAt: 0,
+    probeUrl: "https://gemini.google.com/app",
+    anomalyCount: 0
+  },
   priorityQueue: []
 };
+
+function resetConversationPatrolBackoff(cid) {
+  if (!cid) return;
+  patrolRuntime.emptyVisitsByConv[cid] = 0;
+}
+
+function recordPatrolVisitOutcome(cid, cost = 1, now = Date.now()) {
+  if (cid) {
+    patrolRuntime.visitedAtByConv[cid] = now;
+    patrolRuntime.emptyVisitsByConv[cid] = (patrolRuntime.emptyVisitsByConv[cid] || 0) + 1;
+    patrolRuntime.jitterFactorByConv[cid] = rollTriangularFactor(0.25);
+  }
+  patrolRuntime.rateHistory = recordPatrolRateConsumption(patrolRuntime.rateHistory, { now, cost });
+}
+
+function isPatrolSlowStartActive(now = Date.now()) {
+  return patrolRuntime.slowStartUntil > now;
+}
+
+function tripPatrolCircuitBreaker(reason, detail = "", hintUrl = "") {
+  const now = Date.now();
+  const prevBlocked = patrolRuntime.circuitBreaker.blocked;
+  patrolRuntime.circuitBreaker.blocked = true;
+  patrolRuntime.circuitBreaker.reason = String(reason || "rate-limited");
+  patrolRuntime.circuitBreaker.detail = String(detail || "バックエンド通信制限を検知したため自動巡回を一時停止しました。");
+  if (!prevBlocked) {
+    patrolRuntime.circuitBreaker.blockedAt = now;
+  }
+  if (hintUrl) {
+    patrolRuntime.circuitBreaker.probeUrl = resolveGeminiProbeUrl(hintUrl);
+  }
+  if (patrolRuntime.tickTimer !== null) {
+    clearTimeout(patrolRuntime.tickTimer);
+    patrolRuntime.tickTimer = null;
+  }
+  broadcastRealtimeSync("patrol_circuit_breaker", {
+    blocked: true,
+    reason: patrolRuntime.circuitBreaker.reason,
+    detail: patrolRuntime.circuitBreaker.detail,
+    blockedAt: patrolRuntime.circuitBreaker.blockedAt
+  });
+}
+
+function clearPatrolCircuitBreaker(source = "manual") {
+  const now = Date.now();
+  const wasBlocked = patrolRuntime.circuitBreaker.blocked;
+  patrolRuntime.circuitBreaker.blocked = false;
+  patrolRuntime.circuitBreaker.reason = "";
+  patrolRuntime.circuitBreaker.detail = "";
+  patrolRuntime.circuitBreaker.anomalyCount = 0;
+  patrolRuntime.circuitBreaker.lastClearedAt = now;
+  if (wasBlocked) {
+    patrolRuntime.slowStartUntil = now + PATROL_BASE_TIMINGS.slowStartDurationMs;
+    broadcastRealtimeSync("patrol_circuit_breaker", {
+      blocked: false,
+      source,
+      slowStartUntil: patrolRuntime.slowStartUntil
+    });
+    schedulePatrolTick(applyTriangularJitter(2_500, 0.25));
+  }
+}
+
+async function probeGeminiBackendHealth(hintUrl = "", force = false) {
+  const now = Date.now();
+  const targetUrl = resolveGeminiProbeUrl(hintUrl || patrolRuntime.circuitBreaker.probeUrl);
+  patrolRuntime.circuitBreaker.probeUrl = targetUrl;
+  if (!force && now - patrolRuntime.circuitBreaker.lastProbeAt < 25_000) {
+    return { skipped: true, blocked: patrolRuntime.circuitBreaker.blocked, healthy: false, reason: "throttled" };
+  }
+  patrolRuntime.circuitBreaker.lastProbeAt = now;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 6_000);
+  try {
+    const res = await fetch(targetUrl, {
+      method: "GET",
+      redirect: "follow",
+      credentials: "include",
+      cache: "no-store",
+      signal: ac.signal
+    });
+    return classifyGeminiProbeOutcome({
+      ok: res.ok,
+      status: res.status,
+      url: res.url || "",
+      online: globalThis.navigator?.onLine !== false
+    });
+  } catch (err) {
+    const isAbort = err && (err.name === "AbortError" || /\babort/i.test(String(err.message || "")));
+    if (isAbort) {
+      return { blocked: false, healthy: false, reason: "timeout" };
+    }
+    return classifyGeminiProbeOutcome({
+      error: true,
+      online: globalThis.navigator?.onLine !== false
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handleObservedRpcAnomaly(message) {
+  const kind = String(message?.kind || "");
+  const senderUrl = String(message?.url || "");
+  if (senderUrl) {
+    patrolRuntime.circuitBreaker.probeUrl = resolveGeminiProbeUrl(senderUrl);
+  }
+  if (kind === "http-429-or-block") {
+    const reason = message?.status === 429 ? "http-429" : "sorry-redirect";
+    tripPatrolCircuitBreaker(
+      reason,
+      "Gemini バックエンド通信で制限応答（429 / 確認画面リダイレクト）を検知したため、自動巡回を一時停止しました。",
+      senderUrl
+    );
+    return { ok: true, blocked: true, reason };
+  }
+
+  patrolRuntime.circuitBreaker.anomalyCount = (patrolRuntime.circuitBreaker.anomalyCount || 0) + 1;
+  const probe = await probeGeminiBackendHealth(senderUrl, false);
+  if (probe.blocked) {
+    tripPatrolCircuitBreaker(
+      probe.reason || "cross-origin-redirect",
+      "バックエンド通信エラーを検知し、確認プローブで制限リダイレクトを確認したため自動巡回を一時停止しました。",
+      senderUrl
+    );
+    return { ok: true, blocked: true, reason: probe.reason };
+  }
+  if (!probe.healthy && (Number(message?.count) >= 3 || patrolRuntime.circuitBreaker.anomalyCount >= 3)) {
+    tripPatrolCircuitBreaker(
+      "rpc-network-block",
+      "バックエンド RPC の連続失敗を検知したため、安全のため自動巡回を一時停止しました。",
+      senderUrl
+    );
+    return { ok: true, blocked: true, reason: "rpc-network-block" };
+  }
+  return { ok: true, blocked: patrolRuntime.circuitBreaker.blocked, reason: probe.reason };
+}
 
 function markConversationHotForPatrol(cid, urgent = false) {
   if (!cid) return;
@@ -885,19 +1046,22 @@ function markConversationHotForPatrol(cid, urgent = false) {
   patrolRuntime.hotUntilByConv[cid] = now + PATROL_HOT_TTL_MS;
   patrolRuntime.lastActiveSignalAt = now;
   if (urgent) {
+    resetConversationPatrolBackoff(cid);
     patrolRuntime.priorityQueue = [cid, ...patrolRuntime.priorityQueue.filter((x) => x !== cid)].slice(0, 40);
   }
 }
 
-function schedulePatrolTick(delayMs = 450, opts = {}) {
+function schedulePatrolTick(delayMs = 500, opts = {}) {
   if (opts.forceOpen) patrolRuntime.forceNextOpen = true;
+  if (patrolRuntime.circuitBreaker.blocked && !opts.ignoreCircuitBreaker) return;
   if (patrolRuntime.tickTimer !== null) {
     clearTimeout(patrolRuntime.tickTimer);
   }
+  const jitteredDelay = opts.noJitter ? Math.max(80, delayMs) : applyTriangularJitter(Math.max(80, delayMs), 0.18);
   patrolRuntime.tickTimer = setTimeout(() => {
     patrolRuntime.tickTimer = null;
     void runPatrolTick().catch(() => {});
-  }, Math.max(80, delayMs));
+  }, jitteredDelay);
 }
 
 async function reconcileWatchedTabsAndGroupsInternal(configArg) {
@@ -1165,6 +1329,7 @@ async function runPatrolTick() {
   const forceOpen = patrolRuntime.forceNextOpen === true;
   patrolRuntime.forceNextOpen = false;
   try {
+    if (patrolRuntime.circuitBreaker.blocked) return;
     const config = await getAutoApprovalConfig();
     if (config.masterPaused || config.watchStrategy === "multi-tab") return;
     const watchedTargets = config.targets.filter((t) => t.watching === true);
@@ -1177,6 +1342,11 @@ async function runPatrolTick() {
     ]);
 
     const now = Date.now();
+    const slowStartActive = isPatrolSlowStartActive(now);
+    const isGloballyIdle =
+      now - patrolRuntime.lastActiveSignalAt >= PATROL_HIBERNATE_IDLE_MS &&
+      now - patrolRuntime.lastApprovalAt >= PATROL_HIBERNATE_IDLE_MS;
+
     // Human tabs (active Gemini tabs) handle their own conversation directly; don't visit them in patrol
     const activeHumanCids = new Set();
     for (const t of allTabs) {
@@ -1225,15 +1395,22 @@ async function runPatrolTick() {
       const lastVisit = patrolRuntime.visitedAtByConv[target.id] || 0;
       const elapsed = now - lastVisit;
       const isHot = (patrolRuntime.hotUntilByConv[target.id] || 0) > now;
+      const emptyVisits = patrolRuntime.emptyVisitsByConv[target.id] || 0;
+      const jitterFactor = patrolRuntime.jitterFactorByConv[target.id] || 1;
 
-      if (nativeStatus === "attention" && elapsed >= PATROL_ATTENTION_COOLDOWN_MS) {
+      const reqAttentionMs = computeRequiredPatrolCooldownMs({ tier: 1, emptyVisits: 0, slowStartActive, jitterFactor });
+      const reqHotMs = computeRequiredPatrolCooldownMs({ tier: 2, emptyVisits, slowStartActive, jitterFactor });
+      const reqManualMs = computeRequiredPatrolCooldownMs({ tier: 3, emptyVisits: 0, slowStartActive, jitterFactor });
+      const reqSweepMs = computeRequiredPatrolCooldownMs({ tier: 4, emptyVisits, slowStartActive, jitterFactor });
+
+      if (nativeStatus === "attention" && elapsed >= reqAttentionMs) {
         candidates.push({ target, tier: 1, reason: "attention", elapsed });
-      } else if ((nativeStatus === "running" || isHot) && elapsed >= PATROL_HOT_COOLDOWN_MS) {
+      } else if ((nativeStatus === "running" || isHot) && elapsed >= reqHotMs) {
         candidates.push({ target, tier: 2, reason: nativeStatus === "running" ? "running" : "hot", elapsed });
-      } else if (forceOpen && elapsed >= 5_000) {
+      } else if (forceOpen && elapsed >= reqManualMs) {
         candidates.push({ target, tier: 3, reason: "manual-sweep", elapsed });
-      } else if (!cat?.inLatestScan && elapsed >= PATROL_SWEEP_COOLDOWN_MS && !config.patrolAutoHibernate) {
-        // Off-sidebar safety sweep (only when not auto-hibernating)
+      } else if (!cat?.inLatestScan && elapsed >= reqSweepMs && !config.patrolAutoHibernate && !isGloballyIdle) {
+        // Off-sidebar safety sweep (skipped during global idle or auto-hibernate to minimize background RPCs)
         candidates.push({ target, tier: 4, reason: "off-sidebar-sweep", elapsed });
       }
     }
@@ -1249,8 +1426,7 @@ async function runPatrolTick() {
         config.patrolAutoHibernate === true &&
         patrolTab?.id !== undefined &&
         !patrolTab.discarded &&
-        now - patrolRuntime.lastActiveSignalAt >= PATROL_HIBERNATE_IDLE_MS &&
-        now - patrolRuntime.lastApprovalAt >= PATROL_HIBERNATE_IDLE_MS
+        isGloballyIdle
       ) {
         patrolRuntime.hibernated = true;
         await chrome.tabs.sendMessage(patrolTab.id, {
@@ -1265,11 +1441,18 @@ async function runPatrolTick() {
 
     const chosen = candidates[0];
     const nextTarget = chosen.target;
-    patrolRuntime.lastActiveSignalAt = now;
+    if (chosen.tier <= 2) {
+      patrolRuntime.lastActiveSignalAt = now;
+    }
 
     // Create the single patrol tab if none exists yet
     if (!patrolTab) {
       if (!config.autoOpenBackgroundTab && !forceOpen) return;
+      const openBudget = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now, tier: chosen.tier, cost: 2 });
+      if (!openBudget.allowed) {
+        schedulePatrolTick(openBudget.retryAfterMs);
+        return;
+      }
       patrolRuntime.hibernated = false;
       const rawCreated = sessionData[extensionCreatedTabsSessionKey];
       const createdMap = rawCreated && typeof rawCreated === "object" ? { ...rawCreated } : {};
@@ -1282,7 +1465,7 @@ async function runPatrolTick() {
         patrolRuntime.patrolTabId = created.id;
         patrolRuntime.currentConvId = nextTarget.id;
         patrolRuntime.lastNavigatedAt = now;
-        patrolRuntime.visitedAtByConv[nextTarget.id] = now;
+        recordPatrolVisitOutcome(nextTarget.id, 2, now);
         if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
         createdMap[String(created.id)] = { conversationId: nextTarget.id, createdAt: now };
         await chrome.storage.session.set({ [extensionCreatedTabsSessionKey]: createdMap });
@@ -1294,13 +1477,18 @@ async function runPatrolTick() {
 
     // Wake hibernated / discarded patrol tab directly onto nextTarget
     if (patrolTab.discarded) {
+      const wakeBudget = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now, tier: chosen.tier, cost: 2 });
+      if (!wakeBudget.allowed) {
+        schedulePatrolTick(wakeBudget.retryAfterMs);
+        return;
+      }
       patrolRuntime.hibernated = false;
       await chrome.tabs.update(patrolTab.id, { autoDiscardable: false, url: nextTarget.url, active: false }).catch(async () => {
         await chrome.tabs.reload(patrolTab.id).catch(() => {});
       });
       patrolRuntime.currentConvId = nextTarget.id;
       patrolRuntime.lastNavigatedAt = now;
-      patrolRuntime.visitedAtByConv[nextTarget.id] = now;
+      recordPatrolVisitOutcome(nextTarget.id, 2, now);
       if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
       schedulePostOpenHeartbeats(patrolTab.id);
       return;
@@ -1310,19 +1498,29 @@ async function runPatrolTick() {
     if (currentCid === nextTarget.id) {
       patrolRuntime.currentConvId = nextTarget.id;
       patrolRuntime.visitedAtByConv[nextTarget.id] = now;
+      patrolRuntime.emptyVisitsByConv[nextTarget.id] = (patrolRuntime.emptyVisitsByConv[nextTarget.id] || 0) + 1;
+      patrolRuntime.jitterFactorByConv[nextTarget.id] = rollTriangularFactor(0.25);
       if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
       await deliverAutoApprovalToTab(patrolTab, config, "heartbeat");
       return;
     }
 
     // Dwell guard: protect chained approvals & active streaming before moving patrol tab
-    const minDwell = Math.max(
+    const baseMinDwell = Math.max(
       PATROL_MIN_DWELL_MS,
       now - patrolRuntime.lastApprovalAt < PATROL_POST_APPROVAL_DWELL_MS ? PATROL_POST_APPROVAL_DWELL_MS : 0
     );
+    const minDwell = Math.round(baseMinDwell * (slowStartActive ? PATROL_BASE_TIMINGS.slowStartMultiplier : 1));
     const sinceNav = now - patrolRuntime.lastNavigatedAt;
     if (sinceNav < minDwell) {
-      schedulePatrolTick(minDwell - sinceNav + 120);
+      schedulePatrolTick(minDwell - sinceNav + 200);
+      return;
+    }
+
+    // Soft transition rate budget check (prevents burst navigation spikes)
+    const navBudget = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now, tier: chosen.tier, cost: 1 });
+    if (!navBudget.allowed) {
+      schedulePatrolTick(navBudget.retryAfterMs);
       return;
     }
 
@@ -1332,11 +1530,11 @@ async function runPatrolTick() {
     }).catch(() => null);
 
     if (canLeaveRes?.busy) {
-      schedulePatrolTick(2500);
+      schedulePatrolTick(2800);
       return;
     }
-    if (canLeaveRes?.streaming && chosen.tier > 1 && sinceNav < 14_000) {
-      schedulePatrolTick(3500);
+    if (canLeaveRes?.streaming && chosen.tier > 1 && sinceNav < 16_000) {
+      schedulePatrolTick(4000);
       return;
     }
 
@@ -1354,19 +1552,30 @@ async function runPatrolTick() {
       url: nextTarget.url
     }).catch(() => null);
 
+    let navCost = 1;
     if (!spaRes?.ok) {
+      const fullNavBudget = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now, tier: chosen.tier, cost: 2 });
+      if (!fullNavBudget.allowed && chosen.tier > 1) {
+        schedulePatrolTick(fullNavBudget.retryAfterMs);
+        return;
+      }
+      navCost = 2;
       await chrome.tabs.update(patrolTab.id, { url: nextTarget.url, active: false }).catch(() => {});
     }
 
+    const finishedAt = Date.now();
     patrolRuntime.hibernated = false;
     patrolRuntime.currentConvId = nextTarget.id;
-    patrolRuntime.lastNavigatedAt = Date.now();
-    patrolRuntime.visitedAtByConv[nextTarget.id] = Date.now();
+    patrolRuntime.lastNavigatedAt = finishedAt;
+    recordPatrolVisitOutcome(nextTarget.id, navCost, finishedAt);
     if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
     schedulePostOpenHeartbeats(patrolTab.id);
 
     if (candidates.length > 1) {
-      schedulePatrolTick(PATROL_MIN_DWELL_MS + 400);
+      const nextDelayBase = Math.round(
+        PATROL_BASE_TIMINGS.nextCandidateDelayMs * (slowStartActive ? PATROL_BASE_TIMINGS.slowStartMultiplier : 1)
+      );
+      schedulePatrolTick(applyTriangularJitter(nextDelayBase, 0.28), { noJitter: true });
     }
   } finally {
     patrolRuntime.tickInFlight = false;
@@ -1785,10 +1994,10 @@ async function runWatchHeartbeat() {
   const config = await getAutoApprovalConfig();
   await reconcileWatchHeartbeatAlarm(config);
   await reconcileWatchedTabsAndGroups(config);
-  if (config.masterPaused) return;
+  if (config.masterPaused || patrolRuntime.circuitBreaker.blocked) return;
 
   if (config.watchStrategy !== "multi-tab") {
-    schedulePatrolTick(100);
+    schedulePatrolTick(180);
   }
 
   const tabs = await queryGeminiTasks();
@@ -1799,7 +2008,9 @@ async function runWatchHeartbeat() {
     const cid = extractConversationId(tab.url || tab.pendingUrl);
     if (!isTargetWatching(config, cid)) return;
     if (tab.discarded) {
-      await chrome.tabs.reload(tab.id).catch(() => {});
+      if (config.watchStrategy === "multi-tab") {
+        await chrome.tabs.reload(tab.id).catch(() => {});
+      }
       return;
     }
     await deliverAutoApprovalToTab(tab, config, "heartbeat");
@@ -1985,7 +2196,10 @@ async function handleReportDecision(message, senderTab) {
     await chrome.storage.local.set(updates);
     if (decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed") {
       patrolRuntime.lastApprovalAt = at;
-      if (conversationId) markConversationHotForPatrol(conversationId, false);
+      if (conversationId) {
+        resetConversationPatrolBackoff(conversationId);
+        markConversationHotForPatrol(conversationId, false);
+      }
     }
     if (decision.outcome === "click-accepted") {
       broadcastSoundCue("approved");
@@ -2942,6 +3156,7 @@ function upsertSidebarCatalog(items, options = {}) {
         for (const entry of normalizedForIdb) {
           if (!watchedSet.has(entry.id)) continue;
           if (entry.nativeStatus === "attention") {
+            resetConversationPatrolBackoff(entry.id);
             const elapsed = Date.now() - (patrolRuntime.visitedAtByConv[entry.id] || 0);
             markConversationHotForPatrol(entry.id, elapsed >= PATROL_ATTENTION_COOLDOWN_MS);
             if (elapsed >= PATROL_ATTENTION_COOLDOWN_MS) hasUrgent = true;
@@ -3025,6 +3240,9 @@ async function backfillServerStartTimesOnce() {
 
 async function handleObservedRpcResponse(rawText, observedAt = Date.now()) {
   if (typeof rawText !== "string" || rawText.length < 32) return { ok: false };
+  if (patrolRuntime.circuitBreaker.blocked && Date.now() - patrolRuntime.circuitBreaker.blockedAt >= 5_000) {
+    clearPatrolCircuitBreaker("rpc-recovered");
+  }
   const extracted = extractBatchexecuteData(rawText);
   let sidebarUpdated = 0;
   let convsIngested = 0;
@@ -3621,6 +3839,7 @@ async function autoApprovalPanelState(options = {}) {
     if (st === "attention") attentionWatchedCount += 1;
     if (st === "running" || (patrolRuntime.hotUntilByConv[wid] || 0) > nowTs) hotWatchedCount += 1;
   }
+  const budgetSnap = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now: nowTs, tier: 2, cost: 1 });
   const patrolStatus = {
     strategy: config.watchStrategy || "patrol",
     autoHibernate: config.patrolAutoHibernate === true,
@@ -3629,7 +3848,20 @@ async function autoApprovalPanelState(options = {}) {
     hibernated: Boolean(patrolTabObj && patrolTabObj.discarded && patrolRuntime.hibernated),
     currentConvId: patrolTabObj ? extractConversationId(patrolTabObj.url || patrolTabObj.pendingUrl || "") : "",
     attentionCount: attentionWatchedCount,
-    hotCount: hotWatchedCount
+    hotCount: hotWatchedCount,
+    slowStartActive: isPatrolSlowStartActive(nowTs),
+    slowStartUntil: patrolRuntime.slowStartUntil,
+    rateBudget: {
+      cost1m: budgetSnap.cost1m,
+      cost10m: budgetSnap.cost10m
+    },
+    circuitBreaker: {
+      blocked: patrolRuntime.circuitBreaker.blocked,
+      reason: patrolRuntime.circuitBreaker.reason,
+      detail: patrolRuntime.circuitBreaker.detail,
+      blockedAt: patrolRuntime.circuitBreaker.blockedAt,
+      probeUrl: patrolRuntime.circuitBreaker.probeUrl
+    }
   };
 
   return {
@@ -3658,7 +3890,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
 
   if (message?.source === "gemini-auto-approval-content") {
-    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "human-left-conversation", "rpc-observed", "wake-watched-tabs", "conversation-deleted", "notebook-membership"]);
+    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "human-left-conversation", "rpc-observed", "rpc-anomaly", "wake-watched-tabs", "conversation-deleted", "notebook-membership"]);
     const trusted = appLevelTypes.has(message.type)
       ? isTrustedGeminiAppSender(sender, message.url)
       : isTrustedGeminiTaskSender(sender, message.url);
@@ -3709,6 +3941,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       }
       if (message.type === "rpc-observed") {
         return await handleObservedRpcResponse(message.text, message.observedAt);
+      }
+      if (message.type === "rpc-anomaly") {
+        return await handleObservedRpcAnomaly(message);
       }
       if (message.type === "sidebar-conversations") {
         const isPatrolSender = typeof sender.tab?.id === "number" && sender.tab.id === patrolRuntime.patrolTabId;
@@ -3945,6 +4180,35 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         }
         await syncWatchedEnvironment(config);
         return await autoApprovalPanelState(stateOpts);
+      }
+      if (message.type === "open-gemini-verify-tab") {
+        const targetUrl = resolveGeminiProbeUrl(patrolRuntime.circuitBreaker.probeUrl);
+        const winId = stateOpts.windowId;
+        await chrome.tabs.create({
+          url: targetUrl,
+          active: true,
+          ...(winId !== undefined ? { windowId: winId } : {})
+        }).catch(() => {});
+        return await autoApprovalPanelState(stateOpts);
+      }
+      if (message.type === "resume-patrol-after-block") {
+        const probe = await probeGeminiBackendHealth(patrolRuntime.circuitBreaker.probeUrl, true);
+        if (probe.blocked) {
+          tripPatrolCircuitBreaker(
+            probe.reason || "rate-limited",
+            "まだバックエンド通信が制限されています。開いている Gemini タブで画面を確認してから再度お試しください。",
+            patrolRuntime.circuitBreaker.probeUrl
+          );
+          return {
+            ...(await autoApprovalPanelState(stateOpts)),
+            resumeCheck: { ok: false, blocked: true, reason: probe.reason }
+          };
+        }
+        clearPatrolCircuitBreaker("manual-check");
+        return {
+          ...(await autoApprovalPanelState(stateOpts)),
+          resumeCheck: { ok: true, blocked: false, slowStartUntil: patrolRuntime.slowStartUntil }
+        };
       }
       if (message.type === "set-watch-strategy") {
         const config = await getAutoApprovalConfig();

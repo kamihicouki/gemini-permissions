@@ -730,6 +730,11 @@ const desktopAppUrlInput = document.querySelector("#desktop-app-url-input");
 const desktopAppUrlSaveBtn = document.querySelector("#desktop-app-url-save");
 const openMissingBtn = document.querySelector("#auto-approval-open-missing");
 const autoFeedback = document.querySelector("#auto-approval-feedback");
+const patrolBlockBannerEl = document.querySelector("#patrol-block-banner");
+const patrolBlockTitleEl = document.querySelector("#patrol-block-title");
+const patrolBlockDetailEl = document.querySelector("#patrol-block-detail");
+const patrolBlockOpenBtn = document.querySelector("#patrol-block-open-btn");
+const patrolBlockResumeBtn = document.querySelector("#patrol-block-resume-btn");
 const activeCountEl = document.querySelector("#auto-approval-active-count");
 const offCountEl = document.querySelector("#auto-approval-off-list")
   ? document.querySelector("#auto-approval-off-count") : null;
@@ -3834,8 +3839,23 @@ function renderAutoApproval(payload) {
     openDesktopAppBtn.dataset.tipSub = `起動先: ${resolvedDesktopUrl}`;
   }
   const patrolStatus = payload.patrolStatus || null;
+  const circuitBreaker = patrolStatus?.circuitBreaker || null;
+  const isCircuitBlocked = circuitBreaker?.blocked === true;
+  if (patrolBlockBannerEl) {
+    patrolBlockBannerEl.hidden = !isCircuitBlocked;
+    if (isCircuitBlocked) {
+      showText(patrolBlockTitleEl, "⚠️ 通信制限を検知 — 自動巡回を一時停止中");
+      showText(
+        patrolBlockDetailEl,
+        circuitBreaker.detail || "バックエンド通信エラーを検知したため、負荷抑制のため自動巡回を一時停止しました。"
+      );
+    }
+  }
+  if (!masterPaused && isCircuitBlocked) {
+    showText(tabWatchBadge, "制限停止");
+  }
   const computeNeedsBgOpen = () => {
-    if (watchingList.length === 0 || masterPaused) return false;
+    if (watchingList.length === 0 || masterPaused || isCircuitBlocked) return false;
     if (activeStrategy === "multi-tab") {
       return watchingList.some((c) => !c.openInTab);
     }
@@ -4671,6 +4691,40 @@ historyClearBtn.addEventListener("click", async () => {
 
 // サイドパネル表示中は Service Worker と持続ポートを接続し、裏タブの即時ウェイクアップ＋リアルタイム差分プッシュを維持する
 let panelKeepalivePort = null;
+
+if (patrolBlockOpenBtn) {
+  patrolBlockOpenBtn.addEventListener("click", async () => {
+    patrolBlockOpenBtn.disabled = true;
+    try {
+      const nextPayload = await autoApprovalAction("open-gemini-verify-tab");
+      renderAutoApproval(nextPayload);
+      showText(autoFeedback, "確認用の Gemini タブを開きました。画面の状態を確認後、「通信確認して再開」を押してください。");
+    } catch (error) {
+      showText(autoFeedback, error?.message || "確認タブを開けませんでした。");
+    } finally {
+      patrolBlockOpenBtn.disabled = false;
+    }
+  });
+}
+
+if (patrolBlockResumeBtn) {
+  patrolBlockResumeBtn.addEventListener("click", async () => {
+    patrolBlockResumeBtn.disabled = true;
+    try {
+      const nextPayload = await autoApprovalAction("resume-patrol-after-block");
+      renderAutoApproval(nextPayload);
+      if (nextPayload?.resumeCheck?.ok) {
+        showText(autoFeedback, "通信復旧を確認しました。スロースタート（負荷抑制）で自動巡回を再開します。");
+      } else {
+        showText(autoFeedback, "まだ通信制限が継続しています。確認タブで画面を確認してから再度お試しください。");
+      }
+    } catch (error) {
+      showText(autoFeedback, error?.message || "通信確認に失敗しました。");
+    } finally {
+      patrolBlockResumeBtn.disabled = false;
+    }
+  });
+}
 function connectPanelKeepalive() {
   try {
     panelKeepalivePort = chrome.runtime.connect({ name: "gemini-panel-keepalive" });
