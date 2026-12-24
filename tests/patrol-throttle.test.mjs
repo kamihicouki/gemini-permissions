@@ -224,3 +224,169 @@ test("v4.19.0: circuit breaker UI banner & manual verification controls are wire
   assert.ok(popup.includes('autoApprovalAction("open-gemini-verify-tab")'));
   assert.ok(popup.includes('autoApprovalAction("resume-patrol-after-block")'));
 });
+
+test("v4.19.1: page-bridge.js protects background visibility emulation from legacy data-gemini-permissions-active=false overwrite and filters .gg-msg-ts SPA noise", async () => {
+  const bridgeCode = fs.readFileSync(new URL("../page-bridge.js", import.meta.url), "utf8");
+  const attrs = new Map([
+    ["data-gemini-gravity-active", "true"],
+    ["data-gemini-permissions-active", "true"]
+  ]);
+  const docElObservers = [];
+  const mainObservers = [];
+  let currentPathname = "/app/conv_initial";
+  let anchorsInDom = [];
+
+  const docEl = {
+    getAttribute: (k) => attrs.get(k) ?? null,
+    setAttribute: (k, v) => {
+      attrs.set(k, String(v));
+      for (const obs of Array.from(docElObservers)) {
+        obs.cb([{ type: "attributes", target: docEl, attributeName: k }]);
+      }
+    },
+    removeAttribute: (k) => attrs.delete(k)
+  };
+  const mainNode = { tagName: "MAIN" };
+
+  function Document() {}
+  Document.prototype = {};
+  Object.defineProperty(Document.prototype, "hidden", {
+    configurable: true,
+    enumerable: true,
+    get() { return true; }
+  });
+  Object.defineProperty(Document.prototype, "visibilityState", {
+    configurable: true,
+    enumerable: true,
+    get() { return "hidden"; }
+  });
+  Document.prototype.hasFocus = () => false;
+
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; }
+    observe(target) {
+      if (target === docEl) docElObservers.push(this);
+      if (target === mainNode) mainObservers.push(this);
+    }
+    disconnect() {
+      const i1 = docElObservers.indexOf(this);
+      if (i1 >= 0) docElObservers.splice(i1, 1);
+      const i2 = mainObservers.indexOf(this);
+      if (i2 >= 0) mainObservers.splice(i2, 1);
+    }
+  }
+
+  const documentInst = Object.create(Document.prototype);
+  Object.assign(documentInst, {
+    documentElement: docEl,
+    head: { tagName: "HEAD" },
+    body: mainNode,
+    addEventListener: () => {},
+    dispatchEvent: () => {},
+    querySelector: (sel) => (sel.includes("main") ? mainNode : null),
+    querySelectorAll: (sel) => (sel.includes("a[href*='/app/']") ? anchorsInDom : [])
+  });
+
+  const sandbox = {
+    location: {
+      origin: "https://gemini.google.com",
+      get pathname() { return currentPathname; },
+      get href() { return "https://gemini.google.com" + currentPathname; }
+    },
+    history: {
+      state: {},
+      pushState(_s, _u, p) { currentPathname = p; },
+      replaceState(_s, _u, p) { currentPathname = p.startsWith("http") ? new URL(p).pathname : p; }
+    },
+    navigator: { onLine: true, locks: null },
+    document: documentInst,
+    Document,
+    MutationObserver: FakeMutationObserver,
+    MouseEvent: class MouseEvent { constructor(t) { this.type = t; } },
+    PopStateEvent: class PopStateEvent { constructor(t) { this.type = t; } },
+    Event: class Event { constructor(t) { this.type = t; } },
+    FocusEvent: class FocusEvent { constructor(t) { this.type = t; } },
+    CustomEvent: class CustomEvent { constructor(t) { this.type = t; } },
+    URL,
+    WeakSet,
+    WeakMap,
+    Set,
+    Map,
+    Date,
+    Math,
+    Number,
+    Array,
+    Promise,
+    performance: { now: () => Date.now() },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    queueMicrotask,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    postMessage: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => true
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(bridgeCode, sandbox);
+
+  // 1) Simulate legacy Gemini Permissions extension overwriting data-gemini-permissions-active="false"
+  docEl.setAttribute("data-gemini-permissions-active", "false");
+  assert.equal(sandbox.__geminiPermissionsPageBridge.isEmulationActive(), true);
+  assert.equal(documentInst.hidden, false);
+  assert.equal(documentInst.visibilityState, "visible");
+  assert.equal(documentInst.hasFocus(), true);
+  assert.equal(docEl.getAttribute("data-gemini-permissions-active"), "true", "healed legacy attribute back to true");
+
+  // 2) Patrol navigateSpa clicks live sidebar anchor first even when replaceHistory=true
+  anchorsInDom = [{
+    href: "https://gemini.google.com/app/patrol_live_anchor_01",
+    getAttribute: () => "/app/patrol_live_anchor_01",
+    dispatchEvent() {
+      currentPathname = "/app/patrol_live_anchor_01";
+      return true;
+    }
+  }];
+  const navLive = await sandbox.__geminiPermissionsSpaNavBridge.navigateSpa({
+    targetId: "patrol_live_anchor_01",
+    replaceHistory: true,
+    verifyTimeoutMs: 200
+  });
+  assert.equal(navLive.ok, true);
+  assert.equal(navLive.method, "spa-link");
+
+  // 3) Off-DOM Tier 2 ignores .gg-msg-ts timestamp noise and cleanly reports router-unresponsive when router didn't react
+  anchorsInDom = [];
+  const navNoisePromise = sandbox.__geminiPermissionsSpaNavBridge.navigateSpa({
+    targetId: "patrol_unresponsive_02",
+    replaceHistory: true,
+    verifyTimeoutMs: 180
+  });
+  setTimeout(() => {
+    for (const obs of Array.from(mainObservers)) {
+      obs.cb([{
+        type: "childList",
+        target: mainNode,
+        addedNodes: [{ className: "gg-msg-ts is-model", getAttribute: () => null }],
+        removedNodes: []
+      }]);
+    }
+  }, 20);
+  const navNoise = await navNoisePromise;
+  assert.equal(navNoise.ok, false);
+  assert.equal(navNoise.reason, "router-unresponsive");
+  assert.equal(currentPathname, "/app/patrol_live_anchor_01");
+});
+
+test("v4.19.1: background.js persists patrolRuntime to session storage, reschedules cooldown waits, and sweeps recent in-sidebar watched tasks", () => {
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  assert.match(bg, /patrolRuntimeSessionKey\s*=\s*"gemini-patrol-runtime-v1"/);
+  assert.match(bg, /async function ensurePatrolRuntimeHydrated\(/);
+  assert.match(bg, /function schedulePersistPatrolRuntime\(/);
+  assert.match(bg, /nearestCooldownWaitMs/);
+  assert.match(bg, /recent-watched-sweep/);
+});

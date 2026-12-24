@@ -128,6 +128,7 @@ function runContentApprovalTest({
   bodyText,
   mode = 'turbo',
   masterPaused = false,
+  visibilityState = 'visible',
   buildBody = null,
   onRuntimeMessage = null
 }) {
@@ -195,7 +196,7 @@ function runContentApprovalTest({
       documentElement: docEl,
       head: makeElement('head'),
       body,
-      visibilityState: 'visible',
+      visibilityState,
       createElement: (tag) => makeElement(tag),
       getElementById: () => null,
       querySelector: (sel) => body.querySelector(sel),
@@ -206,7 +207,7 @@ function runContentApprovalTest({
     chrome: {
       runtime: {
         id: 'test-ext-id',
-        getManifest: () => ({ version: '4.19.0' }),
+        getManifest: () => ({ version: '4.19.1' }),
         getURL: (p) => `chrome-extension://test-ext-id/${p}`,
         onMessage: {
           addListener: (fn) => { onMessageListener = fn; }
@@ -254,10 +255,14 @@ function runContentApprovalTest({
 
   return new Promise((resolve) => {
     setTimeout(() => {
+      const attrsBeforeDispose = {
+        gravityActive: docEl.getAttribute('data-gemini-gravity-active'),
+        legacyActive: docEl.getAttribute('data-gemini-permissions-active')
+      };
       try {
         sandbox.__geminiCommandApproval?.dispose?.();
       } catch {}
-      resolve({ clickedLabels, messages, extraResponse });
+      resolve({ clickedLabels, messages, extraResponse, docEl, attrsBeforeDispose });
     }, 140);
   });
 }
@@ -691,4 +696,53 @@ test('background.js and popup.js wire scroll-to-latest on task title navigation'
   assert.match(bg, /type:\s*"human-spa-navigate"[\s\S]{0,220}scrollToBottom:\s*true/);
   assert.match(bg, /type:\s*"scroll-to-latest"/);
   assert.match(popup, /async function jumpToTask[\s\S]{0,160}dashboardSyncAction\("open-conversation"/);
+});
+
+test('v4.19.1: auto-approves zero-height (unlaid-out background tab) pair and pre-model-response standalone 許可する cards, and sets data-gemini-gravity-active', async () => {
+  // 1) Zero-height pair card ([許可しない, 許可する]) in hidden background tab
+  const bgPair = await runContentApprovalTest({
+    visibilityState: 'hidden',
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const denyBtn = makeElement('button', '許可しない', [], { width: 0, height: 0 });
+      denyBtn.click = () => { clickedLabels.push('許可しない'); };
+      const allowBtn = makeElement('button', '許可する', [], { width: 0, height: 0 });
+      allowBtn.click = () => {
+        allowBtn.isConnected = false;
+        clickedLabels.push('許可する');
+      };
+      const row = makeElement('div', '', [denyBtn, allowBtn], { width: 0, height: 0 });
+      const card = makeElement('div', 'パソコン ツール実行を許可しますか？', [row], { width: 0, height: 0 });
+      const turn = makeElement('model-response', '', [card], {
+        attrs: { 'data-response-id': 'resp-bg-zero' },
+        width: 0,
+        height: 0
+      });
+      return makeElement('body', '', [turn]);
+    }
+  });
+  assert.deepEqual(bgPair.clickedLabels, ['許可する']);
+  assert.equal(bgPair.attrsBeforeDispose.gravityActive, 'true');
+  assert.equal(bgPair.attrsBeforeDispose.legacyActive, 'true');
+  assert.equal(bgPair.docEl.getAttribute('data-gemini-gravity-active'), 'false');
+
+  // 2) Standalone [許可する] pill inside <chat-window> before <model-response> mounts, with height: 0
+  const bgStandaloneNeon = await runContentApprovalTest({
+    visibilityState: 'hidden',
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const allowBtn = makeElement('button', '許可する', [], { width: 0, height: 0 });
+      allowBtn.click = () => {
+        allowBtn.isConnected = false;
+        clickedLabels.push('許可する');
+      };
+      const pendingWrap = makeElement('div', 'パソコン 開始しています', [allowBtn], { width: 0, height: 0 });
+      const scroller = makeElement('infinite-scroller', '', [pendingWrap], {
+        classes: ['chat-history'],
+        width: 0,
+        height: 0
+      });
+      const chatWin = makeElement('chat-window', '', [scroller], { width: 0, height: 0 });
+      return makeElement('body', '', [chatWin]);
+    }
+  });
+  assert.deepEqual(bgStandaloneNeon.clickedLabels, ['許可する']);
 });

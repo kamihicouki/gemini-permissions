@@ -12,7 +12,9 @@
   try { localStorage.removeItem("gp_selected_effort_level"); } catch {}
 
   const activeAttr = "data-gemini-permissions-active";
+  const gravityActiveAttr = "data-gemini-gravity-active";
   const wakeupEventName = "gemini-permissions:wakeup";
+  const gravityWakeupEventName = "gemini-gravity:wakeup";
   const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?)$/i;
   const primaryAllowLabelPattern = /^(?:allow|approve|permit|accept|yes,?\s*allow|許可|許可する|承認|承認する|承諾|承諾する|はい、?\s*許可(?:する)?)$/i;
   const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ)$/i;
@@ -108,13 +110,19 @@
   let patrolHibernating = false;
   let bypassSidebarInterceptUntil = 0;
 
+  function emitBridgeWakeup() {
+    window.dispatchEvent(new CustomEvent(gravityWakeupEventName));
+    window.dispatchEvent(new CustomEvent(wakeupEventName));
+  }
+
   function syncPageBridgeState(sendWakeup = false) {
     const active = !patrolHibernating && (isTargetConversation() || isPatrolWorkerTab);
     if (document.documentElement) {
+      document.documentElement.setAttribute(gravityActiveAttr, active ? "true" : "false");
       document.documentElement.setAttribute(activeAttr, active ? "true" : "false");
     }
     if (active && sendWakeup) {
-      window.dispatchEvent(new CustomEvent(wakeupEventName));
+      emitBridgeWakeup();
     }
   }
 
@@ -127,7 +135,7 @@
           return;
         }
         if (isTargetConversation()) {
-          window.dispatchEvent(new CustomEvent(wakeupEventName));
+          emitBridgeWakeup();
           void evaluateAutoApproval();
         }
       }, 800);
@@ -300,7 +308,7 @@
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
       if (isTargetConversation()) {
-        window.dispatchEvent(new CustomEvent(wakeupEventName));
+        emitBridgeWakeup();
         void evaluateAutoApproval();
       }
     }, delayMs);
@@ -450,7 +458,16 @@
     "[data-gemini-permissions-delete-bar]"
   ].join(", ");
   const conversationMessageSelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container";
-  const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, main, [role='main'], chat-window";
+  const activeChatThreadRootSelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, chat-window, infinite-scroller, #chat-history, main, [role='main']";
+  const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, infinite-scroller, #chat-history, main, [role='main'], chat-window";
+
+  function isPlausibleCardHeight(rect, minHeight, maxHeight = 680) {
+    const h = Number(rect?.height) || 0;
+    if (h >= minHeight && h <= maxHeight) return true;
+    // 裏タブでの未レイアウト状態・content-visibility: auto スキップ・display: contents / inline ラッパー (height === 0) を弾かない
+    if (h === 0) return true;
+    return false;
+  }
 
   function isExcludedApprovalElement(el) {
     return Boolean(el?.closest?.(approvalExcludedAreaSelector));
@@ -504,6 +521,7 @@
       if (alreadyCovered) continue;
 
       const inConversationMessage = Boolean(btn.closest?.(conversationMessageSelector));
+      const inActiveChatThread = inConversationMessage || Boolean(btn.closest?.(activeChatThreadRootSelector));
 
       // 最大 8 階層上へ辿り、ペアとなる Cancel/Deny/許可しない ボタンを含む最小の確認カードコンテナを特定
       let container = btn.parentElement;
@@ -518,7 +536,7 @@
           if (innerBtns.length >= 2 && innerBtns.length <= 6) {
             const rect = container.getBoundingClientRect();
             const txt = (container.textContent || "").trim();
-            if (rect.height >= 36 && rect.height <= 680 && txt.length >= 6 && txt.length <= 3500) {
+            if (isPlausibleCardHeight(rect, 36, 680) && txt.length >= 6 && txt.length <= 3500) {
               // テキストが十分にある親カード層（タイトルや引数を含む層）まで 1〜2 段だけ広げる
               let best = container;
               for (let up = 0; up < 2 && ((best.textContent || "").trim().length < 100) && best.parentElement && best.parentElement !== root && best.parentElement !== document.body; up++) {
@@ -528,7 +546,7 @@
                 const pRect = parent.getBoundingClientRect();
                 const pBtns = Array.from(parent.querySelectorAll("button, [role='button']"))
                   .filter((b) => isActionableApprovalButton(b));
-                if (pRect.height <= 680 && pBtns.length <= 6) {
+                if ((Number(pRect?.height) || 0) <= 680 && pBtns.length <= 6) {
                   best = parent;
                 } else {
                   break;
@@ -537,7 +555,7 @@
               const bestTxt = (best.textContent || "").trim();
               const isExplicitPermissionBtn = matchesButtonPattern(btn, explicitPermissionLabelPattern);
               if (
-                inConversationMessage ||
+                inActiveChatThread ||
                 genericToolConfirmHintRe.test(bestTxt) ||
                 best.tagName.includes("-") ||
                 isExplicitPermissionBtn
@@ -551,8 +569,8 @@
         container = container.parentElement;
       }
 
-      // 会話メッセージ内に明確な許可ボタン（「許可」「一度許可する」「常に許可」「Allow」等）が単独または非定型拒否ボタンとともに出現した場合も救済
-      if (!matchedCard && inConversationMessage && matchesButtonPattern(btn, explicitPermissionLabelPattern)) {
+      // 会話スレッド内（<model-response> 確定前のストリーミング枠を含む）に明確な許可ボタン（「許可する」「一度許可する」「常に許可」「Allow」等）が出現した場合も救済
+      if (!matchedCard && inActiveChatThread && matchesButtonPattern(btn, explicitPermissionLabelPattern)) {
         let singleContainer = btn.parentElement;
         for (let depth = 0; depth < 6 && singleContainer && singleContainer !== root && singleContainer !== document.body; depth++) {
           if (singleContainer.matches?.(cardBoundarySelector)) break;
@@ -562,7 +580,7 @@
           if (innerBtns.length >= 1 && innerBtns.length <= 5) {
             const rect = singleContainer.getBoundingClientRect();
             const txt = (singleContainer.textContent || "").trim();
-            if (rect.height >= 28 && rect.height <= 680 && txt.length >= 2 && txt.length <= 3500) {
+            if (isPlausibleCardHeight(rect, 28, 680) && txt.length >= 2 && txt.length <= 3500) {
               matchedCard = singleContainer;
               if (txt.length >= 24) break;
             }
@@ -624,8 +642,8 @@
       }
     }
 
-    // 会話メッセージ内の単一明確許可ボタン（または拒否側が非定型ラベルのカード）でも許可側へ倒して解決
-    if (section.closest?.(conversationMessageSelector)) {
+    // 会話スレッド内の単一明確許可ボタン（または拒否側が非定型ラベルのカード）でも許可側へ倒して解決
+    if (section.closest?.(activeChatThreadRootSelector)) {
       const explicitAllows = nonRejectAllows.filter((btn) => matchesButtonPattern(btn, explicitPermissionLabelPattern));
       const selectedExplicit = selectPreferredAllowButton(explicitAllows);
       if (selectedExplicit) {
@@ -1000,6 +1018,15 @@
     }
   }
 
+  function keepBackgroundChatPinnedToBottom() {
+    // フロント表示中（ユーザーが閲覧中）のスクロール位置は一切変更せず、非表示の裏タブ時のみ仮想スクローラ最下部を維持して最新カードを描画させる
+    if (document.visibilityState === "visible") return;
+    if (!isTargetConversation() && !isPatrolWorkerTab) return;
+    try {
+      scrollChatToLatestOnce();
+    } catch {}
+  }
+
   async function evaluateAutoApproval() {
     if (!isTargetConversation()) return;
     if (evaluating) {
@@ -1012,7 +1039,11 @@
       const conversationId = extractConversationId(url);
       if (!url || !conversationId) return;
 
-      const cards = collectPendingConfirmationCards();
+      let cards = collectPendingConfirmationCards();
+      if (cards.length === 0 && document.visibilityState !== "visible") {
+        keepBackgroundChatPinnedToBottom();
+        cards = collectPendingConfirmationCards();
+      }
       for (const element of cards) {
         const inspected = inspectCardElement(element);
         if (!inspected) continue;
@@ -2847,7 +2878,7 @@
         el.textContent ||
         ""
       ).trim().toLowerCase();
-      if (/^(?:flag|outlined_flag|assistant_photo|priority_high|error|error_outline|warning|warning_amber|notifications_active|notification_important)$/.test(fontIcon)) {
+      if (/^(?:flag|outlined_flag|assistant_photo|priority_high|error|error_outline|warning|warning_amber|notifications_active|notification_important|pan_tool|front_hand|gpp_maybe|pending|pause_circle|help_outline)$/.test(fontIcon)) {
         return "attention";
       }
       if (/^(?:progress_activity|sync|autorenew)$/.test(fontIcon)) {
@@ -2857,6 +2888,9 @@
       if (cls.includes("flag") || cls.includes("attention") || cls.includes("alert-icon")) {
         return "attention";
       }
+    }
+    if (scope.querySelector("[aria-label*='確認待ち'], [aria-label*='承認待ち'], [aria-label*='要確認'], [aria-label*='許可が必要'], [aria-label*='入力待ち'], [aria-label*='action required' i], [aria-label*='waiting for confirmation' i], [aria-label*='needs approval' i]")) {
+      return "attention";
     }
     if (scope.querySelector("[class*='unread' i], [data-test-id*='unread' i], [aria-label*='unread' i], [aria-label*='未読']")) {
       return "unread";
@@ -4340,6 +4374,9 @@
     if (message?.source === "gemini-auto-approval" && message.type === "patrol-can-leave") {
       let hasActionableCard = false;
       const turboTarget = isTargetConversation();
+      if (turboTarget && document.visibilityState !== "visible") {
+        keepBackgroundChatPinnedToBottom();
+      }
       for (const item of approvalCards()) {
         if ((turboTarget ? item.knownLabel : !item.requiresPage) && canAttemptButton(item.allow)) {
           hasActionableCard = true;
@@ -4354,9 +4391,16 @@
           "button[aria-label*='回答を停止'], button[aria-label*='生成を停止'], button[aria-label*='Stop response' i], mat-icon[fonticon='stop_circle'], .stop-icon"
         )
       );
+      const isHydratingFreshEntry = Boolean(
+        turboTarget &&
+        activeConvEntryWatch.cid &&
+        activeConvEntryWatch.cid === extractConversationId(location.href) &&
+        (Date.now() - activeConvEntryWatch.enteredAt) < 4200 &&
+        !hasRenderedTurnsInMain()
+      );
       respond({
         ok: true,
-        busy: Boolean(evaluating || inFlightKeys.size > 0 || hasActionableCard),
+        busy: Boolean(evaluating || inFlightKeys.size > 0 || hasActionableCard || isHydratingFreshEntry),
         streaming: isStreaming
       });
       return;
@@ -4364,18 +4408,21 @@
     if (message?.source === "gemini-auto-approval" && message.type === "patrol-navigate") {
       isPatrolWorkerTab = true;
       patrolHibernating = false;
+      const patrolTargetCid = normalizeConversationId(message.id || message.url || "");
       syncPageBridgeState(true);
       void performInPageSpaNavigation({
         targetId: message.id || "",
         targetUrl: message.url || "",
         replaceHistory: true,
         expectedTitle: "",
-        verifyTimeoutMs: 480
+        verifyTimeoutMs: 560
       }).then((res) => {
         if (res?.ok) {
-          for (const delay of [260, 680]) {
+          for (const delay of [250, 700, 1500, 2800, 4500, 6200]) {
             setTimeout(() => {
+              if (patrolTargetCid && extractConversationId(location.href) !== patrolTargetCid) return;
               syncPageBridgeState(true);
+              keepBackgroundChatPinnedToBottom();
               if (isTargetConversation()) void evaluateAutoApproval();
             }, delay);
           }

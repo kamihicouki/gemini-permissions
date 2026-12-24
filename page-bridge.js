@@ -1,7 +1,8 @@
 (() => {
   const bridgeKey = "__geminiPermissionsPageBridge";
+  const coreBridgeVersion = 2;
   const spaBridgeKey = "__geminiPermissionsSpaNavBridge";
-  const spaBridgeVersion = 1;
+  const spaBridgeVersion = 2;
   const spaNavChannel = "gemini-permissions:spa-nav";
 
   // 0. Idempotent 3-Tier MAIN-World SPA Router Bridge + Transient Title Guard (v4.10.0)
@@ -185,6 +186,17 @@
         const onRpc = () => finish(true, "rpc");
         rpcListeners.add(onRpc);
 
+        function isExtensionNoiseMutation(m) {
+          const nodes = [...Array.from(m.addedNodes || []), ...Array.from(m.removedNodes || [])];
+          if (nodes.length === 0) return true;
+          return nodes.every((n) => {
+            if (!n || typeof n !== "object") return false;
+            const cls = typeof n.className === "string" ? n.className : "";
+            if (cls && /\bgg-msg-ts\b/.test(cls)) return true;
+            return Boolean(n.getAttribute?.("data-gemini-permissions-delete-bar"));
+          });
+        }
+
         const mainEl = document.querySelector("main, [role='main'], chat-window") || document.body;
         const navEl = document.querySelector("bard-sidenav, side-navigation-content, nav, [role='navigation']");
         if (mainEl) {
@@ -192,6 +204,7 @@
             for (const m of mutations) {
               if (m.target && (m.target === document.head || m.target.tagName === "TITLE")) continue;
               if (m.type === "childList" && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
+                if (isExtensionNoiseMutation(m)) continue;
                 finish(true, "dom-childlist");
                 return;
               }
@@ -256,14 +269,14 @@
       clearActiveTitleGuard();
       const resolvedPath = resolveAccountAwarePath(cid, targetPath);
 
-      // Tier 1 (Human foreground navigation): click official sidebar RouterLink anchor if currently rendered in DOM
-      if (!replaceHistory) {
+      // Tier 1 (Human & Patrol): click official sidebar RouterLink anchor first whenever rendered in DOM
+      {
         const clicked = await trySidebarAnchorSpaClick(cid);
         if (seq !== currentNavSeq) {
           return { ok: true, method: "superseded", href: location.href };
         }
         if (clicked) {
-          if (expectedTitle) armSpaTitleGuard(cid, expectedTitle);
+          if (!replaceHistory && expectedTitle) armSpaTitleGuard(cid, expectedTitle);
           return { ok: true, method: "spa-link", href: location.href };
         }
       }
@@ -375,7 +388,7 @@
     };
   }
 
-  if (globalThis[bridgeKey]) {
+  if (globalThis[bridgeKey]?.version === coreBridgeVersion) {
     globalThis[bridgeKey].navigateSpa = globalThis[spaBridgeKey]?.navigateSpa;
     return;
   }
@@ -383,7 +396,9 @@
   const bootStartedAt = Date.now();
   const bootGraceMs = 15_000;
   const activeAttr = "data-gemini-permissions-active";
+  const gravityActiveAttr = "data-gemini-gravity-active";
   const wakeupEventName = "gemini-permissions:wakeup";
+  const gravityWakeupEventName = "gemini-gravity:wakeup";
 
   const nativeHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
   const nativeVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
@@ -408,9 +423,12 @@
   }
 
   function isEmulationActive() {
-    const attr = document.documentElement?.getAttribute(activeAttr);
-    if (attr === "true") return true;
-    if (attr === "false") return false;
+    const gravityAttr = document.documentElement?.getAttribute(gravityActiveAttr);
+    const legacyAttr = document.documentElement?.getAttribute(activeAttr);
+    // 旧 Gemini Permissions 拡張が共存して data-gemini-permissions-active="false" に上書きしても、
+    // Gravity 側 (data-gemini-gravity-active="true") が監視中なら裏タブ描画維持を絶対に切らない
+    if (gravityAttr === "true" || legacyAttr === "true") return true;
+    if (gravityAttr === "false" || legacyAttr === "false") return false;
     // 裏タブで新規起動した直後（content.js 設定反映前）の初期ハイドレーション凍結を防ぐ
     return (Date.now() - bootStartedAt) < bootGraceMs;
   }
@@ -832,22 +850,43 @@
     }
   }
 
+  let syncingLegacyAttr = false;
+  function healLegacyActiveAttribute() {
+    if (syncingLegacyAttr || !document.documentElement) return;
+    if (
+      document.documentElement.getAttribute(gravityActiveAttr) === "true" &&
+      document.documentElement.getAttribute(activeAttr) !== "true"
+    ) {
+      syncingLegacyAttr = true;
+      try {
+        document.documentElement.setAttribute(activeAttr, "true");
+      } finally {
+        syncingLegacyAttr = false;
+      }
+    }
+  }
+
   const attrObserver = new MutationObserver(() => {
+    healLegacyActiveAttribute();
     syncKeepaliveLock();
   });
   if (document.documentElement) {
     attrObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: [activeAttr]
+      attributeFilter: [activeAttr, gravityActiveAttr]
     });
   }
+  healLegacyActiveAttribute();
   syncKeepaliveLock();
   window.addEventListener("pagehide", () => releaseKeepaliveLock?.());
 
-  window.addEventListener(wakeupEventName, () => {
+  const onBridgeWakeup = () => {
+    healLegacyActiveAttribute();
     syncKeepaliveLock();
     pulseForegroundWakeup();
-  });
+  };
+  window.addEventListener(wakeupEventName, onBridgeWakeup);
+  window.addEventListener(gravityWakeupEventName, onBridgeWakeup);
 
   // 6. Passive read-only Gemini Web RPC observer (batchexecute / StreamGenerate)
   // Extracts conversation list updates & deep turn histories without altering network behavior.
@@ -1029,9 +1068,11 @@
   }
 
   globalThis[bridgeKey] = {
+    version: coreBridgeVersion,
     pulse: pulseForegroundWakeup,
     syncKeepaliveLock,
     isLockHeld: () => keepaliveLockHeld,
+    isEmulationActive,
     navigateSpa: globalThis[spaBridgeKey]?.navigateSpa
   };
 })();

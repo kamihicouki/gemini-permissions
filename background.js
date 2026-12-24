@@ -514,6 +514,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 chrome.tabs.onRemoved.addListener((id) => {
+  if (id === patrolRuntime.patrolTabId) {
+    patrolRuntime.patrolTabId = null;
+    patrolRuntime.hibernated = false;
+    schedulePersistPatrolRuntime();
+    schedulePatrolTick(700);
+  }
   void (async () => {
     await chrome.storage.session.remove([
       dashboardKey(id, "status"),
@@ -875,6 +881,7 @@ const PATROL_SWEEP_COOLDOWN_MS = PATROL_BASE_TIMINGS.sweepCooldownMs;
 const PATROL_MIN_DWELL_MS = PATROL_BASE_TIMINGS.minDwellMs;
 const PATROL_POST_APPROVAL_DWELL_MS = PATROL_BASE_TIMINGS.postApprovalDwellMs;
 const PATROL_HIBERNATE_IDLE_MS = PATROL_BASE_TIMINGS.hibernateIdleMs;
+const patrolRuntimeSessionKey = "gemini-patrol-runtime-v1";
 
 const patrolRuntime = {
   patrolTabId: null,
@@ -885,6 +892,8 @@ const patrolRuntime = {
   hibernated: false,
   tickTimer: null,
   tickInFlight: false,
+  hydrated: false,
+  persistTimer: null,
   visitedAtByConv: {},
   hotUntilByConv: {},
   emptyVisitsByConv: {},
@@ -904,9 +913,104 @@ const patrolRuntime = {
   priorityQueue: []
 };
 
+let patrolHydratePromise = null;
+
+async function ensurePatrolRuntimeHydrated() {
+  if (patrolRuntime.hydrated) return;
+  if (patrolHydratePromise) return patrolHydratePromise;
+  patrolHydratePromise = (async () => {
+    try {
+      if (!chrome.storage?.session?.get) return;
+      const data = await chrome.storage.session.get(patrolRuntimeSessionKey);
+      const saved = data?.[patrolRuntimeSessionKey];
+      if (!saved || typeof saved !== "object") return;
+      if (patrolRuntime.patrolTabId === null && Number.isInteger(saved.patrolTabId)) {
+        patrolRuntime.patrolTabId = saved.patrolTabId;
+      }
+      if (!patrolRuntime.currentConvId && typeof saved.currentConvId === "string") {
+        patrolRuntime.currentConvId = saved.currentConvId;
+      }
+      if (Number.isFinite(saved.lastNavigatedAt) && saved.lastNavigatedAt > patrolRuntime.lastNavigatedAt) {
+        patrolRuntime.lastNavigatedAt = saved.lastNavigatedAt;
+      }
+      if (Number.isFinite(saved.lastApprovalAt) && saved.lastApprovalAt > patrolRuntime.lastApprovalAt) {
+        patrolRuntime.lastApprovalAt = saved.lastApprovalAt;
+      }
+      if (Number.isFinite(saved.lastActiveSignalAt) && saved.lastActiveSignalAt > 0) {
+        patrolRuntime.lastActiveSignalAt = saved.lastActiveSignalAt;
+      }
+      if (typeof saved.hibernated === "boolean") {
+        patrolRuntime.hibernated = saved.hibernated;
+      }
+      if (saved.visitedAtByConv && typeof saved.visitedAtByConv === "object") {
+        patrolRuntime.visitedAtByConv = { ...saved.visitedAtByConv, ...patrolRuntime.visitedAtByConv };
+      }
+      if (saved.hotUntilByConv && typeof saved.hotUntilByConv === "object") {
+        patrolRuntime.hotUntilByConv = { ...saved.hotUntilByConv, ...patrolRuntime.hotUntilByConv };
+      }
+      if (saved.emptyVisitsByConv && typeof saved.emptyVisitsByConv === "object") {
+        patrolRuntime.emptyVisitsByConv = { ...saved.emptyVisitsByConv, ...patrolRuntime.emptyVisitsByConv };
+      }
+      if (Array.isArray(saved.rateHistory) && patrolRuntime.rateHistory.length === 0) {
+        patrolRuntime.rateHistory = saved.rateHistory;
+      }
+      if (Number.isFinite(saved.slowStartUntil) && saved.slowStartUntil > patrolRuntime.slowStartUntil) {
+        patrolRuntime.slowStartUntil = saved.slowStartUntil;
+      }
+      if (saved.circuitBreaker && typeof saved.circuitBreaker === "object" && !patrolRuntime.circuitBreaker.blocked) {
+        patrolRuntime.circuitBreaker = {
+          ...patrolRuntime.circuitBreaker,
+          ...saved.circuitBreaker,
+          blocked: saved.circuitBreaker.blocked === true
+        };
+      }
+      if (Array.isArray(saved.priorityQueue) && saved.priorityQueue.length > 0) {
+        const mergedQueue = [...patrolRuntime.priorityQueue];
+        for (const cid of saved.priorityQueue) {
+          if (typeof cid === "string" && cid && !mergedQueue.includes(cid)) mergedQueue.push(cid);
+        }
+        patrolRuntime.priorityQueue = mergedQueue.slice(0, 40);
+      }
+    } catch {
+      // session storage unavailable in test or restricted context
+    } finally {
+      patrolRuntime.hydrated = true;
+    }
+  })();
+  return patrolHydratePromise;
+}
+
+function schedulePersistPatrolRuntime() {
+  if (!chrome.storage?.session?.set) return;
+  if (patrolRuntime.persistTimer !== null) return;
+  patrolRuntime.persistTimer = setTimeout(() => {
+    patrolRuntime.persistTimer = null;
+    try {
+      void chrome.storage.session.set({
+        [patrolRuntimeSessionKey]: {
+          patrolTabId: patrolRuntime.patrolTabId,
+          currentConvId: patrolRuntime.currentConvId,
+          lastNavigatedAt: patrolRuntime.lastNavigatedAt,
+          lastApprovalAt: patrolRuntime.lastApprovalAt,
+          lastActiveSignalAt: patrolRuntime.lastActiveSignalAt,
+          hibernated: patrolRuntime.hibernated,
+          visitedAtByConv: patrolRuntime.visitedAtByConv,
+          hotUntilByConv: patrolRuntime.hotUntilByConv,
+          emptyVisitsByConv: patrolRuntime.emptyVisitsByConv,
+          rateHistory: patrolRuntime.rateHistory,
+          slowStartUntil: patrolRuntime.slowStartUntil,
+          circuitBreaker: patrolRuntime.circuitBreaker,
+          priorityQueue: patrolRuntime.priorityQueue
+        }
+      }).catch(() => {});
+    } catch {}
+  }, 250);
+}
+
 function resetConversationPatrolBackoff(cid) {
   if (!cid) return;
   patrolRuntime.emptyVisitsByConv[cid] = 0;
+  schedulePersistPatrolRuntime();
 }
 
 function recordPatrolVisitOutcome(cid, cost = 1, now = Date.now()) {
@@ -916,6 +1020,7 @@ function recordPatrolVisitOutcome(cid, cost = 1, now = Date.now()) {
     patrolRuntime.jitterFactorByConv[cid] = rollTriangularFactor(0.25);
   }
   patrolRuntime.rateHistory = recordPatrolRateConsumption(patrolRuntime.rateHistory, { now, cost });
+  schedulePersistPatrolRuntime();
 }
 
 function isPatrolSlowStartActive(now = Date.now()) {
@@ -938,6 +1043,7 @@ function tripPatrolCircuitBreaker(reason, detail = "", hintUrl = "") {
     clearTimeout(patrolRuntime.tickTimer);
     patrolRuntime.tickTimer = null;
   }
+  schedulePersistPatrolRuntime();
   broadcastRealtimeSync("patrol_circuit_breaker", {
     blocked: true,
     reason: patrolRuntime.circuitBreaker.reason,
@@ -954,6 +1060,7 @@ function clearPatrolCircuitBreaker(source = "manual") {
   patrolRuntime.circuitBreaker.detail = "";
   patrolRuntime.circuitBreaker.anomalyCount = 0;
   patrolRuntime.circuitBreaker.lastClearedAt = now;
+  schedulePersistPatrolRuntime();
   if (wasBlocked) {
     patrolRuntime.slowStartUntil = now + PATROL_BASE_TIMINGS.slowStartDurationMs;
     broadcastRealtimeSync("patrol_circuit_breaker", {
@@ -1049,6 +1156,7 @@ function markConversationHotForPatrol(cid, urgent = false) {
     resetConversationPatrolBackoff(cid);
     patrolRuntime.priorityQueue = [cid, ...patrolRuntime.priorityQueue.filter((x) => x !== cid)].slice(0, 40);
   }
+  schedulePersistPatrolRuntime();
 }
 
 function schedulePatrolTick(delayMs = 500, opts = {}) {
@@ -1132,10 +1240,14 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
   const groupsToCollapse = new Set();
 
   if (isPatrolMode) {
+    await ensurePatrolRuntimeHydrated();
     // If the user focused/activated the patrol worker tab, promote it to the human tab and detach patrolTabId
     const activeTabIds = new Set(allTabs.filter((t) => t.active && t.id !== undefined).map((t) => t.id));
+    let detachedFocusedPatrolTab = false;
     if (patrolRuntime.patrolTabId !== null && activeTabIds.has(patrolRuntime.patrolTabId)) {
       patrolRuntime.patrolTabId = null;
+      patrolRuntime.hibernated = false;
+      detachedFocusedPatrolTab = true;
     }
 
     // Pick at most ONE background Gemini tab as the Patrol Worker tab; close excess extension-created/grouped background tabs
@@ -1166,7 +1278,11 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
       patrolRuntime.currentConvId = extractConversationId(chosenPatrolTab.url || chosenPatrolTab.pendingUrl || "") || patrolRuntime.currentConvId;
     } else {
       patrolRuntime.hibernated = false;
+      if (detachedFocusedPatrolTab && watchedIds.size > 0 && !config.masterPaused) {
+        schedulePatrolTick(650);
+      }
     }
+    schedulePersistPatrolRuntime();
 
     // Cleanly close surplus extension-managed background tabs so 40 tabs collapse to 1 patrol worker tab
     for (const extra of bgCandidates) {
@@ -1302,7 +1418,7 @@ function reconcileWatchedTabsAndGroups(configArg) {
 }
 
 function schedulePostOpenHeartbeats(tabId) {
-  for (const delayMs of [400, 1200, 2500, 4500]) {
+  for (const delayMs of [400, 1200, 2600, 4500, 6800]) {
     setTimeout(() => {
       void (async () => {
         try {
@@ -1329,6 +1445,7 @@ async function runPatrolTick() {
   const forceOpen = patrolRuntime.forceNextOpen === true;
   patrolRuntime.forceNextOpen = false;
   try {
+    await ensurePatrolRuntimeHydrated();
     if (patrolRuntime.circuitBreaker.blocked) return;
     const config = await getAutoApprovalConfig();
     if (config.masterPaused || config.watchStrategy === "multi-tab") return;
@@ -1387,6 +1504,7 @@ async function runPatrolTick() {
     }
 
     const sidebarCatalogMap = indexSidebarCatalogById(sidebarCatalog);
+    let nearestCooldownWaitMs = Infinity;
     for (const target of watchedTargets) {
       if (activeHumanCids.has(target.id)) continue;
       if (candidates.some((c) => c.target.id === target.id)) continue;
@@ -1397,30 +1515,65 @@ async function runPatrolTick() {
       const isHot = (patrolRuntime.hotUntilByConv[target.id] || 0) > now;
       const emptyVisits = patrolRuntime.emptyVisitsByConv[target.id] || 0;
       const jitterFactor = patrolRuntime.jitterFactorByConv[target.id] || 1;
+      const isTopRecentSidebarTask = Boolean(
+        cat?.inLatestScan &&
+        Number.isInteger(cat.sidebarIndex) &&
+        cat.sidebarIndex >= 0 &&
+        cat.sidebarIndex < 20
+      );
 
       const reqAttentionMs = computeRequiredPatrolCooldownMs({ tier: 1, emptyVisits: 0, slowStartActive, jitterFactor });
       const reqHotMs = computeRequiredPatrolCooldownMs({ tier: 2, emptyVisits, slowStartActive, jitterFactor });
       const reqManualMs = computeRequiredPatrolCooldownMs({ tier: 3, emptyVisits: 0, slowStartActive, jitterFactor });
       const reqSweepMs = computeRequiredPatrolCooldownMs({ tier: 4, emptyVisits, slowStartActive, jitterFactor });
 
-      if (nativeStatus === "attention" && elapsed >= reqAttentionMs) {
-        candidates.push({ target, tier: 1, reason: "attention", elapsed });
-      } else if ((nativeStatus === "running" || isHot) && elapsed >= reqHotMs) {
-        candidates.push({ target, tier: 2, reason: nativeStatus === "running" ? "running" : "hot", elapsed });
-      } else if (forceOpen && elapsed >= reqManualMs) {
-        candidates.push({ target, tier: 3, reason: "manual-sweep", elapsed });
-      } else if (!cat?.inLatestScan && elapsed >= reqSweepMs && !config.patrolAutoHibernate && !isGloballyIdle) {
-        // Off-sidebar safety sweep (skipped during global idle or auto-hibernate to minimize background RPCs)
-        candidates.push({ target, tier: 4, reason: "off-sidebar-sweep", elapsed });
+      if (nativeStatus === "attention") {
+        if (elapsed >= reqAttentionMs) {
+          candidates.push({ target, tier: 1, reason: "attention", elapsed });
+        } else {
+          nearestCooldownWaitMs = Math.min(nearestCooldownWaitMs, reqAttentionMs - elapsed);
+        }
+      } else if (nativeStatus === "running" || isHot) {
+        if (elapsed >= reqHotMs) {
+          candidates.push({ target, tier: 2, reason: nativeStatus === "running" ? "running" : "hot", elapsed });
+        } else {
+          nearestCooldownWaitMs = Math.min(nearestCooldownWaitMs, reqHotMs - elapsed);
+        }
+      } else if (forceOpen) {
+        if (elapsed >= reqManualMs) {
+          candidates.push({ target, tier: 3, reason: "manual-sweep", elapsed });
+        } else {
+          nearestCooldownWaitMs = Math.min(nearestCooldownWaitMs, reqManualMs - elapsed);
+        }
+      } else if (!config.patrolAutoHibernate && (isTopRecentSidebarTask || (!cat?.inLatestScan && !isGloballyIdle))) {
+        // Safety sweep also covers recent watched tasks in sidebar whose MCP/tool block doesn't emit a 🚩 badge
+        if (elapsed >= reqSweepMs) {
+          candidates.push({
+            target,
+            tier: 4,
+            reason: isTopRecentSidebarTask ? "recent-watched-sweep" : "off-sidebar-sweep",
+            elapsed,
+            sidebarIndex: isTopRecentSidebarTask ? cat.sidebarIndex : 9999
+          });
+        } else if (isTopRecentSidebarTask) {
+          nearestCooldownWaitMs = Math.min(nearestCooldownWaitMs, reqSweepMs - elapsed);
+        }
       }
     }
 
     candidates.sort((a, b) => {
       if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.tier === 4 && (a.sidebarIndex ?? 9999) !== (b.sidebarIndex ?? 9999)) {
+        return (a.sidebarIndex ?? 9999) - (b.sidebarIndex ?? 9999);
+      }
       return (b.elapsed || 0) - (a.elapsed || 0);
     });
 
     if (candidates.length === 0) {
+      if (Number.isFinite(nearestCooldownWaitMs) && nearestCooldownWaitMs > 0) {
+        schedulePatrolTick(Math.min(60_000, Math.max(400, nearestCooldownWaitMs + 250)));
+        return;
+      }
       // Idle: check optional auto-hibernate (default OFF)
       if (
         config.patrolAutoHibernate === true &&
@@ -1795,6 +1948,8 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
       if (targetTab?.id !== undefined && targetTab.id === patrolRuntime.patrolTabId && isPatrolMode) {
         patrolRuntime.patrolTabId = null;
         patrolRuntime.hibernated = false;
+        schedulePersistPatrolRuntime();
+        schedulePatrolTick(650);
       }
 
       if (targetTab?.id !== undefined) {
@@ -1865,6 +2020,12 @@ async function handleSidebarLinkClick({ id = "", url = "" } = {}, senderTab = nu
     let targetTab = null;
 
     if (existingTab?.id !== undefined) {
+      if (existingTab.id === patrolRuntime.patrolTabId && config.watchStrategy !== "multi-tab") {
+        patrolRuntime.patrolTabId = null;
+        patrolRuntime.hibernated = false;
+        schedulePersistPatrolRuntime();
+        schedulePatrolTick(650);
+      }
       if (singleTabFocus && typeof existingTab.groupId === "number" && existingTab.groupId !== noGroup) {
         await chrome.tabs.ungroup(existingTab.id).catch(() => {});
       }
@@ -3716,6 +3877,7 @@ function computeUsageStats(history, config) {
 }
 
 async function autoApprovalPanelState(options = {}) {
+  await ensurePatrolRuntimeHydrated();
   void backfillServerStartTimesOnce();
   const includeLegacyBodies = options.includeLegacyBodies === true;
   const targetWindowId = Number.isInteger(options.windowId) && options.windowId >= 0 ? options.windowId : null;
@@ -4632,6 +4794,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.tabs.onActivated.addListener((activeInfo) => {
   broadcastRealtimeSync("tab_activated", { tabId: activeInfo?.tabId ?? null });
   if (typeof activeInfo?.tabId === "number") {
+    if (activeInfo.tabId === patrolRuntime.patrolTabId) {
+      patrolRuntime.patrolTabId = null;
+      patrolRuntime.hibernated = false;
+      schedulePersistPatrolRuntime();
+      schedulePatrolTick(650);
+    }
     void chrome.tabs.get(activeInfo.tabId).then((tab) => {
       if (tab && isGeminiOriginUrl(tab.url || "")) {
         return chrome.tabs.sendMessage(tab.id, {
