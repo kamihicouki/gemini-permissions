@@ -735,6 +735,20 @@ const patrolBlockTitleEl = document.querySelector("#patrol-block-title");
 const patrolBlockDetailEl = document.querySelector("#patrol-block-detail");
 const patrolBlockOpenBtn = document.querySelector("#patrol-block-open-btn");
 const patrolBlockResumeBtn = document.querySelector("#patrol-block-resume-btn");
+const smoothStatusChipEl = document.querySelector("#smooth-loop-status-chip");
+const smoothKpiSpaRateEl = document.querySelector("#smooth-kpi-spa-rate");
+const smoothKpiP50El = document.querySelector("#smooth-kpi-p50");
+const smoothKpiReloadEl = document.querySelector("#smooth-kpi-reload");
+const smoothSchemaLineEl = document.querySelector("#smooth-loop-schema-line");
+const smoothTargetConvLabelEl = document.querySelector("#smooth-target-conv-label");
+const smoothTargetConvInput = document.querySelector("#smooth-target-conv-input");
+const smoothBindCurrentBtn = document.querySelector("#smooth-bind-current-btn");
+const smoothSaveTargetBtn = document.querySelector("#smooth-save-target-btn");
+const smoothSendDraftBtn = document.querySelector("#smooth-send-draft-btn");
+const smoothSendAutoBtn = document.querySelector("#smooth-send-auto-btn");
+const smoothCopyReportBtn = document.querySelector("#smooth-copy-report-btn");
+const smoothResetMetricsBtn = document.querySelector("#smooth-reset-metrics-btn");
+const smoothFeedbackEl = document.querySelector("#smooth-loop-feedback");
 const activeCountEl = document.querySelector("#auto-approval-active-count");
 const offCountEl = document.querySelector("#auto-approval-off-list")
   ? document.querySelector("#auto-approval-off-count") : null;
@@ -3838,6 +3852,7 @@ function renderAutoApproval(payload) {
     openDesktopAppBtn.dataset.tipTitle = "Gemini Desktop App を開く";
     openDesktopAppBtn.dataset.tipSub = `起動先: ${resolvedDesktopUrl}`;
   }
+  renderSmoothLoopCard(payload.smoothLoop || null, activeTab);
   const patrolStatus = payload.patrolStatus || null;
   const circuitBreaker = patrolStatus?.circuitBreaker || null;
   const isCircuitBlocked = circuitBreaker?.blocked === true;
@@ -4614,6 +4629,223 @@ if (desktopAppUrlSaveBtn && desktopAppUrlInput) {
     if (event.key === "Enter") {
       event.preventDefault();
       void saveDesktopUrl();
+    }
+  });
+}
+
+function showSmoothLoopFeedback(text, isError = false) {
+  if (!smoothFeedbackEl) return;
+  if (!text) {
+    smoothFeedbackEl.hidden = true;
+    smoothFeedbackEl.textContent = "";
+    return;
+  }
+  smoothFeedbackEl.hidden = false;
+  smoothFeedbackEl.textContent = text;
+  smoothFeedbackEl.style.color = isError ? "var(--g-danger, #d93025)" : "";
+}
+
+function renderSmoothLoopCard(smoothLoop, activeTab) {
+  if (!smoothLoop || typeof smoothLoop !== "object") return;
+  const cfg = smoothLoop.config || {};
+  const summary = smoothLoop.summary || {};
+  const mode = cfg.mode || "draft";
+
+  document.querySelectorAll("[data-smooth-mode]").forEach((btn) => {
+    const active = btn.dataset.smoothMode === mode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+
+  const sampleCount = Number(summary.sampleCount) || 0;
+  if (smoothKpiSpaRateEl) {
+    smoothKpiSpaRateEl.textContent = summary.spaSuccessRate !== null && summary.spaSuccessRate !== undefined
+      ? `${Math.round(summary.spaSuccessRate * 100)}%`
+      : "--";
+  }
+  if (smoothKpiP50El) {
+    smoothKpiP50El.textContent = summary.p50SwitchMs !== null && summary.p50SwitchMs !== undefined
+      ? `${summary.p50SwitchMs}ms`
+      : "--";
+  }
+  if (smoothKpiReloadEl) {
+    smoothKpiReloadEl.textContent = `${Number(summary.fullReloadCount) || 0}回`;
+  }
+
+  if (smoothStatusChipEl) {
+    smoothStatusChipEl.classList.remove("is-warn", "is-ok");
+    if (sampleCount === 0) {
+      smoothStatusChipEl.textContent = "計測待機";
+    } else if (summary.needsImprovement) {
+      smoothStatusChipEl.textContent = `改善候補 (${sampleCount}件)`;
+      smoothStatusChipEl.classList.add("is-warn");
+    } else {
+      smoothStatusChipEl.textContent = `良好 (${sampleCount}件)`;
+      smoothStatusChipEl.classList.add("is-ok");
+    }
+  }
+
+  if (smoothSchemaLineEl) {
+    const parts = [];
+    if (sampleCount > 0) {
+      const t1Pct = summary.tier1Rate !== null && summary.tier1Rate !== undefined ? `${Math.round(summary.tier1Rate * 100)}%` : "--";
+      parts.push(`サンプル ${sampleCount}件 · Tier1直撃 ${t1Pct} · P95 ${summary.p95SwitchMs ?? "--"}ms`);
+      if (Array.isArray(summary.observedSchemas) && summary.observedSchemas.length > 0) {
+        parts.push(`DOM: ${summary.observedSchemas[0]}`);
+      }
+      if (summary.prevComparison && summary.prevComparison.deltaP50Ms !== null) {
+        const d = summary.prevComparison.deltaP50Ms;
+        const sign = d > 0 ? "+" : "";
+        parts.push(`v${summary.prevComparison.prevVersion}比 ${sign}${d}ms`);
+      }
+    } else {
+      parts.push("タスクを切り替えると遷移経路・ミリ秒・DOM構造を自動計測します");
+    }
+    smoothSchemaLineEl.textContent = parts.join(" / ");
+  }
+
+  const targetCid = cfg.targetConvId || "";
+  if (smoothTargetConvInput && document.activeElement !== smoothTargetConvInput) {
+    smoothTargetConvInput.value = cfg.targetUrl || targetCid;
+  }
+  if (smoothTargetConvLabelEl) {
+    if (targetCid) {
+      const isCurrent = activeTab?.id && activeTab.id === targetCid;
+      smoothTargetConvLabelEl.textContent = isCurrent
+        ? `設定済み: ${targetCid}（現在開いているタスク）`
+        : `設定済み ID: ${targetCid}`;
+    } else {
+      smoothTargetConvLabelEl.textContent = "未設定 — 改善用タスクを開いて「現在を設定」を押してください";
+    }
+  }
+}
+
+document.querySelectorAll("[data-smooth-mode]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const mode = btn.dataset.smoothMode || "draft";
+    try {
+      const nextPayload = await autoApprovalAction("set-smooth-loop-config", { mode });
+      renderAutoApproval(nextPayload);
+      const label = mode === "auto" ? "自律ループ" : (mode === "observe" ? "観測のみ" : "半自動・下書き");
+      showSmoothLoopFeedback(`動作モードを「${label}」に切り替えました。`);
+    } catch (error) {
+      showSmoothLoopFeedback(error?.message || "モード変更に失敗しました。", true);
+    }
+  });
+});
+
+if (smoothSaveTargetBtn && smoothTargetConvInput) {
+  const saveSmoothTarget = async () => {
+    smoothSaveTargetBtn.disabled = true;
+    try {
+      const nextPayload = await autoApprovalAction("set-smooth-loop-config", {
+        targetInput: smoothTargetConvInput.value
+      });
+      renderAutoApproval(nextPayload);
+      showSmoothLoopFeedback(
+        nextPayload.smoothLoop?.config?.targetConvId
+          ? `改善先タスク (${nextPayload.smoothLoop.config.targetConvId}) を保存しました。`
+          : "改善先タスクの設定を解除しました。"
+      );
+    } catch (error) {
+      showSmoothLoopFeedback(error?.message || "保存に失敗しました。", true);
+    } finally {
+      smoothSaveTargetBtn.disabled = false;
+    }
+  };
+  smoothSaveTargetBtn.addEventListener("click", () => { void saveSmoothTarget(); });
+  smoothTargetConvInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void saveSmoothTarget();
+    }
+  });
+}
+
+if (smoothBindCurrentBtn) {
+  smoothBindCurrentBtn.addEventListener("click", async () => {
+    smoothBindCurrentBtn.disabled = true;
+    try {
+      const activeTab = uiState.lastPayload?.activeTab || null;
+      const nextPayload = await autoApprovalAction("bind-current-self-improve-task", {
+        id: activeTab?.id || "",
+        url: activeTab?.url || ""
+      });
+      renderAutoApproval(nextPayload);
+      showSmoothLoopFeedback(`現在のタスク (${nextPayload.smoothLoop?.config?.targetConvId || ""}) を改善先に設定しました。`);
+    } catch (error) {
+      showSmoothLoopFeedback(error?.message || "現在のタスクを取得できませんでした。", true);
+    } finally {
+      smoothBindCurrentBtn.disabled = false;
+    }
+  });
+}
+
+async function triggerSmoothReportDispatch(autoSend) {
+  const btn = autoSend ? smoothSendAutoBtn : smoothSendDraftBtn;
+  if (btn) btn.disabled = true;
+  try {
+    if (smoothTargetConvInput && smoothTargetConvInput.value.trim()) {
+      const currentSaved = uiState.lastPayload?.smoothLoop?.config?.targetConvId || "";
+      if (!currentSaved) {
+        const savedPayload = await autoApprovalAction("set-smooth-loop-config", {
+          targetInput: smoothTargetConvInput.value
+        });
+        renderAutoApproval(savedPayload);
+      }
+    }
+    const nextPayload = await autoApprovalAction("dispatch-smooth-loop-report", { autoSend });
+    renderAutoApproval(nextPayload);
+    const res = nextPayload.smoothDispatchResult || {};
+    if (res.ok) {
+      const msg = res.mode === "sent"
+        ? "診断レポートを改善先タスクへ送信しました。"
+        : "診断レポートを改善先タスクの入力欄へ流し込みました。確認して送信してください。";
+      showSmoothLoopFeedback(msg);
+    } else if (res.busy) {
+      showSmoothLoopFeedback("改善先タスクが回答生成中または承認待ちのため、流し込みを保留しました。", true);
+    } else {
+      showSmoothLoopFeedback(`流し込み失敗 (${res.reason || "unknown"}) — 「コピー」から貼り付けできます。`, true);
+    }
+  } catch (error) {
+    showSmoothLoopFeedback(error?.message || "レポートの流し込みに失敗しました。", true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+if (smoothSendDraftBtn) {
+  smoothSendDraftBtn.addEventListener("click", () => { void triggerSmoothReportDispatch(false); });
+}
+if (smoothSendAutoBtn) {
+  smoothSendAutoBtn.addEventListener("click", () => { void triggerSmoothReportDispatch(true); });
+}
+if (smoothCopyReportBtn) {
+  smoothCopyReportBtn.addEventListener("click", async () => {
+    const text = uiState.lastPayload?.smoothLoop?.reportPreview || "";
+    if (!text) {
+      showSmoothLoopFeedback("レポートがまだ準備できていません。", true);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      showSmoothLoopFeedback("診断レポート [GG-SMOOTH-REPORT v1] をクリップボードにコピーしました。");
+    } catch {
+      showSmoothLoopFeedback("クリップボードへのコピーに失敗しました。", true);
+    }
+  });
+}
+if (smoothResetMetricsBtn) {
+  smoothResetMetricsBtn.addEventListener("click", async () => {
+    smoothResetMetricsBtn.disabled = true;
+    try {
+      const nextPayload = await autoApprovalAction("reset-smooth-telemetry");
+      renderAutoApproval(nextPayload);
+      showSmoothLoopFeedback("遷移テレメトリと自動送信ラッチをリセットしました。");
+    } catch (error) {
+      showSmoothLoopFeedback(error?.message || "リセットに失敗しました。", true);
+    } finally {
+      smoothResetMetricsBtn.disabled = false;
     }
   });
 }

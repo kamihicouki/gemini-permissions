@@ -16,7 +16,7 @@
             <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
           </svg>
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label" class="g-sr-only">v4.18.3</span>
+          <span id="dev-version-label" class="g-sr-only">v4.19.2</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -90,7 +90,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.18.3</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.19.2</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -604,6 +604,60 @@
 
     <!-- ==================== 3. 設定タブ（自動再開・通知音・手動ツール） ==================== -->
     <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="g-tab-panel" hidden>
+      <section id="smooth-loop-card" class="g-card g-smooth-loop-card" aria-label="自己改善ループ（遷移モニタ）">
+        <div class="g-card-head">
+          <div class="g-agy-head-left">
+            <h2>自己改善ループ（遷移モニタ）</h2>
+            <span id="smooth-loop-status-chip" class="g-agy-status-chip">計測待機</span>
+          </div>
+        </div>
+
+        <div class="g-usage-kpis g-smooth-kpis">
+          <div class="g-kpi-card">
+            <span class="g-kpi-label">SPA成功率</span>
+            <span id="smooth-kpi-spa-rate" class="g-kpi-value">--</span>
+          </div>
+          <div class="g-kpi-card">
+            <span class="g-kpi-label">切替中央値</span>
+            <span id="smooth-kpi-p50" class="g-kpi-value">--</span>
+          </div>
+          <div class="g-kpi-card">
+            <span class="g-kpi-label">リロード</span>
+            <span id="smooth-kpi-reload" class="g-kpi-value">0回</span>
+          </div>
+        </div>
+
+        <div id="smooth-loop-schema-line" class="g-sqlite-stats g-smooth-schema-line">タスクを切り替えると遷移経路・ミリ秒・DOM構造を自動計測します</div>
+
+        <div class="g-delete-sec-row" role="group" aria-label="自己改善ループの動作モード">
+          <span class="g-usage-box-title">ループ動作</span>
+          <div class="g-delete-sec-pills">
+            <button type="button" data-smooth-mode="observe" class="g-chip-btn">観測のみ</button>
+            <button type="button" data-smooth-mode="draft" class="g-chip-btn is-active">半自動・下書き</button>
+            <button type="button" data-smooth-mode="auto" class="g-chip-btn">自律ループ</button>
+          </div>
+        </div>
+
+        <div class="g-desktop-url-row">
+          <div class="g-dev-switch-label">
+            <span class="g-dev-switch-title">改善先 Gemini タスク</span>
+            <span id="smooth-target-conv-label" class="g-dev-switch-sub">未設定 — 改善用タスクを開いて「現在を設定」を押してください</span>
+          </div>
+          <div class="g-desktop-url-controls">
+            <input id="smooth-target-conv-input" type="text" class="g-input g-desktop-url-input" placeholder="https://gemini.google.com/app/... または ID" autocomplete="off">
+            <button id="smooth-bind-current-btn" type="button" class="g-mini-btn" title="現在開いている Gemini タスクを改善先に設定">現在を設定</button>
+            <button id="smooth-save-target-btn" type="button" class="g-mini-btn">保存</button>
+          </div>
+        </div>
+
+        <div class="g-smooth-actions">
+          <button id="smooth-send-draft-btn" type="button" class="g-mini-btn is-primary" title="改善先タスクを開き、入力欄に診断レポートを下書き投入します">🔧 入力欄へ流し込む</button>
+          <button id="smooth-send-auto-btn" type="button" class="g-mini-btn" title="改善先タスクの入力欄へ投入してそのまま送信します">⚡ 即送信</button>
+          <button id="smooth-copy-report-btn" type="button" class="g-mini-btn">コピー</button>
+          <button id="smooth-reset-metrics-btn" type="button" class="g-mini-btn">クリア</button>
+        </div>
+        <p id="smooth-loop-feedback" class="g-agy-feedback" role="status" hidden></p>
+      </section>
       <section class="g-card g-agy-card" aria-label="Antigravity Remote Control 連携">
         <div class="g-card-head">
           <div class="g-agy-head-left">

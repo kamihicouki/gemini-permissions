@@ -2,51 +2,174 @@
   const bridgeKey = "__geminiPermissionsPageBridge";
   const coreBridgeVersion = 2;
   const spaBridgeKey = "__geminiPermissionsSpaNavBridge";
-  const spaBridgeVersion = 2;
+  const spaBridgeVersion = 3;
   const spaNavChannel = "gemini-permissions:spa-nav";
 
-  // 0. Idempotent 3-Tier MAIN-World SPA Router Bridge + Transient Title Guard (v4.10.0)
-  // Installed before the core bridge early-return so live extension updates from v4.9.0
-  // immediately enable zero-reload SPA navigation on already-open Gemini tabs.
+  // 0. Idempotent 3-Tier MAIN-World SPA Router Bridge + Live Structure Telemetry (v4.19.2)
   if (!globalThis[spaBridgeKey] || globalThis[spaBridgeKey].version !== spaBridgeVersion) {
+    const preservedBootId = globalThis[spaBridgeKey]?.bootId || Math.random().toString(36).slice(2, 10);
     try { globalThis[spaBridgeKey]?.dispose?.(); } catch {}
 
     const rpcListeners = new Set();
     let activeTitleGuardCleanup = null;
     let currentNavSeq = 0;
 
-    function extractCidFromPath(pathname) {
-      if (typeof pathname !== "string") return "";
-      const m = pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
-      return m ? m[1] : "";
+    const sidebarTargetSelector =
+      "a[href*='/app/'], a[href*='/gem/'], [data-test-id='conversation'], [data-conversation-id], [data-conv-id], .conversation-items-container [jslog*='c_'], .conversations-container [jslog*='c_'], bard-sidenav [jslog*='c_']";
+
+    try {
+      document.documentElement?.setAttribute?.("data-gg-spa-bridge", String(spaBridgeVersion));
+      document.documentElement?.setAttribute?.("data-gg-spa-boot", preservedBootId);
+    } catch {}
+
+    function nowMs() {
+      return typeof performance !== "undefined" && typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
     }
 
-    function extractCidFromAnchor(a) {
-      if (!a) return "";
-      const raw = a.getAttribute?.("href") || a.href || "";
-      if (!raw) return "";
-      try {
-        const u = new URL(raw, location.origin);
-        if (u.origin !== location.origin) return "";
-        return extractCidFromPath(u.pathname);
-      } catch {
-        return "";
+    function normalizeRawCid(raw) {
+      if (typeof raw !== "string") return "";
+      const trimmed = raw.trim().replace(/^c_(?=[0-9a-f]{12,32}$)/i, "");
+      return /^[A-Za-z0-9_-]{4,128}$/.test(trimmed) ? trimmed : "";
+    }
+
+    function extractCidFromPath(pathname) {
+      if (typeof pathname !== "string") return "";
+      const appMatch = pathname.match(/^(?:\/u\/\d+)?\/app\/([A-Za-z0-9_-]+)(?:\/|$)/);
+      if (appMatch) return normalizeRawCid(appMatch[1]);
+      const gemMatch = pathname.match(/^(?:\/u\/\d+)?\/gem\/[A-Za-z0-9_-]+\/([A-Za-z0-9_-]+)(?:\/|$)/);
+      if (gemMatch) return normalizeRawCid(gemMatch[1]);
+      return "";
+    }
+
+    function detectGeminiSurface(pathname) {
+      if (typeof pathname !== "string") return "other";
+      if (/^\/u\/\d+\/gem(?:\/|$)/.test(pathname)) return "u-gem";
+      if (/^\/gem(?:\/|$)/.test(pathname)) return "gem";
+      if (/^\/u\/\d+\/app(?:\/|$)/.test(pathname)) return "u-app";
+      if (/^\/app(?:\/|$)/.test(pathname)) return "app";
+      if (/^\/(?:u\/\d+\/)?notebook/.test(pathname)) return "notebook";
+      if (/task/i.test(pathname)) return "tasks";
+      return "other";
+    }
+
+    function extractCidFromSidebarNode(node) {
+      if (!node || typeof node !== "object") return "";
+      const rawHref = node.getAttribute?.("href") || node.href || "";
+      if (typeof rawHref === "string" && rawHref && !rawHref.startsWith("#")) {
+        try {
+          const u = new URL(rawHref, location.origin);
+          if (u.origin === location.origin) {
+            const fromHref = extractCidFromPath(u.pathname);
+            if (fromHref) return fromHref;
+          }
+        } catch {}
       }
+      const attrCid = normalizeRawCid(
+        node.getAttribute?.("data-conversation-id") ||
+        node.getAttribute?.("data-conv-id") ||
+        ""
+      );
+      if (attrCid) return attrCid;
+
+      const jslog = node.getAttribute?.("jslog") || "";
+      if (typeof jslog === "string" && jslog) {
+        const hexMatch = jslog.match(/(?:^|[^A-Za-z0-9_])c_([0-9a-f]{12,32})(?:$|[^A-Za-z0-9_])/i);
+        if (hexMatch) return hexMatch[1].toLowerCase();
+        const genericMatch = jslog.match(/(?:^|[^A-Za-z0-9_])c_([A-Za-z0-9_-]{6,64})(?:$|[^A-Za-z0-9_])/);
+        if (genericMatch) return genericMatch[1];
+      }
+      return "";
+    }
+
+    function describeNodeSchema(node) {
+      if (!node || typeof node !== "object") return "";
+      const tag = typeof node.tagName === "string" ? node.tagName.toLowerCase() : "a";
+      const parts = [tag];
+      const rawHref = node.getAttribute?.("href") || node.href || "";
+      if (typeof rawHref === "string" && rawHref) {
+        if (rawHref.includes("/gem/")) parts.push("[href*=/gem/]");
+        else if (rawHref.includes("/app/")) parts.push("[href*=/app/]");
+      }
+      const testId = node.hasAttribute?.("data-test-id") ? (node.getAttribute?.("data-test-id") || "") : "";
+      if (testId && /^[A-Za-z0-9_-]{1,32}$/.test(testId)) {
+        parts.push(`[data-test-id=${testId}]`);
+      }
+      if (node.hasAttribute?.("data-conversation-id")) parts.push("[data-conversation-id]");
+      else if (node.hasAttribute?.("data-conv-id")) parts.push("[data-conv-id]");
+      const jslog = node.hasAttribute?.("jslog") ? (node.getAttribute?.("jslog") || "") : "";
+      if (typeof jslog === "string" && /c_[A-Za-z0-9_-]{4,}/i.test(jslog)) {
+        parts.push("[jslog*=c_]");
+      }
+      if (node.hasAttribute?.("routerlink") || node.hasAttribute?.("ng-reflect-router-link")) {
+        parts.push("[routerlink]");
+      }
+      return parts.join("");
+    }
+
+    function querySidebarCandidates() {
+      try {
+        const list = document.querySelectorAll(sidebarTargetSelector);
+        return list ? Array.from(list) : [];
+      } catch {
+        try {
+          const fallback = document.querySelectorAll("a[href*='/app/']");
+          return fallback ? Array.from(fallback) : [];
+        } catch {
+          return [];
+        }
+      }
+    }
+
+    function probeLiveStructure(matchedNode = null) {
+      const candidates = querySidebarCandidates();
+      const sampleNode = matchedNode || candidates[0] || null;
+      const domSchema = sampleNode ? describeNodeSchema(sampleNode) : "none";
+      let hasRouterLink = Boolean(
+        sampleNode?.hasAttribute?.("routerlink") ||
+        sampleNode?.hasAttribute?.("ng-reflect-router-link")
+      );
+      if (!hasRouterLink) {
+        try {
+          hasRouterLink = Boolean(document.querySelector?.("[routerlink], [ng-reflect-router-link]"));
+        } catch {}
+      }
+      return {
+        surface: detectGeminiSurface(location.pathname),
+        domSchema,
+        matchedSchema: matchedNode ? describeNodeSchema(matchedNode) : "",
+        routerCaps: {
+          navigationApi: Boolean(globalThis.navigation && typeof globalThis.navigation.navigate === "function"),
+          ngGetComponent: typeof globalThis.ng?.getComponent === "function",
+          ngGetInjector: typeof globalThis.ng?.getInjector === "function",
+          routerLinkAttr: hasRouterLink,
+          sidebarItemCount: candidates.length
+        }
+      };
     }
 
     function resolveAccountAwarePath(cid, preferredPath) {
-      const curMatch = location.pathname.match(/^(\/u\/\d+)?\/app(?:\/|$)/);
-      if (curMatch) {
-        return `${curMatch[1] || ""}/app/${cid}`;
-      }
-      if (typeof preferredPath === "string") {
+      if (typeof preferredPath === "string" && preferredPath) {
         try {
           const u = new URL(preferredPath, location.origin);
           if (u.origin === location.origin) {
-            const m = u.pathname.match(/^(\/u\/\d+)?\/app\/[A-Za-z0-9_-]+/);
-            if (m) return `${m[1] || ""}/app/${cid}`;
+            const gemMatch = u.pathname.match(/^(\/u\/\d+)?(\/gem\/[A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+/);
+            if (gemMatch) {
+              const curAcct = location.pathname.match(/^(\/u\/\d+)\//)?.[1] || gemMatch[1] || "";
+              return `${curAcct}${gemMatch[2]}/${cid}`;
+            }
+            const appMatch = u.pathname.match(/^(\/u\/\d+)?\/app\/[A-Za-z0-9_-]+/);
+            if (appMatch) {
+              const curAcct = location.pathname.match(/^(\/u\/\d+)\//)?.[1] || appMatch[1] || "";
+              return `${curAcct}/app/${cid}`;
+            }
           }
         } catch {}
+      }
+      const curMatch = location.pathname.match(/^(\/u\/\d+)?\/(?:app|gem|notebook)(?:\/|$)/);
+      if (curMatch) {
+        return `${curMatch[1] || ""}/app/${cid}`;
       }
       return `/app/${cid}`;
     }
@@ -109,7 +232,6 @@
           return;
         }
         if (cur && cur !== cleanExpected) {
-          // Gemini set a real conversation title from server metadata; hand back control.
           clearActiveTitleGuard();
         }
       });
@@ -134,36 +256,66 @@
       return new Promise((resolve) => setTimeout(resolve, ms));
     }
 
-    function findMatchingAppAnchor(targetCid) {
-      const links = document.querySelectorAll("a[href*='/app/']");
-      for (const a of links) {
-        if (extractCidFromAnchor(a) === targetCid) return a;
+    function findMatchingSidebarTarget(targetCid) {
+      const candidates = querySidebarCandidates();
+      let fallbackNonAnchor = null;
+      for (const node of candidates) {
+        if (extractCidFromSidebarNode(node) !== targetCid) continue;
+        const tag = typeof node?.tagName === "string" ? node.tagName.toUpperCase() : "A";
+        if (tag === "A") return node;
+        if (!fallbackNonAnchor) fallbackNonAnchor = node;
       }
-      return null;
+      return fallbackNonAnchor;
     }
 
-    async function trySidebarAnchorSpaClick(targetCid) {
-      const anchor = findMatchingAppAnchor(targetCid);
-      if (!anchor) return false;
+    function dispatchNativeClickSequence(el) {
+      if (!el || typeof el.dispatchEvent !== "function") return false;
+      const clickEv = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: window,
+        button: 0,
+        buttons: 1,
+        detail: 1
+      });
+      el.dispatchEvent(clickEv);
+      return true;
+    }
+
+    async function trySidebarAnchorSpaClick(targetCid, preMatched = undefined) {
+      const targetNode = preMatched !== undefined ? preMatched : findMatchingSidebarTarget(targetCid);
+      if (!targetNode) return { clicked: false, matchedNode: null };
       try {
-        const clickEv = new MouseEvent("click", {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          view: window,
-          button: 0,
-          buttons: 1,
-          detail: 1
-        });
-        anchor.dispatchEvent(clickEv);
+        dispatchNativeClickSequence(targetNode);
       } catch {
-        return false;
+        return { clicked: false, matchedNode: targetNode };
       }
-      if (extractCidFromPath(location.pathname) === targetCid) return true;
-      await sleepMs(25);
-      if (extractCidFromPath(location.pathname) === targetCid) return true;
-      await sleepMs(45);
-      return extractCidFromPath(location.pathname) === targetCid;
+      if (extractCidFromPath(location.pathname) === targetCid) {
+        return { clicked: true, matchedNode: targetNode };
+      }
+      await sleepMs(10);
+      if (extractCidFromPath(location.pathname) === targetCid) {
+        return { clicked: true, matchedNode: targetNode };
+      }
+      if (typeof targetNode.tagName === "string" && targetNode.tagName.toUpperCase() !== "A" && typeof targetNode.querySelector === "function") {
+        const inner = targetNode.querySelector("a[href], [role='link'], [role='button'], .conversation-title, [data-test-id*='title']");
+        if (inner && inner !== targetNode) {
+          try { dispatchNativeClickSequence(inner); } catch {}
+          if (extractCidFromPath(location.pathname) === targetCid) {
+            return { clicked: true, matchedNode: targetNode };
+          }
+        }
+      }
+      await sleepMs(18);
+      if (extractCidFromPath(location.pathname) === targetCid) {
+        return { clicked: true, matchedNode: targetNode };
+      }
+      await sleepMs(42);
+      return {
+        clicked: extractCidFromPath(location.pathname) === targetCid,
+        matchedNode: targetNode
+      };
     }
 
     function waitForSpaRouterReaction(targetCid, timeoutMs) {
@@ -209,8 +361,8 @@
                 return;
               }
               if (m.type === "attributes" && m.target instanceof Element) {
-                const a = m.target.closest?.("a[href*='/app/']");
-                if (a && extractCidFromAnchor(a) === targetCid) {
+                const rowNode = m.target.closest?.(sidebarTargetSelector);
+                if (rowNode && extractCidFromSidebarNode(rowNode) === targetCid) {
                   finish(true, "dom-nav-active");
                   return;
                 }
@@ -255,29 +407,50 @@
       expectedTitle = "",
       verifyTimeoutMs = 550
     } = {}) {
-      const cid = typeof targetId === "string" ? targetId.trim() : "";
-      if (!/^[A-Za-z0-9_-]{4,128}$/.test(cid)) {
+      const startedAt = nowMs();
+      const cid = normalizeRawCid(targetId);
+      if (!cid) {
         return { ok: false, reason: "invalid-id" };
       }
 
       if (extractCidFromPath(location.pathname) === cid) {
         if (!replaceHistory && expectedTitle) armSpaTitleGuard(cid, expectedTitle);
-        return { ok: true, method: "already-here", href: location.href };
+        const probe = probeLiveStructure(null);
+        return {
+          ok: true,
+          method: "already-here",
+          href: location.href,
+          routerSwitchMs: 0,
+          inSidebarDom: false,
+          bridgeBootId: preservedBootId,
+          ...probe
+        };
       }
 
       const seq = ++currentNavSeq;
       clearActiveTitleGuard();
       const resolvedPath = resolveAccountAwarePath(cid, targetPath);
+      const matchedSidebarNode = findMatchingSidebarTarget(cid);
+      const inSidebarDom = Boolean(matchedSidebarNode);
+      const structureSnap = probeLiveStructure(matchedSidebarNode);
 
-      // Tier 1 (Human & Patrol): click official sidebar RouterLink anchor first whenever rendered in DOM
-      {
-        const clicked = await trySidebarAnchorSpaClick(cid);
+      const withTelemetry = (base) => ({
+        ...base,
+        routerSwitchMs: Math.max(0, Math.round(nowMs() - startedAt)),
+        inSidebarDom,
+        bridgeBootId: preservedBootId,
+        ...structureSnap
+      });
+
+      // Tier 1 (Human & Patrol): click official sidebar RouterLink / conversation row first whenever rendered in DOM
+      if (matchedSidebarNode) {
+        const { clicked } = await trySidebarAnchorSpaClick(cid, matchedSidebarNode);
         if (seq !== currentNavSeq) {
-          return { ok: true, method: "superseded", href: location.href };
+          return withTelemetry({ ok: true, method: "superseded", href: location.href });
         }
         if (clicked) {
           if (!replaceHistory && expectedTitle) armSpaTitleGuard(cid, expectedTitle);
-          return { ok: true, method: "spa-link", href: location.href };
+          return withTelemetry({ ok: true, method: "spa-link", href: location.href });
         }
       }
 
@@ -298,28 +471,27 @@
         window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
       } catch (err) {
         clearActiveTitleGuard();
-        return { ok: false, reason: err?.message || "history-error" };
+        return withTelemetry({ ok: false, reason: err?.message || "history-error" });
       }
 
       const reaction = await reactionPromise;
       if (seq !== currentNavSeq) {
-        return { ok: true, method: "superseded", href: location.href };
+        return withTelemetry({ ok: true, method: "superseded", href: location.href });
       }
 
       if (reaction.reacted && extractCidFromPath(location.pathname) === cid) {
-        return {
+        return withTelemetry({
           ok: true,
           method: replaceHistory ? "spa-replace-popstate" : "spa-push-popstate",
           signal: reaction.signal,
           href: location.href
-        };
+        });
       }
 
-      // Patrol fallback to Tier 1 link click if replaceState+popstate didn't trigger router reaction
       if (replaceHistory) {
-        const clicked = await trySidebarAnchorSpaClick(cid);
+        const { clicked } = await trySidebarAnchorSpaClick(cid);
         if (clicked) {
-          return { ok: true, method: "spa-link", href: location.href };
+          return withTelemetry({ ok: true, method: "spa-link", href: location.href });
         }
       }
 
@@ -330,7 +502,7 @@
           history.replaceState(prevState, "", prevHref);
         }
       } catch {}
-      return { ok: false, reason: "router-unresponsive" };
+      return withTelemetry({ ok: false, reason: "router-unresponsive" });
     }
 
     function notifyRpcStarted(url) {
@@ -348,7 +520,22 @@
         notifyRpcStarted(data.url || "");
         return;
       }
-      if (data.source !== spaNavChannel || data.type !== "navigate") return;
+      if (data.source !== spaNavChannel) return;
+      if (data.type === "probe-structure" && typeof data.requestId === "string") {
+        window.postMessage({
+          source: spaNavChannel,
+          type: "probe-structure-result",
+          requestId: data.requestId,
+          result: {
+            ok: true,
+            bridgeVersion: spaBridgeVersion,
+            bridgeBootId: preservedBootId,
+            ...probeLiveStructure(null)
+          }
+        }, location.origin);
+        return;
+      }
+      if (data.type !== "navigate") return;
       const requestId = typeof data.requestId === "string" ? data.requestId : "";
       if (!requestId) return;
       void navigateSpa({
@@ -378,7 +565,9 @@
 
     globalThis[spaBridgeKey] = {
       version: spaBridgeVersion,
+      bootId: preservedBootId,
       navigateSpa,
+      probeLiveStructure,
       notifyRpcStarted,
       dispose() {
         clearActiveTitleGuard();

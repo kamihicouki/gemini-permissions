@@ -8664,3 +8664,44 @@ body,
   border-color: transparent;
   font-weight: 700;
 }
+
+/* v4.19.2: Self-Improvement Smooth Transition Loop Card */
+.g-smooth-loop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.g-smooth-kpis {
+  margin-top: 2px;
+}
+
+.g-smooth-schema-line {
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.g-smooth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.g-smooth-actions .g-mini-btn.is-primary {
+  background: var(--g-accent, #1a73e8);
+  color: #ffffff;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.g-agy-status-chip.is-warn {
+  background: var(--g-warn-bg, rgba(245, 158, 11, 0.16));
+  color: var(--g-warn-text, #b45309);
+}
+
+.g-agy-status-chip.is-ok {
+  background: rgba(34, 138, 73, 0.14);
+  color: #1e7e3e;
+}

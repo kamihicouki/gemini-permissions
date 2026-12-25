@@ -64,6 +64,7 @@
   const observer = new MutationObserver(onDomMutation);
 
   const sidebarConvLinkSelector = "a[href*='/app/'], a[href*='/gem/']";
+  const sidebarConvItemSelector = "a[href*='/app/'], a[href*='/gem/'], [data-test-id='conversation'], [data-conversation-id], [data-conv-id], .conversation-items-container [jslog*='c_'], .conversations-container [jslog*='c_']";
 
   function currentUrl() {
     return /^(?:\/u\/\d+)?\/(?:app\/[A-Za-z0-9_-]+|gem\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)(?:\/|$)/.test(location.pathname)
@@ -1947,6 +1948,204 @@
     return true;
   }
 
+  function isActiveChatThreadStreaming() {
+    const scopes = [
+      document.querySelector("input-area-v2"),
+      document.querySelector(".input-area-container"),
+      document.querySelector("main, [role='main'], chat-window")
+    ].filter(Boolean);
+    const stopSel = "button[aria-label*='回答を停止'], button[aria-label*='生成を停止'], button[aria-label*='Stop response' i], button.stop-button, mat-icon[fonticon='stop_circle'], .stop-icon";
+    for (const scope of scopes) {
+      const matches = scope.querySelectorAll(stopSel);
+      for (const node of matches) {
+        if (node.closest?.("bard-sidenav, .cdk-overlay-container, [role='alert'], [role='dialog']")) continue;
+        const btn = node.closest?.("button") || node;
+        if (isAvailable(btn)) return true;
+      }
+    }
+    return false;
+  }
+
+  function writeMultilinePromptToGeminiComposer(editor, promptText) {
+    if (!editor || typeof promptText !== "string") return false;
+    const normalized = promptText.replace(/\r\n/g, "\n");
+    try { editor.focus?.(); } catch {}
+
+    if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+      editor.value = normalized;
+      try { editor.dispatchEvent(new Event("input", { bubbles: true })); } catch {}
+      try { editor.dispatchEvent(new Event("change", { bubbles: true })); } catch {}
+      return true;
+    }
+
+    // Trusted-Types-safe DOM assembly for Quill (.ql-editor): never use innerHTML or multiline execCommand('insertText')
+    const lines = normalized.split("\n");
+    const frag = typeof document.createDocumentFragment === "function"
+      ? document.createDocumentFragment()
+      : null;
+    const paragraphNodes = lines.map((line) => {
+      const p = document.createElement("p");
+      if (line.length > 0) {
+        if (typeof document.createTextNode === "function") {
+          p.appendChild(document.createTextNode(line));
+        } else {
+          p.textContent = line;
+        }
+      } else {
+        p.appendChild(document.createElement("br"));
+      }
+      if (frag) frag.appendChild(p);
+      return p;
+    });
+
+    if (typeof editor.replaceChildren === "function") {
+      if (frag) editor.replaceChildren(frag);
+      else editor.replaceChildren(...paragraphNodes);
+    } else {
+      while (editor.firstChild) {
+        editor.removeChild(editor.firstChild);
+      }
+      if (frag) editor.appendChild(frag);
+      else paragraphNodes.forEach((p) => editor.appendChild(p));
+    }
+
+    try { editor.classList?.remove?.("ql-blank"); } catch {}
+
+    try {
+      editor.dispatchEvent(new InputEvent("input", {
+        bubbles: true,
+        cancelable: false,
+        inputType: "insertFromPaste",
+        data: normalized
+      }));
+    } catch {
+      try { editor.dispatchEvent(new Event("input", { bubbles: true })); } catch {}
+    }
+    try { editor.dispatchEvent(new Event("change", { bubbles: true })); } catch {}
+    return true;
+  }
+
+  async function injectSelfImproveReportIntoComposer({
+    targetCid = "",
+    promptText = "",
+    autoSend = false
+  } = {}) {
+    const cleanTarget = normalizeConversationId(targetCid);
+    const text = typeof promptText === "string" ? promptText.trim() : "";
+    if (!text) return { ok: false, reason: "empty-prompt" };
+
+    // Wait up to 2200ms for route & Quill editor readiness after SPA/tab switch
+    const deadline = Date.now() + 2200;
+    let editor = findPromptEditor();
+    while ((!editor || (cleanTarget && extractConversationId(location.href) !== cleanTarget)) && Date.now() < deadline) {
+      await sleepMs(90);
+      editor = findPromptEditor();
+    }
+    if (cleanTarget && extractConversationId(location.href) !== cleanTarget) {
+      return { ok: false, reason: "route-mismatch", currentCid: extractConversationId(location.href) };
+    }
+    if (evaluating || inFlightKeys.size > 0 || isActiveChatThreadStreaming() || collectPendingConfirmationCards().length > 0) {
+      return { ok: false, busy: true, reason: "task-busy" };
+    }
+    if (!editor) {
+      return { ok: false, reason: "editor-not-found" };
+    }
+
+    const wrote = writeMultilinePromptToGeminiComposer(editor, text);
+    if (!wrote) {
+      return { ok: false, reason: "write-failed" };
+    }
+
+    if (!autoSend) {
+      return {
+        ok: true,
+        mode: "drafted",
+        cid: extractConversationId(location.href),
+        charCount: text.length
+      };
+    }
+
+    let sendBtn = null;
+    for (let i = 0; i < 8; i++) {
+      sendBtn = findSendButton();
+      if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.("aria-disabled") !== "true") break;
+      sendBtn = null;
+      await sleepMs(80);
+    }
+    if (!sendBtn) {
+      return {
+        ok: true,
+        mode: "drafted-send-unavailable",
+        cid: extractConversationId(location.href),
+        charCount: text.length
+      };
+    }
+    if (isActiveChatThreadStreaming()) {
+      return { ok: false, busy: true, reason: "task-busy" };
+    }
+    triggerRealisticApprovalClick(sendBtn);
+    return {
+      ok: true,
+      mode: "sent",
+      cid: extractConversationId(location.href),
+      charCount: text.length
+    };
+  }
+
+  let activeHydrationWatchCleanup = null;
+  function scheduleHydrationTelemetry(targetCid, navId) {
+    if (!targetCid || !navId) return;
+    if (activeHydrationWatchCleanup) {
+      try { activeHydrationWatchCleanup(); } catch {}
+      activeHydrationWatchCleanup = null;
+    }
+    const startedAt = Date.now();
+    const reportIfHydrated = () => {
+      if (extractConversationId(location.href) !== targetCid) return false;
+      if (!hasRenderedTurnsInMain()) return false;
+      const hydrationMs = Math.max(0, Date.now() - startedAt);
+      void chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "smooth-hydration-metric",
+        navId,
+        id: targetCid,
+        url: location.href,
+        hydrationMs
+      }).catch(() => {});
+      return true;
+    };
+    if (reportIfHydrated()) return;
+
+    const root = document.querySelector("main, [role='main'], chat-window") || document.body;
+    if (!root) return;
+    let obs = null;
+    let timerId = null;
+    const cleanup = () => {
+      if (timerId !== null) clearTimeout(timerId);
+      timerId = null;
+      try { obs?.disconnect(); } catch {}
+      if (activeHydrationWatchCleanup === cleanup) {
+        activeHydrationWatchCleanup = null;
+      }
+    };
+    obs = new MutationObserver(() => {
+      if (extractConversationId(location.href) !== targetCid) {
+        cleanup();
+        return;
+      }
+      if (reportIfHydrated()) {
+        cleanup();
+      }
+    });
+    try {
+      obs.observe(root, { childList: true, subtree: true });
+    } catch {
+      return;
+    }
+    timerId = setTimeout(cleanup, 4500);
+    activeHydrationWatchCleanup = cleanup;
+  }
+
   const nonRepoOwners = new Set([
     "settings", "notifications", "marketplace", "explore", "orgs", "topics",
     "login", "signup", "issues", "pulls", "features", "pricing", "about",
@@ -2677,20 +2876,25 @@
         if (id) return { id, absUrl };
       } catch {}
     }
-    const attrId = (
+    const acctPrefix = location.pathname.match(/^(\/u\/\d+)\//)?.[1] || "";
+    const rawAttrId = (
       node.getAttribute("data-conversation-id") ||
       node.getAttribute("data-conv-id") ||
       ""
-    ).replace(/^c_/i, "").trim();
+    ).trim();
+    const attrId = rawAttrId.replace(/^c_(?=[0-9a-f]{12,32}$)/i, "");
     if (/^[0-9a-f]{12,32}$/i.test(attrId)) {
       const id = attrId.toLowerCase();
-      return { id, absUrl: new URL(`/app/${id}`, location.origin).href };
+      return { id, absUrl: new URL(`${acctPrefix}/app/${id}`, location.origin).href };
+    }
+    if (/^[A-Za-z0-9_-]{4,128}$/.test(attrId)) {
+      return { id: attrId, absUrl: new URL(`${acctPrefix}/app/${attrId}`, location.origin).href };
     }
     const jslog = node.getAttribute("jslog") || "";
     const m = jslog.match(/(?:^|[^A-Za-z0-9_])c_([0-9a-f]{12,32})(?:$|[^A-Za-z0-9_])/i);
     if (m) {
       const id = m[1].toLowerCase();
-      return { id, absUrl: new URL(`/app/${id}`, location.origin).href };
+      return { id, absUrl: new URL(`${acctPrefix}/app/${id}`, location.origin).href };
     }
     return { id: "", absUrl: "" };
   }
@@ -3595,9 +3799,10 @@
       }
     });
 
+    const spaBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || "";
     if (bridgeResult?.ok) {
       onUrlChanged();
-      return bridgeResult;
+      return { ...bridgeResult, spaBridgeVersionAttr: spaBridgeAttr };
     }
 
     // Isolated-world fallback if MAIN-world bridge timed out before replying
@@ -3685,16 +3890,14 @@
     if (!(target instanceof Element)) return;
     const navRoot = target.closest(sidebarNavSelector);
     if (!navRoot) return;
-    const a = target.closest(sidebarConvLinkSelector);
+    const a = target.closest(sidebarConvLinkSelector) || target.closest(sidebarConvItemSelector);
     if (!a || !navRoot.contains(a)) return;
     const innerControl = target.closest("button, [role='menu'], [role='menuitem']");
     if (innerControl && innerControl !== a) return;
-    const href = a.href || a.getAttribute("href") || "";
-    if (!href) return;
-    let absUrl = href;
-    try { absUrl = new URL(href, location.origin).href; } catch { return; }
-    const targetCid = extractConversationId(absUrl);
-    if (!targetCid) return;
+    const extracted = extractConversationIdFromSidebarNode(a);
+    const targetCid = extracted.id;
+    const absUrl = extracted.absUrl;
+    if (!targetCid || !absUrl) return;
     const currentCid = extractConversationId(location.href);
     if (targetCid === currentCid) return;
     const clickedTitleNode = a.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
@@ -3738,16 +3941,15 @@
   function findSidebarLinkById(cid) {
     const navRoot = resolveSidebarNavRoot();
     if (!navRoot) return null;
-    const links = navRoot.querySelectorAll(sidebarConvLinkSelector);
-    for (const a of links) {
-      const href = a.href || a.getAttribute("href") || "";
-      if (!href) continue;
-      try {
-        const absUrl = new URL(href, location.origin).href;
-        if (extractConversationId(absUrl) === cid) return a;
-      } catch {}
+    const candidates = navRoot.querySelectorAll(sidebarConvItemSelector);
+    let fallbackNode = null;
+    for (const node of candidates) {
+      const { id } = extractConversationIdFromSidebarNode(node);
+      if (id !== cid) continue;
+      if (node.tagName === "A") return node;
+      if (!fallbackNode) fallbackNode = node;
     }
-    return null;
+    return fallbackNode;
   }
 
   function findSidebarMenuToggleButton() {
@@ -4279,6 +4481,7 @@
       }
       if (event?.type === "wheel" && typeof event.deltaY === "number" && event.deltaY >= 0) return;
       cancelScheduledScrollToLatest();
+      if (activeHydrationWatchCleanup) { try { activeHydrationWatchCleanup(); } catch {} activeHydrationWatchCleanup = null; }
     };
     window.addEventListener("wheel", onUserScrollIntent, { passive: true, capture: true });
     window.addEventListener("touchmove", onUserScrollIntent, { passive: true, capture: true });
@@ -4446,13 +4649,40 @@
         expectedTitle: message.expectedTitle || "",
         verifyTimeoutMs: 550
       }).then((res) => {
-        if (res?.ok && message.scrollToBottom !== false) {
-          scheduleScrollChatToLatest(targetCid);
+        if (res?.ok) {
+          if (message.scrollToBottom !== false) {
+            scheduleScrollChatToLatest(targetCid);
+          }
+          if (message.navId && res.method !== "already-here") {
+            scheduleHydrationTelemetry(targetCid, String(message.navId));
+          }
         }
         respond(res || { ok: false, reason: "no-response" });
       }).catch((err) => {
         respond({ ok: false, reason: err?.message || "human-spa-error" });
       });
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "check-self-improve-busy") {
+      respond({
+        ok: true,
+        cid: extractConversationId(location.href),
+        busy: Boolean(
+          evaluating ||
+          inFlightKeys.size > 0 ||
+          isActiveChatThreadStreaming() ||
+          collectPendingConfirmationCards().length > 0
+        ),
+        hasEditor: Boolean(findPromptEditor())
+      });
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "inject-self-improve-report") {
+      void injectSelfImproveReportIntoComposer({
+        targetCid: message.id || message.targetCid || "",
+        promptText: message.promptText || "",
+        autoSend: message.autoSend === true
+      }).then(respond, (err) => respond({ ok: false, reason: err?.message || "inject-error" }));
       return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "scroll-to-latest") {

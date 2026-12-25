@@ -29,6 +29,17 @@ import {
   resolveGeminiProbeUrl,
   classifyGeminiProbeOutcome
 } from "./storage/patrol-throttle-utils.mjs";
+import {
+  SMOOTH_LOOP_MODES,
+  extractCleanConversationId,
+  normalizeSmoothTargetUrl,
+  normalizeSmoothLoopConfig,
+  appendTransitionSample,
+  attachHydrationToSample,
+  summarizeSmoothTelemetry,
+  evaluateGuardedAutoGate,
+  buildSmoothLoopReportPrompt
+} from "./storage/smooth-loop-utils.mjs";
 
 installAgyController();
 
@@ -94,6 +105,11 @@ const deletedConversationsKey = "geminiDeletedConversations";
 const notebookConversationsKey = "geminiNotebookConversations";
 const maxDeletedConversations = 500;
 const recentTabConversationIntents = new Map();
+const verifiedSpaBridgeTabs = new Map();
+const smoothLoopConfigKey = "geminiSmoothLoopConfigV1";
+const smoothTelemetryKey = "geminiSmoothTelemetryV1";
+const smoothLoopRuntimeLocalKey = "geminiSmoothLoopRuntimeV1";
+const smoothLoopSessionKey = "gemini-smooth-loop-session-v1";
 const mainBridgeScriptId = "gemini-main-page-bridge";
 const appRootContentScriptId = "gemini-app-root-content-sync";
 const scriptChannel = "command-approval-reloader";
@@ -110,6 +126,9 @@ const runtimeFiles = [
   "popup.js",
   "storage/text-search-utils.mjs",
   "storage/project-utils.mjs",
+  "storage/usage-meter-utils.mjs",
+  "storage/patrol-throttle-utils.mjs",
+  "storage/smooth-loop-utils.mjs",
   "storage/idb-store.mjs",
   "storage/sqlite-engine.mjs",
   "storage/db-worker.mjs",
@@ -514,6 +533,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 
 chrome.tabs.onRemoved.addListener((id) => {
+  verifiedSpaBridgeTabs.delete(id);
   if (id === patrolRuntime.patrolTabId) {
     patrolRuntime.patrolTabId = null;
     patrolRuntime.hibernated = false;
@@ -1686,34 +1706,95 @@ async function runPatrolTick() {
       schedulePatrolTick(2800);
       return;
     }
+    if (canLeaveRes?.streaming && smoothLoopConfig.targetConvId && currentCid === smoothLoopConfig.targetConvId) {
+      schedulePatrolTick(4500);
+      return;
+    }
     if (canLeaveRes?.streaming && chosen.tier > 1 && sinceNav < 16_000) {
       schedulePatrolTick(4000);
       return;
     }
 
     // Navigate via lightweight SPA router click first; fallback to tabs.update only if not in sidebar DOM
-    await injectPageBridgeIntoTab(patrolTab.id);
+    await ensureSmoothLoopHydrated();
+    const patrolNavStartedAt = Date.now();
+    let patrolBridgeReinjected = false;
+    if (verifiedSpaBridgeTabs.get(patrolTab.id) !== 3) {
+      await injectPageBridgeIntoTab(patrolTab.id);
+      patrolBridgeReinjected = true;
+    }
+    const patrolPrepMs = Math.max(0, Date.now() - patrolNavStartedAt);
     recordRecentSpaTransition(patrolTab.id, {
       targetCid: nextTarget.id,
       prevTitle: patrolTab.title || "",
       expectedTitle: nextTarget.title || ""
     });
-    const spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
+    let spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
       source: "gemini-auto-approval",
       type: "patrol-navigate",
       id: nextTarget.id,
       url: nextTarget.url
     }).catch(() => null);
+    if ((!spaRes || spaRes.reason === "bridge-timeout") && !patrolBridgeReinjected) {
+      await injectPageBridgeIntoTab(patrolTab.id);
+      patrolBridgeReinjected = true;
+      spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
+        source: "gemini-auto-approval",
+        type: "patrol-navigate",
+        id: nextTarget.id,
+        url: nextTarget.url
+      }).catch(() => null);
+    }
 
     let navCost = 1;
-    if (!spaRes?.ok) {
+    if (spaRes?.ok) {
+      if (spaRes.spaBridgeVersionAttr === "3" || typeof spaRes.routerSwitchMs === "number") {
+        verifiedSpaBridgeTabs.set(patrolTab.id, 3);
+      }
+      const rMs = typeof spaRes.routerSwitchMs === "number" ? spaRes.routerSwitchMs : Math.max(0, Date.now() - patrolNavStartedAt - patrolPrepMs);
+      recordSmoothTransitionSample({
+        navId: crypto.randomUUID(),
+        at: Date.now(),
+        source: "patrol",
+        method: spaRes.method || "spa-link",
+        surface: spaRes.surface || "app",
+        inSidebarDom: Boolean(spaRes.inSidebarDom),
+        bridgeReinjected: patrolBridgeReinjected,
+        reconcileAsync: true,
+        fullReload: false,
+        ipcPrepMs: patrolPrepMs,
+        routerSwitchMs: rMs,
+        totalSwitchMs: patrolPrepMs + rMs,
+        domSchema: spaRes.domSchema || "",
+        matchedSchema: spaRes.matchedSchema || "",
+        routerCaps: spaRes.routerCaps
+      });
+    } else {
+      verifiedSpaBridgeTabs.delete(patrolTab.id);
       const fullNavBudget = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now, tier: chosen.tier, cost: 2 });
       if (!fullNavBudget.allowed && chosen.tier > 1) {
         schedulePatrolTick(fullNavBudget.retryAfterMs);
         return;
       }
       navCost = 2;
+      const rStart = Date.now();
       await chrome.tabs.update(patrolTab.id, { url: nextTarget.url, active: false }).catch(() => {});
+      recordSmoothTransitionSample({
+        navId: crypto.randomUUID(),
+        at: Date.now(),
+        source: "patrol",
+        method: "tabs-update-reload",
+        surface: spaRes?.surface || "app",
+        inSidebarDom: Boolean(spaRes?.inSidebarDom),
+        bridgeReinjected: patrolBridgeReinjected,
+        reconcileAsync: true,
+        fullReload: true,
+        ipcPrepMs: patrolPrepMs,
+        routerSwitchMs: (Number(spaRes?.routerSwitchMs) || 0) + Math.max(0, Date.now() - rStart),
+        domSchema: spaRes?.domSchema || "",
+        matchedSchema: spaRes?.matchedSchema || "",
+        routerCaps: spaRes?.routerCaps
+      });
     }
 
     const finishedAt = Date.now();
@@ -1855,8 +1936,290 @@ function scheduleScrollToLatestForTab(tabId, cid = "", url = "", delays = [0]) {
   }
 }
 
+let smoothLoopHydrated = false;
+let smoothLoopHydratePromise = null;
+let smoothLoopConfig = normalizeSmoothLoopConfig({});
+let smoothTelemetrySamples = [];
+let smoothLoopRuntime = {
+  lastDispatchAt: 0,
+  lastDispatchMode: "",
+  lastAutoDispatchAt: 0,
+  sessionAutoDispatchCount: 0,
+  dispatchedFingerprints: []
+};
+let smoothTelemetryPersistTimer = null;
+let guardedAutoCheckTimer = null;
+let guardedAutoDispatchInFlight = false;
+
+async function ensureSmoothLoopHydrated() {
+  if (smoothLoopHydrated) return;
+  if (smoothLoopHydratePromise) {
+    await smoothLoopHydratePromise;
+    return;
+  }
+  smoothLoopHydratePromise = (async () => {
+    try {
+      const [localData, sessionData] = await Promise.all([
+        chrome.storage.local.get([smoothLoopConfigKey, smoothTelemetryKey, smoothLoopRuntimeLocalKey]).catch(() => ({})),
+        chrome.storage.session?.get ? chrome.storage.session.get(smoothLoopSessionKey).catch(() => ({})) : Promise.resolve({})
+      ]);
+      smoothLoopConfig = normalizeSmoothLoopConfig(localData?.[smoothLoopConfigKey] || {});
+      if (Array.isArray(localData?.[smoothTelemetryKey])) {
+        smoothTelemetrySamples = localData[smoothTelemetryKey].slice(-60);
+      }
+      const rtLocal = localData?.[smoothLoopRuntimeLocalKey] && typeof localData[smoothLoopRuntimeLocalKey] === "object"
+        ? localData[smoothLoopRuntimeLocalKey]
+        : {};
+      const rtSession = sessionData?.[smoothLoopSessionKey] && typeof sessionData[smoothLoopSessionKey] === "object"
+        ? sessionData[smoothLoopSessionKey]
+        : {};
+      smoothLoopRuntime = {
+        lastDispatchAt: Number(rtLocal.lastDispatchAt) || 0,
+        lastDispatchMode: typeof rtLocal.lastDispatchMode === "string" ? rtLocal.lastDispatchMode : "",
+        lastAutoDispatchAt: Number(rtLocal.lastAutoDispatchAt) || 0,
+        sessionAutoDispatchCount: Number(rtSession.sessionAutoDispatchCount) || 0,
+        dispatchedFingerprints: Array.isArray(rtLocal.dispatchedFingerprints)
+          ? rtLocal.dispatchedFingerprints.filter((x) => typeof x === "string").slice(-30)
+          : []
+      };
+    } catch {}
+    smoothLoopHydrated = true;
+  })();
+  try {
+    await smoothLoopHydratePromise;
+  } finally {
+    smoothLoopHydratePromise = null;
+  }
+}
+
+function schedulePersistSmoothTelemetry() {
+  if (smoothTelemetryPersistTimer !== null) return;
+  smoothTelemetryPersistTimer = setTimeout(() => {
+    smoothTelemetryPersistTimer = null;
+    void chrome.storage.local.set({ [smoothTelemetryKey]: smoothTelemetrySamples }).catch(() => {});
+  }, 350);
+}
+
+async function persistSmoothLoopRuntime() {
+  await Promise.all([
+    chrome.storage.local.set({
+      [smoothLoopRuntimeLocalKey]: {
+        lastDispatchAt: smoothLoopRuntime.lastDispatchAt,
+        lastDispatchMode: smoothLoopRuntime.lastDispatchMode,
+        lastAutoDispatchAt: smoothLoopRuntime.lastAutoDispatchAt,
+        dispatchedFingerprints: smoothLoopRuntime.dispatchedFingerprints.slice(-30)
+      }
+    }).catch(() => {}),
+    chrome.storage.session?.set
+      ? chrome.storage.session.set({
+          [smoothLoopSessionKey]: {
+            sessionAutoDispatchCount: smoothLoopRuntime.sessionAutoDispatchCount
+          }
+        }).catch(() => {})
+      : Promise.resolve()
+  ]);
+}
+
+function getSmoothLoopStateSnapshot() {
+  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion);
+  return {
+    config: smoothLoopConfig,
+    summary,
+    reportPreview: buildSmoothLoopReportPrompt(summary, smoothLoopConfig),
+    runtime: {
+      lastDispatchAt: smoothLoopRuntime.lastDispatchAt,
+      lastDispatchMode: smoothLoopRuntime.lastDispatchMode,
+      lastAutoDispatchAt: smoothLoopRuntime.lastAutoDispatchAt,
+      sessionAutoDispatchCount: smoothLoopRuntime.sessionAutoDispatchCount,
+      dispatchedFingerprints: smoothLoopRuntime.dispatchedFingerprints.slice(-10)
+    }
+  };
+}
+
+function recordSmoothTransitionSample(rawSample) {
+  smoothTelemetrySamples = appendTransitionSample(smoothTelemetrySamples, rawSample, installedVersion);
+  schedulePersistSmoothTelemetry();
+  if (rawSample?.source === "human" && smoothLoopConfig.mode === "auto" && smoothLoopConfig.targetConvId) {
+    scheduleGuardedAutoLoopCheck(2400);
+  }
+}
+
+function recordSmoothHydrationSample(navId, hydrationMs) {
+  const updated = attachHydrationToSample(smoothTelemetrySamples, navId, hydrationMs);
+  if (updated !== smoothTelemetrySamples) {
+    smoothTelemetrySamples = updated;
+    schedulePersistSmoothTelemetry();
+  }
+}
+
+function scheduleGuardedAutoLoopCheck(delayMs = 2400) {
+  if (guardedAutoCheckTimer !== null) clearTimeout(guardedAutoCheckTimer);
+  guardedAutoCheckTimer = setTimeout(() => {
+    guardedAutoCheckTimer = null;
+    void maybeRunGuardedAutoSmoothDispatch().catch(() => {});
+  }, Math.max(400, delayMs));
+}
+
+async function maybeRunGuardedAutoSmoothDispatch() {
+  if (guardedAutoDispatchInFlight) return;
+  await ensureSmoothLoopHydrated();
+  if (smoothLoopConfig.mode !== "auto" || !smoothLoopConfig.targetConvId) return;
+  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion);
+  const preGate = evaluateGuardedAutoGate({
+    config: smoothLoopConfig,
+    summary,
+    runtimeState: smoothLoopRuntime,
+    activeStreamingOnTarget: false,
+    now: Date.now()
+  });
+  if (!preGate.allowed) return;
+  await dispatchSmoothLoopReport({ autoSend: true, triggerSource: "auto" });
+}
+
+async function waitForTabLoadComplete(tabId, timeoutMs = 6000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return null;
+    if (tab.status === "complete" && !tab.discarded) return tab;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return await chrome.tabs.get(tabId).catch(() => null);
+}
+
+async function dispatchSmoothLoopReport({ autoSend = false, triggerSource = "manual" } = {}) {
+  await ensureSmoothLoopHydrated();
+  const cfg = smoothLoopConfig;
+  if (!cfg.targetConvId) {
+    if (triggerSource === "manual") {
+      throw new Error("改善先タスクの会話 ID または URL を設定してください。");
+    }
+    return { ok: false, reason: "missing-target-task" };
+  }
+
+  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion);
+  const promptText = buildSmoothLoopReportPrompt(summary, cfg);
+
+  if (triggerSource === "auto") {
+    if (guardedAutoDispatchInFlight) return { ok: false, skipped: true, reason: "in-flight" };
+    guardedAutoDispatchInFlight = true;
+  }
+
+  try {
+    let targetTab = null;
+    if (triggerSource === "manual") {
+      targetTab = await focusConversationInSingleTabSlot({
+        id: cfg.targetConvId,
+        url: cfg.targetUrl
+      });
+    } else {
+      const allTabs = await chrome.tabs.query({});
+      targetTab = allTabs.find((t) =>
+        !t.discarded &&
+        t.id !== patrolRuntime.patrolTabId &&
+        extractConversationId(t.url || t.pendingUrl || "") === cfg.targetConvId
+      ) || allTabs.find((t) =>
+        !t.discarded &&
+        extractConversationId(t.url || t.pendingUrl || "") === cfg.targetConvId
+      ) || null;
+
+      if (targetTab?.id !== undefined) {
+        const busyCheck = await chrome.tabs.sendMessage(targetTab.id, {
+          source: "gemini-auto-approval",
+          type: "check-self-improve-busy"
+        }).catch(() => null);
+        const gate = evaluateGuardedAutoGate({
+          config: cfg,
+          summary,
+          runtimeState: smoothLoopRuntime,
+          activeStreamingOnTarget: Boolean(busyCheck?.busy),
+          now: Date.now()
+        });
+        if (!gate.allowed) {
+          return { ok: false, skipped: true, reason: gate.reason };
+        }
+      } else {
+        const gate = evaluateGuardedAutoGate({
+          config: cfg,
+          summary,
+          runtimeState: smoothLoopRuntime,
+          activeStreamingOnTarget: false,
+          now: Date.now()
+        });
+        if (!gate.allowed) {
+          return { ok: false, skipped: true, reason: gate.reason };
+        }
+        targetTab = await chrome.tabs.create({
+          url: cfg.targetUrl,
+          active: false,
+          pinned: false
+        }).catch(() => null);
+      }
+    }
+
+    if (!targetTab?.id) {
+      return { ok: false, reason: "target-tab-unavailable", reportText: promptText };
+    }
+
+    await waitForTabLoadComplete(targetTab.id, 6500);
+    if (verifiedSpaBridgeTabs.get(targetTab.id) !== 3) {
+      await injectPageBridgeIntoTab(targetTab.id);
+    }
+
+    let injectRes = await chrome.tabs.sendMessage(targetTab.id, {
+      source: "gemini-auto-approval",
+      type: "inject-self-improve-report",
+      id: cfg.targetConvId,
+      promptText,
+      autoSend: autoSend === true
+    }).catch(() => null);
+
+    if (!injectRes) {
+      await chrome.scripting.executeScript({ target: { tabId: targetTab.id }, files: ["content.js"] }).catch(() => {});
+      injectRes = await chrome.tabs.sendMessage(targetTab.id, {
+        source: "gemini-auto-approval",
+        type: "inject-self-improve-report",
+        id: cfg.targetConvId,
+        promptText,
+        autoSend: autoSend === true
+      }).catch(() => null);
+    }
+
+    if (injectRes?.ok) {
+      const now = Date.now();
+      smoothLoopRuntime.lastDispatchAt = now;
+      smoothLoopRuntime.lastDispatchMode = triggerSource + ":" + (injectRes.mode || (autoSend ? "sent" : "drafted"));
+      if (triggerSource === "auto" && injectRes.mode === "sent" && summary.issueFingerprint) {
+        smoothLoopRuntime.lastAutoDispatchAt = now;
+        smoothLoopRuntime.sessionAutoDispatchCount += 1;
+        if (!smoothLoopRuntime.dispatchedFingerprints.includes(summary.issueFingerprint)) {
+          smoothLoopRuntime.dispatchedFingerprints.push(summary.issueFingerprint);
+        }
+      }
+      await persistSmoothLoopRuntime();
+      broadcastRealtimeSync("smooth_loop_dispatched", {
+        mode: injectRes.mode,
+        triggerSource,
+        targetConvId: cfg.targetConvId
+      });
+    }
+
+    return {
+      ...(injectRes || { ok: false, reason: "content-unreachable" }),
+      targetConvId: cfg.targetConvId,
+      reportText: promptText
+    };
+  } finally {
+    if (triggerSource === "auto") {
+      guardedAutoDispatchInFlight = false;
+    }
+  }
+}
+
 async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "" } = {}) {
+  const clickQueuedAt = Date.now();
   return enqueueTabEnsure(async () => {
+    await ensureSmoothLoopHydrated();
     suppressActivatedReconcileUntil = Date.now() + 1200;
     const [config, sidebarCatalog, allTabs, lastFocusedWin] = await Promise.all([
       getAutoApprovalConfig(),
@@ -1903,6 +2266,8 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
       )
     );
 
+    let usedAsyncReconcile = false;
+
     if (canReuseHumanTabViaSpa && candidateHumanTab) {
       if (isPatrolMode && candidatePrevCid && candidatePrevCid !== cid && isTargetWatching(config, candidatePrevCid)) {
         markConversationHotForPatrol(candidatePrevCid, false);
@@ -1914,25 +2279,95 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
       let needsDelayedScroll = false;
       if (candidatePrevCid !== cid) {
         const expectedTitle = resolveKnownConversationTitle(cid, config, sidebarCatalog);
-        await injectPageBridgeIntoTab(candidateHumanTab.id);
+        const navId = crypto.randomUUID();
+        let bridgeReinjected = false;
+        if (verifiedSpaBridgeTabs.get(candidateHumanTab.id) !== 3) {
+          await injectPageBridgeIntoTab(candidateHumanTab.id);
+          bridgeReinjected = true;
+        }
+        const ipcPrepMs = Math.max(0, Date.now() - clickQueuedAt);
         recordRecentSpaTransition(candidateHumanTab.id, {
           targetCid: cid,
           prevTitle: candidateHumanTab.title || "",
           expectedTitle
         });
-        const spaRes = cid
+        let spaRes = cid
           ? await chrome.tabs.sendMessage(candidateHumanTab.id, {
               source: "gemini-auto-approval",
               type: "human-spa-navigate",
+              navId,
               id: cid,
               url: targetUrl,
               expectedTitle,
               scrollToBottom: true
             }).catch(() => null)
           : null;
-        if (!spaRes?.ok) {
+
+        if ((!spaRes || spaRes.reason === "bridge-timeout") && !bridgeReinjected && cid) {
+          await injectPageBridgeIntoTab(candidateHumanTab.id);
+          bridgeReinjected = true;
+          spaRes = await chrome.tabs.sendMessage(candidateHumanTab.id, {
+            source: "gemini-auto-approval",
+            type: "human-spa-navigate",
+            navId,
+            id: cid,
+            url: targetUrl,
+            expectedTitle,
+            scrollToBottom: true
+          }).catch(() => null);
+        }
+
+        if (spaRes?.ok) {
+          if (spaRes.spaBridgeVersionAttr === "3" || typeof spaRes.routerSwitchMs === "number") {
+            verifiedSpaBridgeTabs.set(candidateHumanTab.id, 3);
+          }
+          if (cid) {
+            const routerSwitchMs = typeof spaRes.routerSwitchMs === "number"
+              ? spaRes.routerSwitchMs
+              : Math.max(0, Date.now() - clickQueuedAt - ipcPrepMs);
+            recordSmoothTransitionSample({
+              navId,
+              at: Date.now(),
+              source: "human",
+              method: spaRes.method || "spa-link",
+              surface: spaRes.surface || "app",
+              inSidebarDom: Boolean(spaRes.inSidebarDom),
+              bridgeReinjected,
+              reconcileAsync: true,
+              fullReload: false,
+              ipcPrepMs,
+              routerSwitchMs,
+              totalSwitchMs: ipcPrepMs + routerSwitchMs,
+              domSchema: spaRes.domSchema || "",
+              matchedSchema: spaRes.matchedSchema || "",
+              routerCaps: spaRes.routerCaps
+            });
+          }
+        } else {
+          verifiedSpaBridgeTabs.delete(candidateHumanTab.id);
+          const reloadStart = Date.now();
           await chrome.tabs.update(candidateHumanTab.id, { url: targetUrl, active: true }).catch(() => {});
           needsDelayedScroll = true;
+          if (cid) {
+            const routerSwitchMs = (Number(spaRes?.routerSwitchMs) || 0) + Math.max(0, Date.now() - reloadStart);
+            recordSmoothTransitionSample({
+              navId,
+              at: Date.now(),
+              source: "human",
+              method: "tabs-update-reload",
+              surface: spaRes?.surface || "app",
+              inSidebarDom: Boolean(spaRes?.inSidebarDom),
+              bridgeReinjected,
+              reconcileAsync: true,
+              fullReload: true,
+              ipcPrepMs,
+              routerSwitchMs,
+              totalSwitchMs: ipcPrepMs + routerSwitchMs,
+              domSchema: spaRes?.domSchema || "",
+              matchedSchema: spaRes?.matchedSchema || "",
+              routerCaps: spaRes?.routerCaps
+            });
+          }
         }
       } else if (cid) {
         scheduleScrollToLatestForTab(candidateHumanTab.id, cid, targetUrl, [0]);
@@ -1944,6 +2379,7 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
         scheduleScrollToLatestForTab(candidateHumanTab.id, cid, targetUrl, [650, 1500, 2600]);
       }
       targetTab = candidateHumanTab;
+      usedAsyncReconcile = true;
     } else {
       if (targetTab?.id !== undefined && targetTab.id === patrolRuntime.patrolTabId && isPatrolMode) {
         patrolRuntime.patrolTabId = null;
@@ -1953,7 +2389,6 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
       }
 
       if (targetTab?.id !== undefined) {
-        // 案A: 折りたたみグループ内のタブをアクティブ化する前にグループ外へ出して、グループ展開ちらつきを防ぐ
         if (typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
           if (singleTabFocus) {
             await chrome.tabs.ungroup(targetTab.id).catch(() => {});
@@ -1961,15 +2396,31 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
             await chrome.tabGroups.update(targetTab.groupId, { collapsed: false }).catch(() => {});
           }
         }
+        const ipcPrepMs = Math.max(0, Date.now() - clickQueuedAt);
+        const actStart = Date.now();
         const activated = await chrome.tabs.update(targetTab.id, { active: true }).catch(() => null);
         const reloaded = Boolean(activated?.discarded || targetTab.discarded);
         if (reloaded) {
+          verifiedSpaBridgeTabs.delete(targetTab.id);
           await chrome.tabs.reload(targetTab.id).catch(() => {});
         }
         if (targetTab.windowId != null) {
           await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
         }
         if (cid) {
+          const routerSwitchMs = Math.max(0, Date.now() - actStart);
+          recordSmoothTransitionSample({
+            navId: crypto.randomUUID(),
+            at: Date.now(),
+            source: "human",
+            method: reloaded ? "tabs-update-reload" : "tab-activate",
+            fullReload: reloaded,
+            bridgeReinjected: false,
+            reconcileAsync: false,
+            ipcPrepMs,
+            routerSwitchMs,
+            totalSwitchMs: ipcPrepMs + routerSwitchMs
+          });
           scheduleScrollToLatestForTab(targetTab.id, cid, targetUrl, reloaded ? [700, 1600, 2800] : [0, 350]);
         }
       } else {
@@ -1977,9 +2428,9 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
         try {
           const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
           if (win?.id != null) targetWindowId = win.id;
-        } catch {
-          // fallback to default window
-        }
+        } catch {}
+        const ipcPrepMs = Math.max(0, Date.now() - clickQueuedAt);
+        const createStart = Date.now();
         const createOpts = { url: targetUrl, active: true };
         if (targetWindowId != null) createOpts.windowId = targetWindowId;
         targetTab = await chrome.tabs.create(createOpts).catch(() => null);
@@ -1987,6 +2438,19 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
           await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
         }
         if (targetTab?.id !== undefined && cid) {
+          const routerSwitchMs = Math.max(0, Date.now() - createStart);
+          recordSmoothTransitionSample({
+            navId: crypto.randomUUID(),
+            at: Date.now(),
+            source: "human",
+            method: "tab-create",
+            fullReload: false,
+            bridgeReinjected: false,
+            reconcileAsync: false,
+            ipcPrepMs,
+            routerSwitchMs,
+            totalSwitchMs: ipcPrepMs + routerSwitchMs
+          });
           scheduleScrollToLatestForTab(targetTab.id, cid, targetUrl, [700, 1600, 2800]);
         }
       }
@@ -1995,7 +2459,11 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
     if (targetTab?.id !== undefined && cid) {
       recentTabConversationIntents.set(targetTab.id, { cid, at: Date.now() });
     }
-    await reconcileWatchedTabsAndGroupsInternal(config);
+    if (usedAsyncReconcile) {
+      void reconcileWatchedTabsAndGroupsInternal(config).catch(() => {});
+    } else {
+      await reconcileWatchedTabsAndGroupsInternal(config);
+    }
     if (targetTab?.id !== undefined && cid && isTargetWatching(config, cid)) {
       schedulePostOpenHeartbeats(targetTab.id);
     }
@@ -3877,7 +4345,7 @@ function computeUsageStats(history, config) {
 }
 
 async function autoApprovalPanelState(options = {}) {
-  await ensurePatrolRuntimeHydrated();
+  await Promise.all([ensurePatrolRuntimeHydrated(), ensureSmoothLoopHydrated()]);
   void backfillServerStartTimesOnce();
   const includeLegacyBodies = options.includeLegacyBodies === true;
   const targetWindowId = Number.isInteger(options.windowId) && options.windowId >= 0 ? options.windowId : null;
@@ -4044,7 +4512,8 @@ async function autoApprovalPanelState(options = {}) {
     sidebarCatalog,
     projects,
     deletedConversations,
-    notebookConversations
+    notebookConversations,
+    smoothLoop: getSmoothLoopStateSnapshot()
   };
 }
 
@@ -4052,7 +4521,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
 
   if (message?.source === "gemini-auto-approval-content") {
-    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "human-left-conversation", "rpc-observed", "rpc-anomaly", "wake-watched-tabs", "conversation-deleted", "notebook-membership"]);
+    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "human-left-conversation", "rpc-observed", "rpc-anomaly", "wake-watched-tabs", "conversation-deleted", "notebook-membership", "smooth-hydration-metric"]);
     const trusted = appLevelTypes.has(message.type)
       ? isTrustedGeminiAppSender(sender, message.url)
       : isTrustedGeminiTaskSender(sender, message.url);
@@ -4183,6 +4652,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (!message.isTurbo) {
           broadcastSoundCue("pending");
         }
+        return { ok: true };
+      }
+      if (message.type === "smooth-hydration-metric") {
+        await ensureSmoothLoopHydrated();
+        recordSmoothHydrationSample(String(message.navId || ""), message.hydrationMs);
         return { ok: true };
       }
       if (message.type === "wake-watched-tabs") {
@@ -4784,6 +5258,71 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         }).catch(() => ({ opened: false }));
         return { ...(await autoApprovalPanelState(stateOpts)), usageModalOpened: Boolean(res?.opened) };
       }
+      if (message.type === "set-smooth-loop-config") {
+        await ensureSmoothLoopHydrated();
+        const nextPatch = {};
+        if (typeof message.mode === "string" && SMOOTH_LOOP_MODES.has(message.mode)) {
+          nextPatch.mode = message.mode;
+        }
+        if ("targetInput" in message) {
+          const raw = String(message.targetInput || "").trim();
+          if (!raw) {
+            nextPatch.targetConvId = "";
+            nextPatch.targetUrl = "";
+          } else {
+            const parsedCid = extractCleanConversationId(raw);
+            if (!parsedCid) {
+              throw new Error("有効な Gemini タスクの会話 ID または URL を入力してください。");
+            }
+            nextPatch.targetConvId = parsedCid;
+            nextPatch.targetUrl = normalizeSmoothTargetUrl(raw, parsedCid);
+          }
+        }
+        smoothLoopConfig = normalizeSmoothLoopConfig({ ...smoothLoopConfig, ...nextPatch });
+        await chrome.storage.local.set({ [smoothLoopConfigKey]: smoothLoopConfig });
+        return await autoApprovalPanelState(stateOpts);
+      }
+      if (message.type === "bind-current-self-improve-task") {
+        await ensureSmoothLoopHydrated();
+        let rawIdOrUrl = String(message.id || message.url || "").trim();
+        if (!rawIdOrUrl) {
+          const currentPanel = await autoApprovalPanelState(stateOpts);
+          rawIdOrUrl = currentPanel.activeTab?.url || currentPanel.activeTab?.id || "";
+        }
+        const parsedCid = extractCleanConversationId(rawIdOrUrl);
+        if (!parsedCid) {
+          throw new Error("現在開いている Gemini 会話タブが見つかりません。対象の Gemini タスクを開いた状態で押してください。");
+        }
+        smoothLoopConfig = normalizeSmoothLoopConfig({
+          ...smoothLoopConfig,
+          targetConvId: parsedCid,
+          targetUrl: normalizeSmoothTargetUrl(rawIdOrUrl, parsedCid)
+        });
+        await chrome.storage.local.set({ [smoothLoopConfigKey]: smoothLoopConfig });
+        return await autoApprovalPanelState(stateOpts);
+      }
+      if (message.type === "dispatch-smooth-loop-report") {
+        const dispatchResult = await dispatchSmoothLoopReport({
+          autoSend: message.autoSend === true,
+          triggerSource: "manual"
+        });
+        return {
+          ...(await autoApprovalPanelState(stateOpts)),
+          smoothDispatchResult: dispatchResult
+        };
+      }
+      if (message.type === "reset-smooth-telemetry") {
+        await ensureSmoothLoopHydrated();
+        smoothTelemetrySamples = [];
+        smoothLoopRuntime.dispatchedFingerprints = [];
+        smoothLoopRuntime.sessionAutoDispatchCount = 0;
+        smoothLoopRuntime.lastAutoDispatchAt = 0;
+        await Promise.all([
+          chrome.storage.local.set({ [smoothTelemetryKey]: [] }).catch(() => {}),
+          persistSmoothLoopRuntime()
+        ]);
+        return await autoApprovalPanelState(stateOpts);
+      }
       throw new Error("未対応の操作です。");
     };
     void run().then(respond, (error) => respond({ error: error.message }));
@@ -4820,6 +5359,9 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const becameDiscarded = changeInfo.discarded === true;
+  if (changeInfo.status === "loading" || becameDiscarded) {
+    verifiedSpaBridgeTabs.delete(tabId);
+  }
   const tabUrlNow = tab?.url || tab?.pendingUrl || "";
   const geminiTitleChanged = Boolean(changeInfo.title) && isGeminiTaskUrl(tabUrlNow);
   const relevantChange = Boolean(changeInfo.url) ||
