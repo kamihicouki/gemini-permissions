@@ -114,15 +114,17 @@
 
   let isPatrolWorkerTab = false;
   let patrolHibernating = false;
+  let smoothLoopBackgroundBridgeHold = false;
   let bypassSidebarInterceptUntil = 0;
 
   function emitBridgeWakeup() {
+    if (typeof window.dispatchEvent !== "function" || typeof CustomEvent !== "function") return;
     window.dispatchEvent(new CustomEvent(gravityWakeupEventName));
     window.dispatchEvent(new CustomEvent(wakeupEventName));
   }
 
   function syncPageBridgeState(sendWakeup = false) {
-    const active = !patrolHibernating && (isTargetConversation() || isPatrolWorkerTab);
+    const active = smoothLoopBackgroundBridgeHold || (!patrolHibernating && (isTargetConversation() || isPatrolWorkerTab));
     if (document.documentElement) {
       document.documentElement.setAttribute(gravityActiveAttr, active ? "true" : "false");
       document.documentElement.setAttribute(activeAttr, active ? "true" : "false");
@@ -477,7 +479,7 @@
       return true;
     }
     // v4.19.7: 裏タブ / パトロールタブでは content-visibility: auto 等により checkVisibility() が false を返す場合があるため、computedStyle で明示的非表示のみ除外して救済
-    if ((document.visibilityState !== "visible" || isPatrolWorkerTab) && typeof getComputedStyle === "function") {
+    if ((document.visibilityState !== "visible" || isPatrolWorkerTab || smoothLoopBackgroundBridgeHold) && typeof getComputedStyle === "function") {
       try {
         const cs = getComputedStyle(button);
         if (cs && cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse" && cs.opacity !== "0") {
@@ -1709,6 +1711,24 @@
     return { resetAt: target.getTime(), resetLabel: `${hh}:${mm}` };
   }
 
+  function isPromptEditorAvailable(el) {
+    if (!el || el.isConnected === false) return false;
+    if (el.closest?.("[hidden], [inert], [aria-disabled='true']")) return false;
+    if (typeof el.checkVisibility === "function" && el.checkVisibility({ visibilityProperty: true, opacityProperty: false })) {
+      return true;
+    }
+    // v4.19.8: 裏タブ / バックグラウンド自律ループ実行時は checkVisibility() が false を返すため computedStyle で救済
+    if ((document.visibilityState !== "visible" || isPatrolWorkerTab || smoothLoopBackgroundBridgeHold) && typeof getComputedStyle === "function") {
+      try {
+        const cs = getComputedStyle(el);
+        if (cs && cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse") {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
   function findPromptEditor() {
     const selectors = [
       "rich-textarea [contenteditable='true']",
@@ -1719,7 +1739,7 @@
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
-      if (el && el.checkVisibility({ visibilityProperty: true, opacityProperty: false })) {
+      if (isPromptEditorAvailable(el)) {
         return el;
       }
     }
@@ -2357,6 +2377,9 @@
     for (let i = 0; i < 20; i++) {
       sendBtn = findSendButton();
       if (sendBtn) break;
+      if (document.visibilityState !== "visible" && i % 2 === 0) {
+        emitBridgeWakeup();
+      }
       await sleepMs(80);
     }
 
@@ -2410,10 +2433,22 @@
     const text = typeof promptText === "string" ? promptText.trim() : "";
     if (!text) return { ok: false, reason: "empty-prompt" };
 
-    // Wait up to 2200ms for route & Quill editor readiness after SPA/tab switch
-    const deadline = Date.now() + 2200;
+    // v4.19.8: バックグラウンドタブでの自律ループ実行時は page-bridge の rAF/visibility 擬装を一時有効化
+    const shouldHoldBridge = document.visibilityState !== "visible" || triggerSource === "auto";
+    if (shouldHoldBridge) {
+      smoothLoopBackgroundBridgeHold = true;
+      syncPageBridgeState(true);
+    }
+    try {
+    // Wait for route & Quill editor readiness (extended in background tabs where Angular hydrates slower)
+    const deadline = Date.now() + (document.visibilityState !== "visible" ? 4500 : 2200);
     let editor = findPromptEditor();
+    let waitTicks = 0;
     while ((!editor || (cleanTarget && extractConversationId(location.href) !== cleanTarget)) && Date.now() < deadline) {
+      if (shouldHoldBridge && waitTicks % 3 === 0) {
+        emitBridgeWakeup();
+      }
+      waitTicks += 1;
       await sleepMs(90);
       editor = findPromptEditor();
     }
@@ -2523,6 +2558,12 @@
       charCount: finalText.length,
       modelSwitch: modelSwitchResult
     };
+    } finally {
+      if (shouldHoldBridge) {
+        smoothLoopBackgroundBridgeHold = false;
+        syncPageBridgeState(false);
+      }
+    }
   }
 
   function captureRenderedTurnsSignature() {
@@ -3300,18 +3341,32 @@
   const fallbackSidebarRootSelector = "nav, [role='navigation']";
   const sidebarNavSelector = `${dedicatedSidebarRootSelector}, ${fallbackSidebarRootSelector}`;
 
+  let cachedSidebarNavRoot = null;
   function resolveSidebarNavRoot() {
+    if (cachedSidebarNavRoot && cachedSidebarNavRoot.isConnected) {
+      return cachedSidebarNavRoot;
+    }
     const convHintSel = "a[href*='/app/'], [data-test-id='conversation'], .conversations-container, .conversation-items-container";
     const dedicated = Array.from(document.querySelectorAll(dedicatedSidebarRootSelector));
     for (const el of dedicated) {
-      if (el.querySelector(convHintSel)) return el;
+      if (el.querySelector(convHintSel)) {
+        cachedSidebarNavRoot = el;
+        return el;
+      }
     }
-    if (dedicated.length > 0) return dedicated[0];
+    if (dedicated.length > 0) {
+      cachedSidebarNavRoot = dedicated[0];
+      return dedicated[0];
+    }
     const fallbacks = Array.from(document.querySelectorAll(fallbackSidebarRootSelector));
     for (const el of fallbacks) {
-      if (el.querySelector(convHintSel)) return el;
+      if (el.querySelector(convHintSel)) {
+        cachedSidebarNavRoot = el;
+        return el;
+      }
     }
-    return fallbacks[0] || null;
+    cachedSidebarNavRoot = fallbacks[0] || null;
+    return cachedSidebarNavRoot;
   }
 
   function extractConversationIdFromSidebarNode(node) {
@@ -4330,6 +4385,39 @@
     return true;
   }
 
+  // v4.19.8: Event-driven Navigation API (currententrychange) waiter eliminates polling lag and premature Lane 2 duplicate clicks
+  function waitForConversationUrlMatch(cid, maxWaitMs = 180) {
+    if (extractConversationId(location.href) === cid) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let settled = false;
+      const timers = [];
+      const navApi = typeof window.navigation === "object" && window.navigation && typeof window.navigation.addEventListener === "function"
+        ? window.navigation
+        : null;
+      const done = (matched) => {
+        if (settled) return;
+        settled = true;
+        for (const tid of timers) clearTimeout(tid);
+        if (navApi) {
+          try { navApi.removeEventListener("currententrychange", onNavChange); } catch {}
+        }
+        resolve(matched);
+      };
+      const check = () => {
+        if (extractConversationId(location.href) === cid) done(true);
+      };
+      const onNavChange = () => check();
+      if (navApi) {
+        try { navApi.addEventListener("currententrychange", onNavChange); } catch {}
+      }
+      queueMicrotask(check);
+      for (const stepMs of [4, 14, 32, 65, 110]) {
+        if (stepMs < maxWaitMs) timers.push(setTimeout(check, stepMs));
+      }
+      timers.push(setTimeout(() => done(extractConversationId(location.href) === cid), Math.max(20, maxWaitMs)));
+    });
+  }
+
   async function performInPageSpaNavigation({
     targetId = "",
     targetUrl = "",
@@ -4351,35 +4439,35 @@
 
     // FAST LANE 1 (0ms IPC / 0 postMessage / 0 executeScript): Direct Isolated-World DOM click on rendered sidebar item
     const directNode = findSidebarLinkById(cid);
-    const structureSnap = probeContentLiveStructure(directNode);
     if (directNode) {
       try {
+        // Click FIRST before building telemetry metadata so Angular router starts immediately
         dispatchFastSpaClick(directNode);
         if (extractConversationId(location.href) !== cid && directNode.tagName !== "A" && typeof directNode.querySelector === "function") {
           const inner = directNode.querySelector("a[href], [role='link'], [role='button'], .conversation-title, [data-test-id*='title']");
           if (inner && inner !== directNode) dispatchFastSpaClick(inner);
         }
-        for (const waitMs of [0, 4, 10, 22]) {
-          if (waitMs > 0) await sleepMs(waitMs);
-          if (extractConversationId(location.href) === cid) {
-            const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
-            if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
-            setTimeout(() => {
-              onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: true });
-            }, 0);
-            return {
-              ok: true,
-              method: "spa-link",
-              href: location.href,
-              routerSwitchMs,
-              inSidebarDom: true,
-              spaBridgeVersionAttr: spaBridgeAttr || "3",
-              ...structureSnap
-            };
-          }
+        const matched = extractConversationId(location.href) === cid ? true : await waitForConversationUrlMatch(cid, 180);
+        if (matched) {
+          const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
+          const structureSnap = probeContentLiveStructure(directNode);
+          if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
+          setTimeout(() => {
+            onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: true });
+          }, 0);
+          return {
+            ok: true,
+            method: "spa-link",
+            href: location.href,
+            routerSwitchMs,
+            inSidebarDom: true,
+            spaBridgeVersionAttr: spaBridgeAttr || "3",
+            ...structureSnap
+          };
         }
       } catch {}
     }
+    const structureSnap = probeContentLiveStructure(directNode);
 
     // FAST LANE 1.5 (Off-DOM conversations #122+): Transient synthetic <a href> click inside sidebar root for delegated Wiz/Angular router
     if (!directNode && !replaceHistory && typeof document.createElement === "function") {
@@ -4608,8 +4696,8 @@
     const roots = navRoot ? [navRoot, document] : [document];
     const safeCid = typeof cid === "string" && /^[A-Za-z0-9_-]{4,128}$/.test(cid) ? cid : "";
     if (safeCid) {
-      const directSel = [
-        `a[href*="/app/${safeCid}"]`,
+      const primarySel = `a[href*="/app/${safeCid}"]`;
+      const secondarySel = [
         `a[href*="/${safeCid}"]`,
         `[data-conversation-id="${safeCid}"]`,
         `[data-conv-id="${safeCid}"]`,
@@ -4618,7 +4706,7 @@
       for (const root of roots) {
         if (!root || typeof root.querySelector !== "function") continue;
         try {
-          const direct = root.querySelector(directSel);
+          const direct = root.querySelector(primarySel) || root.querySelector(secondarySel);
           if (direct) {
             if (root === document && direct.closest?.("main, [role='main'], chat-window, input-area-v2, .input-area-container")) {
               // skip main-body links
@@ -5349,15 +5437,15 @@
         expectedTitle: message.expectedTitle || "",
         verifyTimeoutMs: 550
       }).then((res) => {
+        respond(res || { ok: false, reason: "no-response" });
         if (res?.ok) {
-          if (message.scrollToBottom !== false) {
-            scheduleScrollChatToLatest(targetCid);
-          }
           if (message.navId && res.method !== "already-here") {
             scheduleHydrationTelemetry(targetCid, String(message.navId), preNavTurnSig);
           }
+          if (message.scrollToBottom !== false) {
+            setTimeout(() => scheduleScrollChatToLatest(targetCid), 0);
+          }
         }
-        respond(res || { ok: false, reason: "no-response" });
       }).catch((err) => {
         respond({ ok: false, reason: err?.message || "human-spa-error" });
       });

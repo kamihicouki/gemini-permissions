@@ -2055,13 +2055,16 @@ async function ensureSmoothLoopHydrated() {
 
 async function syncSmoothLoopPeriodicAlarm() {
   if (!chrome.alarms?.create || !chrome.alarms?.clear) return;
+  // v4.19.8: mode === "auto" なら intervalMinutes === 0 でも 3 分間隔のバックグラウンド自律チェックを維持
   const shouldSchedule = (
     smoothLoopConfig.mode === "auto" &&
-    Boolean(smoothLoopConfig.targetConvId) &&
-    Number(smoothLoopConfig.intervalMinutes) > 0
+    Boolean(smoothLoopConfig.targetConvId)
   );
   if (shouldSchedule) {
-    const period = Math.max(5, Math.min(1440, Math.round(Number(smoothLoopConfig.intervalMinutes))));
+    const rawInterval = Number(smoothLoopConfig.intervalMinutes);
+    const period = rawInterval > 0
+      ? Math.max(5, Math.min(1440, Math.round(rawInterval)))
+      : 3;
     await chrome.alarms.create(smoothLoopPeriodicAlarm, { periodInMinutes: period }).catch(() => {});
   } else {
     await chrome.alarms.clear(smoothLoopPeriodicAlarm).catch(() => {});
@@ -2165,8 +2168,12 @@ function recordSmoothTransitionSample(rawSample) {
     smoothTelemetrySamples = attachHydrationToSample(smoothTelemetrySamples, navId, earlyHydrationMs);
   }
   schedulePersistSmoothTelemetry();
-  if (rawSample?.source === "human" && smoothLoopConfig.mode === "auto" && smoothLoopConfig.targetConvId) {
-    scheduleGuardedAutoLoopCheck(2400);
+  if (smoothLoopConfig.mode === "auto" && smoothLoopConfig.targetConvId) {
+    if (rawSample?.source === "human") {
+      scheduleGuardedAutoLoopCheck(2400, "auto");
+    } else if (rawSample?.source === "patrol" && guardedAutoCheckTimer === null) {
+      scheduleGuardedAutoLoopCheck(3200, "background");
+    }
   }
 }
 
@@ -2227,7 +2234,7 @@ async function waitForTabLoadComplete(tabId, timeoutMs = 6000) {
 }
 
 function isAutonomousTriggerSource(triggerSource) {
-  return triggerSource === "auto" || triggerSource === "periodic" || triggerSource === "post-reload";
+  return triggerSource === "auto" || triggerSource === "periodic" || triggerSource === "post-reload" || triggerSource === "background";
 }
 
 function dispatchSmoothLoopReport(options = {}) {
@@ -2309,11 +2316,22 @@ async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSourc
         if (!gate.allowed) {
           return { ok: false, skipped: true, reason: gate.reason };
         }
-        targetTab = await chrome.tabs.create({
-          url: cfg.targetUrl,
-          active: false,
-          pinned: false
-        }).catch(() => null);
+        // v4.19.8: メモリ節約で破棄(discarded)された対象タブがあれば重複生成せずリロード復帰させる
+        const discardedTarget = allTabs.find((t) =>
+          t.discarded &&
+          t.id !== patrolRuntime.patrolTabId &&
+          extractConversationId(t.url || t.pendingUrl || "") === capturedTargetCid
+        ) || null;
+        if (discardedTarget?.id !== undefined) {
+          await chrome.tabs.reload(discardedTarget.id).catch(() => {});
+          targetTab = discardedTarget;
+        } else {
+          targetTab = await chrome.tabs.create({
+            url: cfg.targetUrl,
+            active: false,
+            pinned: false
+          }).catch(() => null);
+        }
       }
     }
 
@@ -2325,8 +2343,9 @@ async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSourc
     if (!isAutoStillAuthorized()) {
       return { ok: false, skipped: true, reason: "auto-disabled-during-wait" };
     }
-    if (verifiedSpaBridgeTabs.get(targetTab.id) !== 3) {
-      await injectPageBridgeIntoTab(targetTab.id);
+    const isBackgroundTarget = targetTab.active === false;
+    if (isBackgroundTarget || verifiedSpaBridgeTabs.get(targetTab.id) !== 3) {
+      await injectPageBridgeIntoTab(targetTab.id, 1200, { force: isBackgroundTarget });
     }
     if (!isAutoStillAuthorized()) {
       return { ok: false, skipped: true, reason: "auto-disabled-during-wait" };
@@ -2351,6 +2370,14 @@ async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSourc
         return { ok: false, skipped: true, reason: "auto-disabled-during-wait" };
       }
       injectRes = await chrome.tabs.sendMessage(targetTab.id, injectPayload).catch(() => null);
+    }
+    // v4.19.8: 新規/復帰バックグラウンドタブで Angular Quill の初期化が遅れた場合は 1 回だけ再試行
+    if (isAutoTrigger && injectRes && !injectRes.ok && (injectRes.reason === "editor-not-found" || injectRes.reason === "route-mismatch")) {
+      await new Promise((r) => setTimeout(r, 1500));
+      if (!isAutoStillAuthorized()) {
+        return { ok: false, skipped: true, reason: "auto-disabled-during-wait" };
+      }
+      injectRes = await chrome.tabs.sendMessage(targetTab.id, injectPayload).catch(() => injectRes);
     }
 
     if (injectRes?.ok) {
@@ -2828,6 +2855,12 @@ async function runWatchHeartbeat() {
     }
     await deliverAutoApprovalToTab(tab, config, "heartbeat");
   }));
+
+  // v4.19.8: バックグラウンド常駐ハートビートでも自律ループの条件・リトライを自動評価
+  await ensureSmoothLoopHydrated().catch(() => {});
+  if (smoothLoopConfig.mode === "auto" && smoothLoopConfig.targetConvId) {
+    void maybeRunGuardedAutoSmoothDispatch({ triggerSource: "background" }).catch(() => {});
+  }
 }
 
 async function recordRecoveryReload(tabUrl, reason, detail) {

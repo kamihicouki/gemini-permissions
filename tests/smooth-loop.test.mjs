@@ -551,8 +551,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.7");
-  assert.equal(pkg.version, "4.19.7");
+  assert.equal(manifest.version, "4.19.8");
+  assert.equal(pkg.version, "4.19.8");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -1374,6 +1374,7 @@ test("v4.19.6: O(1) direct CSS sidebar lookup & deferred onUrlChanged avoid 881-
 
   class FakeEl {
     constructor() {
+      this.isConnected = true;
       this.classList = { contains: () => false, add: () => {}, remove: () => {} };
       this.style = {};
     }
@@ -1481,7 +1482,7 @@ test("v4.19.6: O(1) direct CSS sidebar lookup & deferred onUrlChanged avoid 881-
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.7" }),
+        getManifest: () => ({ version: "4.19.8" }),
         sendMessage: async () => ({ ok: true }),
         onMessage: { addListener: (fn) => { onMessageListener = fn; } }
       },
@@ -1650,7 +1651,7 @@ test("v4.19.7: rescues background-tab content-visibility:auto buttons, skips sid
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.7" }),
+        getManifest: () => ({ version: "4.19.8" }),
         sendMessage: async (msg) => {
           if (msg?.type === "claim") return { granted: true };
           return { ok: true };
@@ -1685,4 +1686,331 @@ test("v4.19.7: rescues background-tab content-visibility:auto buttons, skips sid
   } finally {
     sandbox.__geminiCommandApproval?.dispose?.();
   }
+});
+
+
+test("v4.19.8: waitForConversationUrlMatch resolves immediately on Navigation API currententrychange (>36ms async Angular route) without Lane 2 postMessage fallback", async () => {
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  assert.match(contentSrc, /waitForConversationUrlMatch/);
+  assert.match(contentSrc, /cachedSidebarNavRoot/);
+
+  let onMessageListener = null;
+  let currentHref = "https://gemini.google.com/app/1111aaaa2222bbbb";
+  let navListeners = [];
+  let postMessageCount = 0;
+
+  class FakeEl {
+    constructor(tag = "DIV") {
+      this.tagName = tag;
+      this.nodeType = 1;
+      this.isConnected = true;
+      this.classList = { contains: () => false, add: () => {}, remove: () => {} };
+      this.style = {};
+    }
+    checkVisibility() { return true; }
+    closest() { return null; }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    getAttribute() { return null; }
+    setAttribute() {}
+    removeAttribute() {}
+    hasAttribute() { return false; }
+  }
+
+  const targetAnchor = Object.assign(new FakeEl("A"), {
+    href: "https://gemini.google.com/app/3333cccc4444dddd",
+    textContent: "Async Angular Route Task",
+    getAttribute: (k) => k === "href" ? "/app/3333cccc4444dddd" : (k === "jslog" ? '["c_3333cccc4444dddd"]' : null),
+    hasAttribute: (k) => k === "href" || k === "jslog",
+    dispatchEvent(ev) {
+      if (ev?.type === "click") {
+        // Simulate Angular router taking 50ms (> old 36ms Fast Lane 1 timeout!) and firing Navigation API currententrychange
+        setTimeout(() => {
+          currentHref = "https://gemini.google.com/app/3333cccc4444dddd";
+          for (const fn of [...navListeners]) fn({ type: "currententrychange" });
+        }, 50);
+      }
+      return true;
+    }
+  });
+
+  const navRoot = Object.assign(new FakeEl("NAV"), {
+    querySelector(sel) {
+      if (typeof sel === "string" && sel.includes("3333cccc4444dddd")) return targetAnchor;
+      return null;
+    },
+    querySelectorAll: () => [targetAnchor]
+  });
+
+  const documentObj = {
+    visibilityState: "visible",
+    title: "Gemini",
+    getElementById: () => null,
+    head: { appendChild: () => {} },
+    createElement: (tag) => new FakeEl(String(tag).toUpperCase()),
+    body: { querySelectorAll: () => [], querySelector: () => null, contains: () => true, appendChild: () => {} },
+    documentElement: { querySelectorAll: () => [], setAttribute: () => {}, removeAttribute: () => {}, getAttribute: () => "3" },
+    querySelector: (sel) => (typeof sel === "string" && sel.includes("3333cccc4444dddd")) ? targetAnchor : null,
+    querySelectorAll: (sel) => (typeof sel === "string" && (sel.includes("nav") || sel.includes("sidenav"))) ? [navRoot] : [targetAnchor],
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+
+  const sandbox = {
+    console,
+    crypto: { randomUUID: () => "uuid-v4198" },
+    Element: FakeEl,
+    HTMLElement: FakeEl,
+    Node: FakeEl,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    queueMicrotask,
+    Promise,
+    Date,
+    Math,
+    URL,
+    performance: { now: () => Date.now() },
+    Event: class Event { constructor(t) { this.type = t; } },
+    MouseEvent: class MouseEvent { constructor(t, init = {}) { this.type = t; Object.assign(this, init); } },
+    MutationObserver: class MutationObserver { observe() {} disconnect() {} },
+    document: documentObj,
+    location: {
+      get href() { return currentHref; },
+      get pathname() { return new URL(currentHref).pathname; },
+      origin: "https://gemini.google.com"
+    },
+    navigation: {
+      addEventListener(type, fn) { if (type === "currententrychange") navListeners.push(fn); },
+      removeEventListener(type, fn) { navListeners = navListeners.filter((f) => f !== fn); }
+    },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    postMessage: (msg) => { if (msg?.type === "spa-navigate") postMessageCount += 1; },
+    chrome: {
+      runtime: {
+        id: "test-ext",
+        getManifest: () => ({ version: "4.19.8" }),
+        sendMessage: async () => ({ ok: true }),
+        onMessage: { addListener: (fn) => { onMessageListener = fn; } }
+      },
+      storage: {
+        local: { get: async () => ({}), set: async () => {} },
+        onChanged: { addListener: () => {} }
+      }
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(contentSrc, sandbox);
+
+  try {
+    const res = await new Promise((resolve) => onMessageListener({
+      source: "gemini-auto-approval",
+      type: "human-spa-navigate",
+      navId: "nav_v4198_1",
+      id: "3333cccc4444dddd",
+      url: "https://gemini.google.com/app/3333cccc4444dddd",
+      expectedTitle: "Async Angular Route Task"
+    }, { id: "test-ext" }, resolve));
+
+    assert.equal(res.ok, true);
+    assert.equal(res.method, "spa-link");
+    assert.equal(postMessageCount, 0, "Expected 0 Lane 2 postMessage duplicate-click fallbacks when Angular finishes in 50ms");
+    assert.ok(res.routerSwitchMs >= 40 && res.routerSwitchMs < 110, `Expected routerSwitchMs near 50ms, got ${res.routerSwitchMs}ms`);
+    assert.equal(navListeners.length, 0, "Expected currententrychange listener to be cleaned up");
+    await new Promise((r) => setTimeout(r, 25));
+  } finally {
+    sandbox.__geminiCommandApproval?.dispose?.();
+  }
+});
+
+test("v4.19.8: autonomous loop runs in background tabs (hidden composer/send rescue, temporary bridge hold, patrol-only fallback, and background alarm/heartbeat wiring)", async () => {
+  // 1. Patrol-only background telemetry triggers Guarded Auto when humanCount === 0
+  let patrolSamples = [];
+  for (let i = 0; i < 4; i++) {
+    patrolSamples = appendTransitionSample(patrolSamples, {
+      navId: `bg_patrol_${i}`,
+      version: "4.19.8",
+      source: "patrol",
+      method: "spa-link",
+      inSidebarDom: true,
+      ipcPrepMs: 2,
+      routerSwitchMs: 185,
+      totalSwitchMs: 187,
+      domSchema: "a[href*=/app/][jslog*=c_]"
+    }, "4.19.8");
+  }
+  const bgSummary = summarizeSmoothTelemetry(patrolSamples, "4.19.8", { stopTargetP50Ms: 120 });
+  assert.equal(bgSummary.sampleCount, 0);
+  assert.equal(bgSummary.patrolSampleCount, 4);
+  assert.equal(bgSummary.patrolFallbackEvaluated, true);
+  assert.equal(bgSummary.needsImprovement, true);
+  assert.ok(bgSummary.triggers.includes("switch_latency_high"));
+
+  const bgGate = evaluateGuardedAutoGate({
+    config: { mode: "auto", targetConvId: "9c2319e1a847a109", minSamplesForAuto: 3 },
+    summary: bgSummary,
+    runtimeState: { dispatchedFingerprints: [], lastAutoDispatchAt: 0, sessionAutoDispatchCount: 0 }
+  });
+  assert.equal(bgGate.allowed, true);
+
+  // 2. Background tab (visibilityState === "hidden", checkVisibility() === false) composer & send rescue + temporary bridge hold
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const bgSrc = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  assert.match(bgSrc, /triggerSource === "background"/);
+  assert.match(bgSrc, /maybeRunGuardedAutoSmoothDispatch\(\{ triggerSource: "background" \}\)/);
+  assert.match(bgSrc, /discardedTarget/);
+  assert.match(bgSrc, /period = rawInterval > 0/);
+
+  let onMessageListener = null;
+  const docAttrs = new Map();
+  let bridgeHeldDuringSend = false;
+  let editorText = "";
+
+  const sendBtn = {
+    tagName: "BUTTON",
+    nodeType: 1,
+    isConnected: true,
+    disabled: false,
+    classList: { contains: (c) => c === "send-button", add: () => {}, remove: () => {} },
+    getAttribute: (k) => (k === "aria-label" ? "プロンプトを送信" : null),
+    matches: () => false,
+    closest: () => null,
+    querySelector: () => null,
+    checkVisibility: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+    dispatchEvent(ev) {
+      if (ev?.type === "click") {
+        bridgeHeldDuringSend = docAttrs.get("data-gemini-gravity-active") === "true";
+        editorText = "";
+      }
+      return true;
+    },
+    click() {
+      bridgeHeldDuringSend = docAttrs.get("data-gemini-gravity-active") === "true";
+      editorText = "";
+    }
+  };
+
+  const editorEl = {
+    tagName: "DIV",
+    nodeType: 1,
+    isConnected: true,
+    classList: { contains: (c) => c === "ql-editor", add: () => {}, remove: () => {} },
+    get innerText() { return editorText; },
+    set innerText(v) { editorText = String(v || ""); },
+    get textContent() { return editorText; },
+    set textContent(v) { editorText = String(v || ""); },
+    getAttribute: () => null,
+    closest: () => null,
+    checkVisibility: () => false,
+    focus() {},
+    replaceChildren(...nodes) {
+      editorText = nodes.map((n) => n?.textContent || "").join("\n");
+    },
+    dispatchEvent() { return true; }
+  };
+
+  const documentObj = {
+    visibilityState: "hidden",
+    hidden: true,
+    getElementById: () => null,
+    documentElement: {
+      setAttribute: (k, v) => docAttrs.set(k, String(v)),
+      getAttribute: (k) => docAttrs.get(k) || null
+    },
+    body: {
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    createElement(tag) {
+      const el = { tagName: tag.toUpperCase(), textContent: "", children: [], appendChild(c) { this.children.push(c); this.textContent += c.textContent || ""; } };
+      return el;
+    },
+    querySelector(sel) {
+      if (sel.includes("ql-editor") || sel.includes("rich-textarea")) return editorEl;
+      if (sel.includes("input-area")) return { querySelectorAll: () => [sendBtn] };
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes("send-button")) return [sendBtn];
+      return [];
+    },
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  const sandbox = {
+    console,
+    crypto: webcrypto,
+    Element: class Element {},
+    HTMLElement: class HTMLElement {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Promise,
+    Date,
+    Math,
+    URL,
+    Event: class Event { constructor(t) { this.type = t; } },
+    CustomEvent: class CustomEvent { constructor(t, init) { this.type = t; this.detail = init?.detail; } },
+    InputEvent: class InputEvent { constructor(t, init) { this.type = t; Object.assign(this, init || {}); } },
+    MouseEvent: class MouseEvent { constructor(t, init) { this.type = t; Object.assign(this, init || {}); } },
+    PointerEvent: class PointerEvent { constructor(t, init) { this.type = t; Object.assign(this, init || {}); } },
+    KeyboardEvent: class KeyboardEvent { constructor(t, init) { this.type = t; Object.assign(this, init || {}); } },
+    MutationObserver: class MutationObserver { observe() {} disconnect() {} },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    location: { href: "https://gemini.google.com/app/9c2319e1a847a109", pathname: "/app/9c2319e1a847a109", origin: "https://gemini.google.com" },
+    document: documentObj,
+    window: {
+      location: { href: "https://gemini.google.com/app/9c2319e1a847a109", pathname: "/app/9c2319e1a847a109", origin: "https://gemini.google.com" },
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+      postMessage() {}
+    },
+    chrome: {
+      runtime: {
+        id: "test-ext-id",
+        getManifest: () => ({ version: "4.19.8" }),
+        onMessage: { addListener: (fn) => { onMessageListener = fn; } },
+        sendMessage: async () => ({ ok: true })
+      },
+      storage: {
+        local: { get: async () => ({}), set: async () => {} },
+        onChanged: { addListener() {} }
+      }
+    }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window.document = documentObj;
+  sandbox.window.getComputedStyle = sandbox.getComputedStyle;
+
+  vm.runInNewContext(contentSrc, sandbox, { filename: "content.js" });
+  assert.equal(typeof onMessageListener, "function");
+
+  const res = await new Promise((resolve) => {
+    onMessageListener(
+      {
+        source: "gemini-auto-approval",
+        type: "inject-self-improve-report",
+        id: "9c2319e1a847a109",
+        promptText: "[GG-SMOOTH-REPORT v1] background auto dispatch test",
+        autoSend: true,
+        triggerSource: "auto",
+        preserveExistingDraft: true
+      },
+      { id: "test-ext-id" },
+      resolve
+    );
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.mode, "sent");
+  assert.equal(bridgeHeldDuringSend, true, "page-bridge must be held active during background auto-send");
+  assert.equal(docAttrs.get("data-gemini-gravity-active"), "false", "page-bridge hold must be released after background auto-send");
 });

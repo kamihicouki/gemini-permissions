@@ -382,28 +382,31 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "", config = 
   }
 
   // Evaluate improvement triggers once >= 3 samples exist on current version
+  // v4.19.8: 裏稼働のみ（人間クリック 0〜2 件）でも patrol サンプルが 3 件以上あればバックグラウンド自律評価を許可
+  const patrolFallbackEvaluated = currentMetrics.sampleCount < 3 && patrolMetrics.sampleCount >= 3;
+  const evalMetrics = patrolFallbackEvaluated ? patrolMetrics : currentMetrics;
   const triggers = [];
-  if (currentMetrics.sampleCount >= 3) {
-    if (currentMetrics.fullReloadCount > 0) {
+  if (evalMetrics.sampleCount >= 3) {
+    if (evalMetrics.fullReloadCount > 0) {
       triggers.push("full_reload_detected");
     }
     if (
-      currentMetrics.inDomSampleCount >= 2 &&
-      currentMetrics.inDomTier1HitRate !== null &&
-      currentMetrics.inDomTier1HitRate < SMOOTH_LOOP_DEFAULTS.targetTier1Rate
+      evalMetrics.inDomSampleCount >= 2 &&
+      evalMetrics.inDomTier1HitRate !== null &&
+      evalMetrics.inDomTier1HitRate < SMOOTH_LOOP_DEFAULTS.targetTier1Rate
     ) {
       triggers.push("in_dom_tier1_miss");
     } else if (
-      currentMetrics.navSampleCount >= 2 &&
-      currentMetrics.tier1Rate !== null &&
-      currentMetrics.tier1Rate < SMOOTH_LOOP_DEFAULTS.targetTier1Rate &&
-      (currentMetrics.p50SwitchMs ?? 0) > 90
+      evalMetrics.navSampleCount >= 2 &&
+      evalMetrics.tier1Rate !== null &&
+      evalMetrics.tier1Rate < SMOOTH_LOOP_DEFAULTS.targetTier1Rate &&
+      (evalMetrics.p50SwitchMs ?? 0) > 90
     ) {
       triggers.push("off_dom_router_fallback");
     }
     if (
-      (currentMetrics.p50SwitchMs !== null && currentMetrics.p50SwitchMs > targetP50Ms) ||
-      (currentMetrics.p95SwitchMs !== null && currentMetrics.p95SwitchMs > targetP95Ms)
+      (evalMetrics.p50SwitchMs !== null && evalMetrics.p50SwitchMs > targetP50Ms) ||
+      (evalMetrics.p95SwitchMs !== null && evalMetrics.p95SwitchMs > targetP95Ms)
     ) {
       triggers.push("switch_latency_high");
     }
@@ -420,6 +423,7 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "", config = 
     ...currentMetrics,
     patrolSampleCount: patrolMetrics.sampleCount,
     patrolSpaSuccessRate: patrolMetrics.spaSuccessRate,
+    patrolFallbackEvaluated,
     observedSchemas,
     observedSurfaces: Array.from(surfaceSet),
     latestRouterCaps,
@@ -447,7 +451,10 @@ export function evaluateGuardedAutoGate({
   if (!summary || !summary.needsImprovement || !summary.issueFingerprint) {
     return { allowed: false, reason: "healthy-no-trigger" };
   }
-  if ((summary.sampleCount || 0) < cfg.minSamplesForAuto) {
+  const effectiveSamples = summary.patrolFallbackEvaluated
+    ? Math.max(summary.sampleCount || 0, summary.patrolSampleCount || 0)
+    : (summary.sampleCount || 0);
+  if (effectiveSamples < cfg.minSamplesForAuto) {
     return { allowed: false, reason: "insufficient-samples" };
   }
   if (activeStreamingOnTarget) {
