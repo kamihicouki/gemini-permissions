@@ -17,7 +17,7 @@ export const SMOOTH_LOOP_DEFAULTS = Object.freeze({
   minSamplesForAuto: 3,
   cooldownMs: 30 * 60 * 1000,
   maxSessionAutoDispatches: 3,
-  maxStoredSamples: 80,
+  maxStoredSamples: 120,
   targetTier1Rate: 0.8,
   targetP50SwitchMs: 120,
   targetP95SwitchMs: 320

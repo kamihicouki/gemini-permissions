@@ -283,6 +283,40 @@
       return true;
     }
 
+    // v4.19.12: Event-driven Navigation API (currententrychange) waiter avoids background-tab setTimeout throttling tails
+    function waitForCidNavigation(targetCid, maxWaitMs = 90) {
+      if (extractCidFromPath(location.pathname) === targetCid) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        let settled = false;
+        const timers = [];
+        const navApi = typeof window.navigation === "object" && window.navigation && typeof window.navigation.addEventListener === "function"
+          ? window.navigation
+          : null;
+        const done = (matched) => {
+          if (settled) return;
+          settled = true;
+          for (const tid of timers) clearTimeout(tid);
+          if (navApi) {
+            try { navApi.removeEventListener("currententrychange", onNavChange); } catch {}
+          }
+          resolve(matched);
+        };
+        const check = () => {
+          if (extractCidFromPath(location.pathname) === targetCid) done(true);
+        };
+        const onNavChange = () => check();
+        if (navApi) {
+          try { navApi.addEventListener("currententrychange", onNavChange); } catch {}
+        }
+        if (typeof queueMicrotask === "function") queueMicrotask(check);
+        else check();
+        for (const stepMs of [4, 14, 32, 65]) {
+          if (stepMs < maxWaitMs) timers.push(setTimeout(check, stepMs));
+        }
+        timers.push(setTimeout(() => done(extractCidFromPath(location.pathname) === targetCid), Math.max(12, maxWaitMs)));
+      });
+    }
+
     async function trySidebarAnchorSpaClick(targetCid, preMatched = undefined) {
       const targetNode = preMatched !== undefined ? preMatched : findMatchingSidebarTarget(targetCid);
       if (!targetNode) return { clicked: false, matchedNode: null };
@@ -294,8 +328,7 @@
       if (extractCidFromPath(location.pathname) === targetCid) {
         return { clicked: true, matchedNode: targetNode };
       }
-      await sleepMs(10);
-      if (extractCidFromPath(location.pathname) === targetCid) {
+      if (await waitForCidNavigation(targetCid, 18)) {
         return { clicked: true, matchedNode: targetNode };
       }
       if (typeof targetNode.tagName === "string" && targetNode.tagName.toUpperCase() !== "A" && typeof targetNode.querySelector === "function") {
@@ -307,13 +340,9 @@
           }
         }
       }
-      await sleepMs(18);
-      if (extractCidFromPath(location.pathname) === targetCid) {
-        return { clicked: true, matchedNode: targetNode };
-      }
-      await sleepMs(42);
+      const matchedAfter = await waitForCidNavigation(targetCid, 60);
       return {
-        clicked: extractCidFromPath(location.pathname) === targetCid,
+        clicked: matchedAfter,
         matchedNode: targetNode
       };
     }
@@ -324,12 +353,24 @@
         let timerId = null;
         let domObs = null;
         let perfObs = null;
+        const navApi = typeof window.navigation === "object" && window.navigation && typeof window.navigation.addEventListener === "function"
+          ? window.navigation
+          : null;
+        const onNavEntry = () => {
+          if (extractCidFromPath(location.pathname) === targetCid) finish(true, "nav-api");
+        };
+        if (navApi) {
+          try { navApi.addEventListener("currententrychange", onNavEntry); } catch {}
+        }
 
         const finish = (reacted, signal) => {
           if (settled) return;
           settled = true;
           if (timerId !== null) clearTimeout(timerId);
           rpcListeners.delete(onRpc);
+          if (navApi) {
+            try { navApi.removeEventListener("currententrychange", onNavEntry); } catch {}
+          }
           try { domObs?.disconnect(); } catch {}
           try { perfObs?.disconnect(); } catch {}
           resolve({ reacted, signal });
@@ -431,8 +472,7 @@
         } catch {}
       }
       if (extractCidFromPath(location.pathname) === targetCid) return true;
-      await sleepMs(12);
-      return extractCidFromPath(location.pathname) === targetCid;
+      return waitForCidNavigation(targetCid, 36);
     }
 
     async function navigateSpa({

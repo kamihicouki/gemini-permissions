@@ -4521,6 +4521,24 @@
       }
     }
 
+    // v4.19.12: Re-check URL before Lane 2 postMessage in case Fast Lane 1/1.5 committed during probe/microtask
+    if (extractConversationId(location.href) === cid) {
+      const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
+      if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
+      setTimeout(() => {
+        onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: Boolean(directNode) });
+      }, 0);
+      return {
+        ok: true,
+        method: directNode ? "spa-link" : "spa-synthetic-link",
+        href: location.href,
+        routerSwitchMs,
+        inSidebarDom: Boolean(directNode),
+        spaBridgeVersionAttr: spaBridgeAttr || "3",
+        ...structureSnap
+      };
+    }
+
     // LANE 2: MAIN-world page-bridge.js History pushState/replaceState + PopStateEvent
     const requestId = crypto.randomUUID();
     const effectiveVerifyMs = Math.max(180, Math.min(600, Number(verifyTimeoutMs) || 420));
