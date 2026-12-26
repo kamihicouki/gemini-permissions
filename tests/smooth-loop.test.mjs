@@ -327,6 +327,8 @@ test("v4.19.2: content.js injects multiline [GG-SMOOTH-REPORT v1] into Quill .ql
       textContent: "",
       disabled: false,
       isConnected: true,
+      checkVisibility: () => true,
+      isConnected: true,
       matches: () => false,
       get firstChild() { return this.children[0] || null; },
       appendChild(child) {
@@ -382,8 +384,15 @@ test("v4.19.2: content.js injects multiline [GG-SMOOTH-REPORT v1] into Quill .ql
 
   const qlEditor = makeNode("DIV");
   const sendBtn = makeNode("BUTTON");
+  sendBtn.click = () => {
+    sendBtnClicks += 1;
+    qlEditor.replaceChildren();
+  };
   sendBtn.dispatchEvent = (ev) => {
-    if (ev.type === "click") sendBtnClicks += 1;
+    if (ev.type === "click") {
+      sendBtnClicks += 1;
+      qlEditor.replaceChildren();
+    }
     return true;
   };
   const stopBtn = makeNode("BUTTON");
@@ -542,8 +551,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.4");
-  assert.equal(pkg.version, "4.19.4");
+  assert.equal(manifest.version, "4.19.5");
+  assert.equal(pkg.version, "4.19.5");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -701,6 +710,17 @@ test("v4.19.3: hidden .stop-icon inside idle send-button and floating Neon toast
   const qlEditor = makeEl("DIV", ["ql-editor", "ql-blank"], { contenteditable: "true" });
   // Idle Gemini Web send button with permanently mounted hidden .stop-icon child!
   const idleSendBtn = makeEl("BUTTON", ["send-button"], { "aria-label": "プロンプトを送信" });
+  idleSendBtn.click = () => {
+    sendBtnClicks += 1;
+    qlEditor.replaceChildren();
+  };
+  idleSendBtn.dispatchEvent = (ev) => {
+    if (ev.type === "click") {
+      sendBtnClicks += 1;
+      qlEditor.replaceChildren();
+    }
+    return true;
+  };
   const hiddenStopIcon = makeEl("DIV", ["stop-icon", "hidden"]);
   const zeroOpacityStopIcon = makeEl("DIV", ["stop-icon"], { "data-zero-opacity": "1" });
   idleSendBtn.appendChild(hiddenStopIcon);
@@ -932,6 +952,8 @@ test("v4.19.4: content.js executes Fast Lane 1 direct sidebar <a> click and Fast
       getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
       setAttribute: (k, v) => attrMap.set(k, String(v)),
       hasAttribute: (k) => attrMap.has(k),
+      isConnected: true,
+      checkVisibility: () => true,
       matches: () => false,
       closest: () => null,
       querySelector: () => null,
@@ -1073,4 +1095,268 @@ test("v4.19.4: content.js executes Fast Lane 1 direct sidebar <a> click and Fast
   assert.ok(elapsed2 < 80, `Expected Fast Lane 1.5 < 80ms, got ${elapsed2}ms`);
 
   sandbox.__geminiCommandApproval?.dispose?.();
+});
+
+
+test("v4.19.5: normalizeSmoothLoopConfig, stopTargetP50Ms convergence, maxCyclesPerDay cap, and loopControl report payload", () => {
+  const cfg = normalizeSmoothLoopConfig({
+    mode: "auto",
+    targetUrl: "https://gemini.google.com/app/9c2319e1a847a109",
+    autoSendEnabled: true,
+    preferredModel: "Pro",
+    intervalMinutes: 30,
+    autoResumeAfterReload: true,
+    stopTargetP50Ms: 250,
+    maxCyclesPerDay: 4,
+    cooldownMs: 300000
+  });
+  assert.equal(cfg.autoSendEnabled, true);
+  assert.equal(cfg.preferredModel, "Pro");
+  assert.equal(cfg.intervalMinutes, 30);
+  assert.equal(cfg.autoResumeAfterReload, true);
+  assert.equal(cfg.stopTargetP50Ms, 250);
+  assert.equal(cfg.maxCyclesPerDay, 4);
+  assert.equal(cfg.cooldownMs, 300000);
+
+  // Samples at 180ms should be healthy when stopTargetP50Ms=250, but trigger when stopTargetP50Ms=120
+  let samples = [];
+  for (let i = 0; i < 4; i++) {
+    samples = appendTransitionSample(samples, {
+      navId: `n_${i}`,
+      version: "4.19.5",
+      source: "human",
+      method: "spa-link",
+      inSidebarDom: true,
+      totalSwitchMs: 180,
+      ipcPrepMs: 20,
+      routerSwitchMs: 160
+    }, "4.19.5");
+  }
+  const summary250 = summarizeSmoothTelemetry(samples, "4.19.5", { stopTargetP50Ms: 250 });
+  assert.equal(summary250.needsImprovement, false);
+  const summary120 = summarizeSmoothTelemetry(samples, "4.19.5", { stopTargetP50Ms: 120 });
+  assert.equal(summary120.needsImprovement, true);
+  assert.ok(summary120.triggers.includes("switch_latency_high"));
+
+  // Daily cap enforcement
+  const now = Date.now();
+  const d = new Date(now);
+  const todayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const blockedByDailyCap = evaluateGuardedAutoGate({
+    config: { ...cfg, stopTargetP50Ms: 120, maxCyclesPerDay: 2 },
+    summary: summary120,
+    runtimeState: { dailyAutoDispatchDate: todayKey, dailyAutoDispatchCount: 2 },
+    now
+  });
+  assert.equal(blockedByDailyCap.allowed, false);
+  assert.equal(blockedByDailyCap.reason, "daily-cap-reached");
+
+  // Report prompt embeds loopControl
+  const report = buildSmoothLoopReportPrompt(summary120, cfg);
+  assert.match(report, /"preferredModel": "Pro"/);
+  assert.match(report, /"intervalMinutes": 30/);
+  assert.match(report, /"stopTargetP50Ms": 250/);
+  assert.match(report, /"autoResumeAfterReload": true/);
+});
+
+test("v4.19.5: content.js verified auto-send excludes mic button, falls back to Enter key when click fails, and returns drafted-send-unconfirmed if submission does not take effect", async () => {
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const bgSrc = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+
+  // Verify background.js periodic alarm, post-reload auto-boot, and verified send latching invariants
+  assert.match(bgSrc, /const smoothLoopPeriodicAlarm = "gemini-smooth-loop-periodic";/);
+  assert.match(bgSrc, /handlePostReloadSmoothLoopAutoBoot\(\)/);
+  assert.match(bgSrc, /const wasDelivered = autoSend === true \? resultMode === "sent" : resultMode === "drafted";/);
+  assert.match(bgSrc, /syncSmoothLoopPeriodicAlarm\(\)/);
+
+  function createComposerEnv({ clearOnSendClick = false, clearOnEnterKey = false, onlyMicButton = false } = {}) {
+    let onMessageListener = null;
+    const editor = {
+      tagName: "DIV",
+      nodeType: 1,
+      className: "ql-editor",
+      isConnected: true,
+      checkVisibility: () => true,
+      children: [],
+      classList: { contains: () => false, remove: () => {}, add: () => {} },
+      getAttribute: (k) => (k === "contenteditable" ? "true" : null),
+      matches: (s) => s.includes(".ql-editor"),
+      closest: () => null,
+      getBoundingClientRect: () => ({ width: 500, height: 60, left: 10, top: 600 }),
+      focus: () => {},
+      replaceChildren(...nodes) { this.children = nodes.flatMap((n) => n.children || [n]); },
+      appendChild(n) { this.children.push(n); return n; },
+      removeChild(n) { this.children = this.children.filter((x) => x !== n); },
+      get firstChild() { return this.children[0] || null; },
+      get innerText() { return this.children.map((c) => c.textContent || "").join("\n"); },
+      get textContent() { return this.innerText; },
+      dispatchEvent(ev) {
+        if (clearOnEnterKey && ev?.type === "keydown" && ev?.key === "Enter") {
+          this.children = [];
+        }
+        return true;
+      }
+    };
+
+    const sendBtn = {
+      tagName: "BUTTON",
+      nodeType: 1,
+      disabled: false,
+      classList: { contains: () => false },
+      getAttribute: (k) => {
+        if (k === "aria-label") return onlyMicButton ? "音声入力" : "送信";
+        return null;
+      },
+      matches: () => false,
+      closest: () => null,
+      querySelector: () => null,
+      getBoundingClientRect: () => ({ width: 40, height: 40, left: 520, top: 610 }),
+      focus: () => {},
+      click() {
+        if (clearOnSendClick && !onlyMicButton) editor.children = [];
+      },
+      dispatchEvent(ev) {
+        if (clearOnSendClick && !onlyMicButton && ev?.type === "click") {
+          editor.children = [];
+        }
+        return true;
+      }
+    };
+
+    const documentObj = {
+      visibilityState: "visible",
+      getElementById: () => null,
+      title: "Gemini",
+      body: {
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        contains: () => true
+      },
+      documentElement: { querySelectorAll: () => [], setAttribute: () => {}, removeAttribute: () => {}, getAttribute: () => null },
+      createDocumentFragment: () => ({ children: [], appendChild(n) { this.children.push(n); return n; } }),
+      createElement: (tag) => ({
+        tagName: String(tag).toUpperCase(),
+        children: [],
+        textContent: "",
+        appendChild(n) { this.children.push(n); this.textContent += n.textContent || ""; return n; }
+      }),
+      createTextNode: (txt) => ({ textContent: String(txt) }),
+      querySelector: (sel) => {
+        if (sel.includes("ql-editor") || sel.includes("contenteditable")) return editor;
+        if (sel.includes("input-area-v2")) return { querySelectorAll: () => [sendBtn] };
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel.includes("send-button") || sel.includes("送信")) return [sendBtn];
+        return [];
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true
+    };
+
+    class FakeEl { checkVisibility() { return true; } closest() { return null; } }
+    Object.setPrototypeOf(editor, FakeEl.prototype);
+    Object.setPrototypeOf(sendBtn, FakeEl.prototype);
+    const sandbox = {
+      console,
+      crypto: { randomUUID: () => "test-uuid-v4195" },
+      Element: FakeEl,
+      HTMLElement: FakeEl,
+      Node: FakeEl,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      Promise,
+      Date,
+      Math,
+      URL,
+      Event: class Event { constructor(t) { this.type = t; } },
+      InputEvent: class InputEvent { constructor(t, init = {}) { this.type = t; Object.assign(this, init); } },
+      MouseEvent: class MouseEvent { constructor(t, init = {}) { this.type = t; Object.assign(this, init); } },
+      PointerEvent: class PointerEvent { constructor(t, init = {}) { this.type = t; Object.assign(this, init); } },
+      KeyboardEvent: class KeyboardEvent { constructor(t, init = {}) { this.type = t; Object.assign(this, init); } },
+      MutationObserver: class MutationObserver { observe() {} disconnect() {} },
+      document: documentObj,
+      location: { href: "https://gemini.google.com/app/9c2319e1a847a109", origin: "https://gemini.google.com", pathname: "/app/9c2319e1a847a109" },
+      navigator: { clipboard: { writeText: async () => {} } },
+      getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", pointerEvents: "auto" }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      postMessage: () => {},
+      chrome: {
+        runtime: {
+          id: "test-ext",
+          getManifest: () => ({ version: "4.19.5" }),
+          sendMessage: async () => ({ ok: true }),
+          onMessage: { addListener: (fn) => { onMessageListener = fn; } }
+        },
+        storage: {
+          local: { get: async () => ({}), set: async () => {} },
+          onChanged: { addListener: () => {} }
+        }
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(contentSrc, sandbox);
+    return {
+      callMsg: (msg) => new Promise((resolve) => onMessageListener(msg, { id: "test-ext" }, resolve)),
+      dispose: () => sandbox.__geminiCommandApproval?.dispose?.()
+    };
+  }
+
+  // Case 1: Button click clears draft -> verified "sent" via send-button-realistic
+  const env1 = createComposerEnv({ clearOnSendClick: true });
+  try {
+    const r1 = await env1.callMsg({
+      source: "gemini-auto-approval",
+      type: "inject-self-improve-report",
+      id: "9c2319e1a847a109",
+      promptText: "[GG-SMOOTH-REPORT v1] test payload",
+      autoSend: true,
+      triggerSource: "auto"
+    });
+    assert.equal(r1.ok, true, `Case 1 failed: ${JSON.stringify(r1)}`);
+    assert.equal(r1.mode, "sent");
+    assert.equal(r1.submitStrategy, "send-button-realistic");
+  } finally {
+    env1.dispose();
+  }
+
+  // Case 2: Mic button only (not send button), Enter key clears draft -> verified "sent" via editor-enter-key
+  const env2 = createComposerEnv({ clearOnSendClick: false, clearOnEnterKey: true, onlyMicButton: true });
+  try {
+    const r2 = await env2.callMsg({
+      source: "gemini-auto-approval",
+      type: "inject-self-improve-report",
+      id: "9c2319e1a847a109",
+      promptText: "[GG-SMOOTH-REPORT v1] enter fallback payload",
+      autoSend: true,
+      triggerSource: "auto"
+    });
+    assert.equal(r2.ok, true, `Case 2 failed: ${JSON.stringify(r2)}`);
+    assert.equal(r2.mode, "sent");
+    assert.equal(r2.submitStrategy, "editor-enter-key");
+  } finally {
+    env2.dispose();
+  }
+
+  // Case 3: Neither click nor Enter clears draft -> returns drafted-send-unconfirmed (does NOT claim sent!)
+  const env3 = createComposerEnv({ clearOnSendClick: false, clearOnEnterKey: false });
+  try {
+    const r3 = await env3.callMsg({
+      source: "gemini-auto-approval",
+      type: "inject-self-improve-report",
+      id: "9c2319e1a847a109",
+      promptText: "[GG-SMOOTH-REPORT v1] unconfirmed payload",
+      autoSend: true,
+      triggerSource: "auto"
+    });
+    assert.equal(r3.ok, true, `Case 3 failed: ${JSON.stringify(r3)}`);
+    assert.equal(r3.mode, "drafted-send-unconfirmed");
+  } finally {
+    env3.dispose();
+  }
 });

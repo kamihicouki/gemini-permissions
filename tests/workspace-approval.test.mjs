@@ -207,7 +207,7 @@ function runContentApprovalTest({
     chrome: {
       runtime: {
         id: 'test-ext-id',
-        getManifest: () => ({ version: '4.19.4' }),
+        getManifest: () => ({ version: '4.19.5' }),
         getURL: (p) => `chrome-extension://test-ext-id/${p}`,
         onMessage: {
           addListener: (fn) => { onMessageListener = fn; }

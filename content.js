@@ -1681,6 +1681,33 @@
     return false;
   }
 
+  function isMicOrVoiceButtonState(btn) {
+    if (!btn) return false;
+    const aria = String(btn.getAttribute?.("aria-label") || "").trim();
+    const tooltip = String(btn.getAttribute?.("mattooltip") || btn.getAttribute?.("title") || "").trim();
+    const combined = `${aria} ${tooltip}`;
+    if (/(?:音声|マイク|microphone|\bmic\b|voice|live)/i.test(combined) && !/(?:送信|send|submit)/i.test(combined)) {
+      return true;
+    }
+    const iconName = String(
+      btn.querySelector?.("mat-icon[fonticon]")?.getAttribute?.("fonticon") ||
+      btn.querySelector?.("mat-icon")?.textContent ||
+      ""
+    ).trim().toLowerCase();
+    if (/^(?:mic|mic_none|keyboard_voice|graphic_eq)$/.test(iconName)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isButtonDisabled(btn) {
+    if (!btn) return true;
+    if (btn.disabled === true) return true;
+    if (String(btn.getAttribute?.("aria-disabled") || "").toLowerCase() === "true") return true;
+    if (btn.classList?.contains?.("disabled") || btn.classList?.contains?.("mat-mdc-button-disabled")) return true;
+    return false;
+  }
+
   function findSendButton() {
     const sel = "button.send-button, button[aria-label*='送信'], button[aria-label*='Send'], button[aria-label*='Submit'], button[data-test-id='send-button']";
     const scopes = [
@@ -1690,10 +1717,92 @@
     ].filter(Boolean);
     for (const scope of scopes) {
       const candidates = Array.from(scope.querySelectorAll(sel));
-      const found = candidates.find((btn) => isAvailable(btn) && !isStopButtonState(btn));
+      const found = candidates.find((btn) =>
+        isAvailable(btn) &&
+        !isStopButtonState(btn) &&
+        !isMicOrVoiceButtonState(btn) &&
+        !isButtonDisabled(btn)
+      );
       if (found) return found;
     }
     return null;
+  }
+
+  function buildModelMatchRegex(preferredModel) {
+    const raw = String(preferredModel || "").trim();
+    if (!raw) return null;
+    if (/^pro$/i.test(raw)) return /(?:\bpro\b|プロ)/i;
+    if (/^thinking$/i.test(raw)) return /(?:thinking|思考)/i;
+    if (/^(?:fast|flash)$/i.test(raw)) return /(?:\bfast\b|\bflash\b|高速)/i;
+    const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(escaped, "i");
+  }
+
+  async function selectGeminiModelIfRequested(preferredModel) {
+    const raw = String(preferredModel || "").trim();
+    if (!raw) {
+      return { ok: true, skipped: true, currentModel: detectCurrentModelLabel() };
+    }
+    const matcher = buildModelMatchRegex(raw);
+    if (!matcher) {
+      return { ok: true, skipped: true, currentModel: detectCurrentModelLabel() };
+    }
+    const beforeLabel = detectCurrentModelLabel();
+    if (beforeLabel && matcher.test(beforeLabel)) {
+      return { ok: true, alreadySelected: true, currentModel: beforeLabel };
+    }
+
+    const switcherSelectors = [
+      "bard-mode-switcher button",
+      "[data-test-id='bard-mode-menu-button']",
+      ".input-area-container button[aria-haspopup='menu']",
+      "input-area-v2 button[aria-haspopup='menu']"
+    ];
+    let switcherBtn = null;
+    for (const sel of switcherSelectors) {
+      const candidate = document.querySelector(sel);
+      if (candidate && isAvailable(candidate)) {
+        switcherBtn = candidate;
+        break;
+      }
+    }
+    if (!switcherBtn) {
+      return { ok: false, reason: "model-switcher-not-found", currentModel: beforeLabel };
+    }
+
+    triggerRealisticApprovalClick(switcherBtn);
+    const menuDeadline = Date.now() + 1200;
+    let matchedOption = null;
+    while (Date.now() < menuDeadline) {
+      await sleepMs(80);
+      const overlayRoot = document.querySelector(".cdk-overlay-container") || document;
+      const items = Array.from(overlayRoot.querySelectorAll(
+        "[role='menuitem'], [role='menuitemradio'], [role='option'], mat-option, button.mat-mdc-menu-item, .bard-mode-list-button"
+      ));
+      matchedOption = items.find((item) => {
+        if (!isAvailable(item) || isButtonDisabled(item)) return false;
+        const txt = String(item.textContent || item.getAttribute?.("aria-label") || "").replace(/\s+/g, " ").trim();
+        return Boolean(txt && matcher.test(txt));
+      }) || null;
+      if (matchedOption) break;
+    }
+
+    if (!matchedOption) {
+      try {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      } catch {}
+      return { ok: false, reason: "model-option-not-found", requestedModel: raw, currentModel: detectCurrentModelLabel() };
+    }
+
+    triggerRealisticApprovalClick(matchedOption);
+    await sleepMs(260);
+    return {
+      ok: true,
+      switched: true,
+      requestedModel: raw,
+      previousModel: beforeLabel,
+      currentModel: detectCurrentModelLabel()
+    };
   }
 
   function isResponseGenerating() {
@@ -2113,7 +2222,116 @@
       try { editor.dispatchEvent(new Event("input", { bubbles: true, composed: true })); } catch {}
     }
     try { editor.dispatchEvent(new Event("change", { bubbles: true })); } catch {}
+    try {
+      if (typeof KeyboardEvent === "function") {
+        editor.dispatchEvent(new KeyboardEvent("keyup", {
+          key: " ",
+          code: "Space",
+          bubbles: true,
+          composed: true
+        }));
+      }
+    } catch {}
     return true;
+  }
+
+  function didComposerSubmissionTakeEffect(expectedTextLength = 0) {
+    const remaining = readDraftText();
+    if (!remaining) return true;
+    if (expectedTextLength >= 80 && remaining.length < Math.min(20, Math.floor(expectedTextLength / 4))) {
+      return true;
+    }
+    if (isActiveChatThreadStreaming()) return true;
+    const stopCandidate = document.querySelector("button.send-button.stop, button.stop-button, button[aria-label*='停止'], button[aria-label*='Stop']");
+    if (stopCandidate && isAvailable(stopCandidate) && isStopButtonState(stopCandidate)) {
+      return true;
+    }
+    return false;
+  }
+
+  async function waitForSubmissionConfirmation(expectedTextLength, timeoutMs = 1000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (didComposerSubmissionTakeEffect(expectedTextLength)) return true;
+      await sleepMs(80);
+    }
+    return didComposerSubmissionTakeEffect(expectedTextLength);
+  }
+
+  function dispatchComposerEnterKey(editor, { ctrlOrMeta = false } = {}) {
+    if (!editor) return;
+    try { editor.focus?.(); } catch {}
+    try {
+      if (typeof window.getSelection === "function" && typeof document.createRange === "function") {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        sel?.removeAllRanges?.();
+        sel?.addRange?.(range);
+      }
+    } catch {}
+    if (typeof KeyboardEvent !== "function") return;
+    const baseInit = {
+      key: "Enter",
+      code: "Enter",
+      keyCode: 13,
+      which: 13,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      ctrlKey: ctrlOrMeta,
+      metaKey: ctrlOrMeta
+    };
+    try { editor.dispatchEvent(new KeyboardEvent("keydown", baseInit)); } catch {}
+    try { editor.dispatchEvent(new KeyboardEvent("keypress", baseInit)); } catch {}
+    try { editor.dispatchEvent(new KeyboardEvent("keyup", baseInit)); } catch {}
+  }
+
+  async function submitGeminiComposerWithVerification(editor, expectedTextLength) {
+    let sendBtn = null;
+    for (let i = 0; i < 20; i++) {
+      sendBtn = findSendButton();
+      if (sendBtn) break;
+      await sleepMs(80);
+    }
+
+    // Strategy 1: Realistic pointer/mouse click on active send button
+    if (sendBtn) {
+      triggerRealisticApprovalClick(sendBtn);
+      if (await waitForSubmissionConfirmation(expectedTextLength, 1100)) {
+        return { sent: true, strategy: "send-button-realistic" };
+      }
+
+      // Strategy 2: Direct native .click() on send button (handles Angular listeners ignoring synthetic pointerup)
+      const freshBtn = findSendButton() || sendBtn;
+      if (freshBtn && !isButtonDisabled(freshBtn) && !isStopButtonState(freshBtn) && !isMicOrVoiceButtonState(freshBtn)) {
+        try { freshBtn.click?.(); } catch {}
+        if (await waitForSubmissionConfirmation(expectedTextLength, 900)) {
+          return { sent: true, strategy: "send-button-click" };
+        }
+      }
+    }
+
+    // Strategy 3: Native Enter key submission on .ql-editor
+    const activeEditor = findPromptEditor() || editor;
+    if (activeEditor) {
+      dispatchComposerEnterKey(activeEditor, { ctrlOrMeta: false });
+      if (await waitForSubmissionConfirmation(expectedTextLength, 1000)) {
+        return { sent: true, strategy: "editor-enter-key" };
+      }
+
+      // Strategy 4: Ctrl/Meta+Enter submission fallback
+      dispatchComposerEnterKey(activeEditor, { ctrlOrMeta: true });
+      if (await waitForSubmissionConfirmation(expectedTextLength, 800)) {
+        return { sent: true, strategy: "editor-mod-enter-key" };
+      }
+    }
+
+    return {
+      sent: false,
+      strategy: sendBtn ? "unconfirmed-after-retries" : "send-button-unavailable"
+    };
   }
 
   async function injectSelfImproveReportIntoComposer({
@@ -2121,7 +2339,8 @@
     promptText = "",
     autoSend = false,
     triggerSource = "manual",
-    preserveExistingDraft = false
+    preserveExistingDraft = false,
+    preferredModel = ""
   } = {}) {
     const cleanTarget = normalizeConversationId(targetCid);
     const text = typeof promptText === "string" ? promptText.trim() : "";
@@ -2191,23 +2410,12 @@
       };
     }
 
-    let sendBtn = null;
-    for (let i = 0; i < 15; i++) {
-      sendBtn = findSendButton();
-      if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.("aria-disabled") !== "true") break;
-      sendBtn = null;
-      await sleepMs(80);
-    }
-    if (!sendBtn) {
-      return {
-        ok: true,
-        mode: "drafted-send-unavailable",
-        cid: extractConversationId(location.href),
-        charCount: finalText.length
-      };
+    let modelSwitchResult = null;
+    if (preferredModel) {
+      modelSwitchResult = await selectGeminiModelIfRequested(preferredModel);
     }
 
-    // Revalidate route, editor identity, draft integrity, and idle state right before clicking Send
+    // Revalidate route, editor identity, draft integrity, and idle state right before submitting
     if (cleanTarget && extractConversationId(location.href) !== cleanTarget) {
       return { ok: false, reason: "route-changed-before-send", currentCid: extractConversationId(location.href) };
     }
@@ -2226,16 +2434,30 @@
         mode: "drafted-busy-held",
         busyReason: preSendBusy.busyReason,
         cid: extractConversationId(location.href),
-        charCount: finalText.length
+        charCount: finalText.length,
+        modelSwitch: modelSwitchResult
       };
     }
 
-    triggerRealisticApprovalClick(sendBtn);
+    const submitRes = await submitGeminiComposerWithVerification(currentEditor || editor, finalText.length);
+    if (!submitRes.sent) {
+      return {
+        ok: true,
+        mode: submitRes.strategy === "send-button-unavailable" ? "drafted-send-unavailable" : "drafted-send-unconfirmed",
+        submitStrategy: submitRes.strategy,
+        cid: extractConversationId(location.href),
+        charCount: finalText.length,
+        modelSwitch: modelSwitchResult
+      };
+    }
+
     return {
       ok: true,
       mode: "sent",
+      submitStrategy: submitRes.strategy,
       cid: extractConversationId(location.href),
-      charCount: finalText.length
+      charCount: finalText.length,
+      modelSwitch: modelSwitchResult
     };
   }
 
@@ -5016,7 +5238,8 @@
         promptText: message.promptText || "",
         autoSend: message.autoSend === true,
         triggerSource: message.triggerSource || "manual",
-        preserveExistingDraft: message.preserveExistingDraft === true
+        preserveExistingDraft: message.preserveExistingDraft === true,
+        preferredModel: typeof message.preferredModel === "string" ? message.preferredModel : ""
       }).then(respond, (err) => respond({ ok: false, reason: err?.message || "inject-error" }));
       return true;
     }

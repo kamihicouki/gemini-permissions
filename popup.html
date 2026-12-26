@@ -650,6 +650,65 @@
           </div>
         </div>
 
+        <div class="g-smooth-controls-grid" aria-label="自律ループ詳細制御">
+          <label class="g-smooth-control-field">
+            <span class="g-smooth-control-label">使用モデル</span>
+            <select id="smooth-model-select" class="g-smooth-select" aria-label="自律ループで使用する Gemini モデル">
+              <option value="">現在のモデルを維持</option>
+              <option value="Pro">Pro（コード修正推奨）</option>
+              <option value="Thinking">Thinking（深い推論）</option>
+              <option value="Fast">Fast / Flash（高速）</option>
+            </select>
+          </label>
+          <label class="g-smooth-control-field">
+            <span class="g-smooth-control-label">定期チェック間隔</span>
+            <select id="smooth-interval-select" class="g-smooth-select" aria-label="自律ループの定期チェック間隔">
+              <option value="0">イベント駆動のみ</option>
+              <option value="15">15分ごと</option>
+              <option value="30">30分ごと</option>
+              <option value="60">1時間ごと</option>
+              <option value="120">2時間ごと</option>
+            </select>
+          </label>
+          <label class="g-smooth-control-field">
+            <span class="g-smooth-control-label">収束目標 (P50)</span>
+            <select id="smooth-target-p50-select" class="g-smooth-select" aria-label="収束停止の目標 P50 レイテンシ">
+              <option value="120">120ms以下（公式級）</option>
+              <option value="250">250ms以下（高速）</option>
+              <option value="500">500ms以下（実用）</option>
+            </select>
+          </label>
+          <label class="g-smooth-control-field">
+            <span class="g-smooth-control-label">1日の自律上限</span>
+            <select id="smooth-daily-cap-select" class="g-smooth-select" aria-label="1日の自律送信上限">
+              <option value="3">最大 3回/日</option>
+              <option value="6">最大 6回/日</option>
+              <option value="12">最大 12回/日</option>
+            </select>
+          </label>
+          <label class="g-smooth-control-field">
+            <span class="g-smooth-control-label">クールダウン</span>
+            <select id="smooth-cooldown-select" class="g-smooth-select" aria-label="自律送信のクールダウン間隔">
+              <option value="300000">5分</option>
+              <option value="900000">15分</option>
+              <option value="1800000">30分</option>
+              <option value="3600000">60分</option>
+            </select>
+          </label>
+          <div class="g-smooth-control-toggles">
+            <label class="g-smooth-toggle-chip" title="自律ループ時にプロンプト投入後そのまま自動送信まで実行します">
+              <input id="smooth-auto-send-toggle" type="checkbox" checked>
+              <span>自動送信</span>
+            </label>
+            <label class="g-smooth-toggle-chip" title="新ビルドの自動リロード後に自律ループを自動で再起動します">
+              <input id="smooth-auto-resume-toggle" type="checkbox" checked>
+              <span>更新後自動再開</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="smooth-loop-runtime-line" class="g-sqlite-stats g-smooth-runtime-line">本日 0/6回 · 更新後自動再開 ON</div>
+
         <div class="g-smooth-actions">
           <button id="smooth-send-draft-btn" type="button" class="g-mini-btn is-primary" title="改善先タスクを開き、入力欄に診断レポートを下書き投入します">🔧 入力欄へ流し込む</button>
           <button id="smooth-send-auto-btn" type="button" class="g-mini-btn" title="改善先タスクの入力欄へ投入してそのまま送信します">⚡ 即送信</button>

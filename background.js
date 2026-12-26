@@ -37,6 +37,7 @@ import {
   appendTransitionSample,
   attachHydrationToSample,
   summarizeSmoothTelemetry,
+  getLocalDayKey,
   evaluateGuardedAutoGate,
   buildSmoothLoopReportPrompt
 } from "./storage/smooth-loop-utils.mjs";
@@ -110,6 +111,7 @@ const smoothLoopConfigKey = "geminiSmoothLoopConfigV1";
 const smoothTelemetryKey = "geminiSmoothTelemetryV1";
 const smoothLoopRuntimeLocalKey = "geminiSmoothLoopRuntimeV1";
 const smoothLoopSessionKey = "gemini-smooth-loop-session-v1";
+const smoothLoopPeriodicAlarm = "gemini-smooth-loop-periodic";
 const mainBridgeScriptId = "gemini-main-page-bridge";
 const appRootContentScriptId = "gemini-app-root-content-sync";
 const scriptChannel = "command-approval-reloader";
@@ -422,7 +424,8 @@ chrome.runtime.onInstalled.addListener(async () => {
     initializeAgyOnInstalled(),
     chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }),
     activateOpenTabs(),
-    getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config))
+    getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config)),
+    handlePostReloadSmoothLoopAutoBoot()
   ]);
   for (const item of result) {
     if (item.status === "rejected") console.error(item.reason);
@@ -431,6 +434,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 chrome.runtime.onStartup.addListener(() => {
   void initializeAgyOnStartup();
+  void ensureSmoothLoopHydrated().then(() => syncSmoothLoopPeriodicAlarm()).catch(() => {});
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -444,6 +448,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
   if (alarm.name === quotaResumeAlarm) {
     void runQuotaResumeCycle().catch(console.error);
+    return;
+  }
+  if (alarm.name === smoothLoopPeriodicAlarm) {
+    void maybeRunGuardedAutoSmoothDispatch({ triggerSource: "periodic" }).catch(console.error);
   }
 });
 
@@ -1970,7 +1978,12 @@ let smoothTelemetrySamples = [];
 let smoothLoopRuntime = {
   lastDispatchAt: 0,
   lastDispatchMode: "",
+  lastSubmitStrategy: "",
   lastAutoDispatchAt: 0,
+  lastAutoBootAt: 0,
+  lastAutoBootVersion: "",
+  dailyAutoDispatchDate: "",
+  dailyAutoDispatchCount: 0,
   sessionAutoDispatchCount: 0,
   dispatchedFingerprints: []
 };
@@ -2003,7 +2016,12 @@ async function ensureSmoothLoopHydrated() {
       smoothLoopRuntime = {
         lastDispatchAt: Number(rtLocal.lastDispatchAt) || 0,
         lastDispatchMode: typeof rtLocal.lastDispatchMode === "string" ? rtLocal.lastDispatchMode : "",
+        lastSubmitStrategy: typeof rtLocal.lastSubmitStrategy === "string" ? rtLocal.lastSubmitStrategy : "",
         lastAutoDispatchAt: Number(rtLocal.lastAutoDispatchAt) || 0,
+        lastAutoBootAt: Number(rtLocal.lastAutoBootAt) || 0,
+        lastAutoBootVersion: typeof rtLocal.lastAutoBootVersion === "string" ? rtLocal.lastAutoBootVersion : "",
+        dailyAutoDispatchDate: typeof rtLocal.dailyAutoDispatchDate === "string" ? rtLocal.dailyAutoDispatchDate : "",
+        dailyAutoDispatchCount: Number(rtLocal.dailyAutoDispatchCount) || 0,
         sessionAutoDispatchCount: Number(rtSession.sessionAutoDispatchCount) || 0,
         dispatchedFingerprints: Array.isArray(rtLocal.dispatchedFingerprints)
           ? rtLocal.dispatchedFingerprints.filter((x) => typeof x === "string").slice(-30)
@@ -2017,6 +2035,42 @@ async function ensureSmoothLoopHydrated() {
   } finally {
     smoothLoopHydratePromise = null;
   }
+}
+
+async function syncSmoothLoopPeriodicAlarm() {
+  if (!chrome.alarms?.create || !chrome.alarms?.clear) return;
+  const shouldSchedule = (
+    smoothLoopConfig.mode === "auto" &&
+    Boolean(smoothLoopConfig.targetConvId) &&
+    Number(smoothLoopConfig.intervalMinutes) > 0
+  );
+  if (shouldSchedule) {
+    const period = Math.max(5, Math.min(1440, Math.round(Number(smoothLoopConfig.intervalMinutes))));
+    await chrome.alarms.create(smoothLoopPeriodicAlarm, { periodInMinutes: period }).catch(() => {});
+  } else {
+    await chrome.alarms.clear(smoothLoopPeriodicAlarm).catch(() => {});
+  }
+}
+
+async function handlePostReloadSmoothLoopAutoBoot() {
+  await ensureSmoothLoopHydrated();
+  await syncSmoothLoopPeriodicAlarm();
+  if (
+    smoothLoopConfig.mode !== "auto" ||
+    smoothLoopConfig.autoResumeAfterReload === false ||
+    !smoothLoopConfig.targetConvId
+  ) {
+    return;
+  }
+  const now = Date.now();
+  // Retain only fingerprints for the newly installed version so a fresh build automatically re-evaluates
+  const currentPrefix = `${installedVersion}:`;
+  smoothLoopRuntime.dispatchedFingerprints = smoothLoopRuntime.dispatchedFingerprints
+    .filter((fp) => typeof fp === "string" && fp.startsWith(currentPrefix));
+  smoothLoopRuntime.lastAutoBootAt = now;
+  smoothLoopRuntime.lastAutoBootVersion = installedVersion;
+  await persistSmoothLoopRuntime();
+  scheduleGuardedAutoLoopCheck(8000, "post-reload");
 }
 
 function schedulePersistSmoothTelemetry() {
@@ -2033,7 +2087,12 @@ async function persistSmoothLoopRuntime() {
       [smoothLoopRuntimeLocalKey]: {
         lastDispatchAt: smoothLoopRuntime.lastDispatchAt,
         lastDispatchMode: smoothLoopRuntime.lastDispatchMode,
+        lastSubmitStrategy: smoothLoopRuntime.lastSubmitStrategy,
         lastAutoDispatchAt: smoothLoopRuntime.lastAutoDispatchAt,
+        lastAutoBootAt: smoothLoopRuntime.lastAutoBootAt,
+        lastAutoBootVersion: smoothLoopRuntime.lastAutoBootVersion,
+        dailyAutoDispatchDate: smoothLoopRuntime.dailyAutoDispatchDate,
+        dailyAutoDispatchCount: smoothLoopRuntime.dailyAutoDispatchCount,
         dispatchedFingerprints: smoothLoopRuntime.dispatchedFingerprints.slice(-30)
       }
     }).catch(() => {}),
@@ -2048,7 +2107,11 @@ async function persistSmoothLoopRuntime() {
 }
 
 function getSmoothLoopStateSnapshot() {
-  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion);
+  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion, smoothLoopConfig);
+  const todayKey = getLocalDayKey(Date.now());
+  const todayCount = smoothLoopRuntime.dailyAutoDispatchDate === todayKey
+    ? smoothLoopRuntime.dailyAutoDispatchCount
+    : 0;
   return {
     config: smoothLoopConfig,
     summary,
@@ -2056,7 +2119,12 @@ function getSmoothLoopStateSnapshot() {
     runtime: {
       lastDispatchAt: smoothLoopRuntime.lastDispatchAt,
       lastDispatchMode: smoothLoopRuntime.lastDispatchMode,
+      lastSubmitStrategy: smoothLoopRuntime.lastSubmitStrategy,
       lastAutoDispatchAt: smoothLoopRuntime.lastAutoDispatchAt,
+      lastAutoBootAt: smoothLoopRuntime.lastAutoBootAt,
+      lastAutoBootVersion: smoothLoopRuntime.lastAutoBootVersion,
+      dailyAutoDispatchDate: todayKey,
+      dailyAutoDispatchCount: todayCount,
       sessionAutoDispatchCount: smoothLoopRuntime.sessionAutoDispatchCount,
       dispatchedFingerprints: smoothLoopRuntime.dispatchedFingerprints.slice(-10)
     }
@@ -2104,19 +2172,19 @@ function recordSmoothHydrationSample(navId, hydrationMs) {
   }
 }
 
-function scheduleGuardedAutoLoopCheck(delayMs = 2400) {
+function scheduleGuardedAutoLoopCheck(delayMs = 2400, triggerSource = "auto") {
   if (guardedAutoCheckTimer !== null) clearTimeout(guardedAutoCheckTimer);
   guardedAutoCheckTimer = setTimeout(() => {
     guardedAutoCheckTimer = null;
-    void maybeRunGuardedAutoSmoothDispatch().catch(() => {});
+    void maybeRunGuardedAutoSmoothDispatch({ triggerSource }).catch(() => {});
   }, Math.max(400, delayMs));
 }
 
-async function maybeRunGuardedAutoSmoothDispatch() {
+async function maybeRunGuardedAutoSmoothDispatch({ triggerSource = "auto" } = {}) {
   if (guardedAutoDispatchInFlight) return;
   await ensureSmoothLoopHydrated();
   if (smoothLoopConfig.mode !== "auto" || !smoothLoopConfig.targetConvId) return;
-  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion);
+  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion, smoothLoopConfig);
   const preGate = evaluateGuardedAutoGate({
     config: smoothLoopConfig,
     summary,
@@ -2125,7 +2193,10 @@ async function maybeRunGuardedAutoSmoothDispatch() {
     now: Date.now()
   });
   if (!preGate.allowed) return;
-  await dispatchSmoothLoopReport({ autoSend: true, triggerSource: "auto" });
+  await dispatchSmoothLoopReport({
+    autoSend: smoothLoopConfig.autoSendEnabled !== false,
+    triggerSource
+  });
 }
 
 async function waitForTabLoadComplete(tabId, timeoutMs = 6000) {
@@ -2139,8 +2210,12 @@ async function waitForTabLoadComplete(tabId, timeoutMs = 6000) {
   return await chrome.tabs.get(tabId).catch(() => null);
 }
 
+function isAutonomousTriggerSource(triggerSource) {
+  return triggerSource === "auto" || triggerSource === "periodic" || triggerSource === "post-reload";
+}
+
 function dispatchSmoothLoopReport(options = {}) {
-  if (options.triggerSource === "auto" && guardedAutoDispatchInFlight) {
+  if (isAutonomousTriggerSource(options.triggerSource) && guardedAutoDispatchInFlight) {
     return Promise.resolve({ ok: false, skipped: true, reason: "in-flight" });
   }
   return enqueueSmoothDispatch(() => dispatchSmoothLoopReportInternal(options));
@@ -2149,24 +2224,25 @@ function dispatchSmoothLoopReport(options = {}) {
 async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSource = "manual" } = {}) {
   await ensureSmoothLoopHydrated();
   const cfg = { ...smoothLoopConfig };
+  const isAutoTrigger = isAutonomousTriggerSource(triggerSource);
   const capturedTargetCid = cfg.targetConvId;
   if (!capturedTargetCid) {
-    if (triggerSource === "manual") {
+    if (!isAutoTrigger) {
       throw new Error("改善先タスクの会話 ID または URL を設定してください。");
     }
     return { ok: false, reason: "missing-target-task" };
   }
 
-  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion);
+  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion, cfg);
   const promptText = buildSmoothLoopReportPrompt(summary, cfg);
 
-  if (triggerSource === "auto") {
+  if (isAutoTrigger) {
     if (guardedAutoDispatchInFlight) return { ok: false, skipped: true, reason: "in-flight" };
     guardedAutoDispatchInFlight = true;
   }
 
   const isAutoStillAuthorized = () => (
-    triggerSource !== "auto" ||
+    !isAutoTrigger ||
     (smoothLoopConfig.mode === "auto" && smoothLoopConfig.targetConvId === capturedTargetCid)
   );
 
@@ -2246,8 +2322,9 @@ async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSourc
       id: capturedTargetCid,
       promptText,
       autoSend: autoSend === true,
-      triggerSource,
-      preserveExistingDraft: triggerSource === "auto"
+      triggerSource: isAutoTrigger ? "auto" : triggerSource,
+      preserveExistingDraft: isAutoTrigger,
+      preferredModel: cfg.preferredModel || ""
     };
 
     let injectRes = await chrome.tabs.sendMessage(targetTab.id, injectPayload).catch(() => null);
@@ -2262,10 +2339,19 @@ async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSourc
 
     if (injectRes?.ok) {
       const now = Date.now();
+      const resultMode = injectRes.mode || (autoSend ? "sent" : "drafted");
+      const wasDelivered = autoSend === true ? resultMode === "sent" : resultMode === "drafted";
       smoothLoopRuntime.lastDispatchAt = now;
-      smoothLoopRuntime.lastDispatchMode = triggerSource + ":" + (injectRes.mode || (autoSend ? "sent" : "drafted"));
-      if (triggerSource === "auto" && summary.issueFingerprint) {
+      smoothLoopRuntime.lastDispatchMode = `${triggerSource}:${resultMode}`;
+      smoothLoopRuntime.lastSubmitStrategy = typeof injectRes.submitStrategy === "string" ? injectRes.submitStrategy : "";
+      if (isAutoTrigger && wasDelivered && summary.issueFingerprint) {
+        const todayKey = getLocalDayKey(now);
+        if (smoothLoopRuntime.dailyAutoDispatchDate !== todayKey) {
+          smoothLoopRuntime.dailyAutoDispatchDate = todayKey;
+          smoothLoopRuntime.dailyAutoDispatchCount = 0;
+        }
         smoothLoopRuntime.lastAutoDispatchAt = now;
+        smoothLoopRuntime.dailyAutoDispatchCount += 1;
         smoothLoopRuntime.sessionAutoDispatchCount += 1;
         if (!smoothLoopRuntime.dispatchedFingerprints.includes(summary.issueFingerprint)) {
           smoothLoopRuntime.dispatchedFingerprints.push(summary.issueFingerprint);
@@ -2273,7 +2359,8 @@ async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSourc
       }
       await persistSmoothLoopRuntime();
       broadcastRealtimeSync("smooth_loop_dispatched", {
-        mode: injectRes.mode,
+        mode: resultMode,
+        submitStrategy: smoothLoopRuntime.lastSubmitStrategy,
         triggerSource,
         targetConvId: capturedTargetCid
       });
@@ -2285,7 +2372,7 @@ async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSourc
       reportText: promptText
     };
   } finally {
-    if (triggerSource === "auto") {
+    if (isAutoTrigger) {
       guardedAutoDispatchInFlight = false;
     }
   }
@@ -5379,6 +5466,30 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (typeof message.mode === "string" && SMOOTH_LOOP_MODES.has(message.mode)) {
           nextPatch.mode = message.mode;
         }
+        if (typeof message.autoSendEnabled === "boolean") {
+          nextPatch.autoSendEnabled = message.autoSendEnabled;
+        }
+        if (typeof message.preferredModel === "string") {
+          nextPatch.preferredModel = message.preferredModel;
+        }
+        if (message.intervalMinutes !== undefined && Number.isFinite(Number(message.intervalMinutes))) {
+          nextPatch.intervalMinutes = Number(message.intervalMinutes);
+        }
+        if (typeof message.autoResumeAfterReload === "boolean") {
+          nextPatch.autoResumeAfterReload = message.autoResumeAfterReload;
+        }
+        if (message.stopTargetP50Ms !== undefined && Number.isFinite(Number(message.stopTargetP50Ms))) {
+          nextPatch.stopTargetP50Ms = Number(message.stopTargetP50Ms);
+        }
+        if (message.maxCyclesPerDay !== undefined && Number.isFinite(Number(message.maxCyclesPerDay))) {
+          nextPatch.maxCyclesPerDay = Number(message.maxCyclesPerDay);
+        }
+        if (message.cooldownMs !== undefined && Number.isFinite(Number(message.cooldownMs))) {
+          nextPatch.cooldownMs = Number(message.cooldownMs);
+        }
+        if (message.minSamplesForAuto !== undefined && Number.isFinite(Number(message.minSamplesForAuto))) {
+          nextPatch.minSamplesForAuto = Number(message.minSamplesForAuto);
+        }
         if ("targetInput" in message) {
           const raw = String(message.targetInput || "").trim();
           if (!raw) {
@@ -5395,6 +5506,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         }
         smoothLoopConfig = normalizeSmoothLoopConfig({ ...smoothLoopConfig, ...nextPatch });
         await chrome.storage.local.set({ [smoothLoopConfigKey]: smoothLoopConfig });
+        await syncSmoothLoopPeriodicAlarm();
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "bind-current-self-improve-task") {
@@ -5414,6 +5526,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           targetUrl: normalizeSmoothTargetUrl(rawIdOrUrl, parsedCid)
         });
         await chrome.storage.local.set({ [smoothLoopConfigKey]: smoothLoopConfig });
+        await syncSmoothLoopPeriodicAlarm();
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "dispatch-smooth-loop-report") {

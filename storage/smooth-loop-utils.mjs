@@ -1,11 +1,19 @@
-// v4.19.4: Self-Improvement Smooth Transition Loop — Telemetry, Trigger & Guarded-Auto Utilities
+// v4.19.5: Self-Improvement Smooth Transition Loop — Telemetry, Trigger, Controls & Guarded-Auto Utilities
 
 export const SMOOTH_LOOP_MODES = new Set(["observe", "draft", "auto"]);
+export const SMOOTH_LOOP_MODEL_PRESETS = Object.freeze(["", "Pro", "Thinking", "Fast"]);
+export const SMOOTH_LOOP_INTERVAL_PRESETS = Object.freeze([0, 15, 30, 60, 120]);
 
 export const SMOOTH_LOOP_DEFAULTS = Object.freeze({
   mode: "draft",
   targetConvId: "",
   targetUrl: "",
+  autoSendEnabled: true,
+  preferredModel: "",
+  intervalMinutes: 0,
+  autoResumeAfterReload: true,
+  stopTargetP50Ms: 120,
+  maxCyclesPerDay: 6,
   minSamplesForAuto: 3,
   cooldownMs: 30 * 60 * 1000,
   maxSessionAutoDispatches: 3,
@@ -64,6 +72,21 @@ export function normalizeSmoothTargetUrl(rawUrl, cid) {
   return `https://gemini.google.com/app/${cleanCid}`;
 }
 
+export function sanitizePreferredModel(raw) {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim().replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").slice(0, 40);
+  if (!cleaned || /^(?:auto|default|current|維持|現在)$/i.test(cleaned)) return "";
+  return cleaned;
+}
+
+export function getLocalDayKey(ts = Date.now()) {
+  const d = new Date(Number.isFinite(Number(ts)) ? Number(ts) : Date.now());
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export function normalizeSmoothLoopConfig(raw = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
   const mode = SMOOTH_LOOP_MODES.has(src.mode) ? src.mode : SMOOTH_LOOP_DEFAULTS.mode;
@@ -71,20 +94,43 @@ export function normalizeSmoothLoopConfig(raw = {}) {
   const targetUrl = targetConvId
     ? normalizeSmoothTargetUrl(src.targetUrl || "", targetConvId)
     : "";
+  const autoSendEnabled = src.autoSendEnabled === undefined
+    ? SMOOTH_LOOP_DEFAULTS.autoSendEnabled
+    : Boolean(src.autoSendEnabled);
+  const preferredModel = sanitizePreferredModel(src.preferredModel || "");
+  const rawInterval = Number(src.intervalMinutes);
+  const intervalMinutes = Number.isFinite(rawInterval) && rawInterval > 0
+    ? Math.max(5, Math.min(1440, Math.round(rawInterval)))
+    : 0;
+  const autoResumeAfterReload = src.autoResumeAfterReload === undefined
+    ? SMOOTH_LOOP_DEFAULTS.autoResumeAfterReload
+    : Boolean(src.autoResumeAfterReload);
+  const stopTargetP50Ms = Number.isFinite(Number(src.stopTargetP50Ms)) && Number(src.stopTargetP50Ms) > 0
+    ? Math.max(60, Math.min(2000, Math.round(Number(src.stopTargetP50Ms))))
+    : SMOOTH_LOOP_DEFAULTS.stopTargetP50Ms;
+  const maxCyclesPerDay = Number.isFinite(Number(src.maxCyclesPerDay)) && Number(src.maxCyclesPerDay) > 0
+    ? Math.max(1, Math.min(24, Math.round(Number(src.maxCyclesPerDay))))
+    : SMOOTH_LOOP_DEFAULTS.maxCyclesPerDay;
   const minSamplesForAuto = Number.isFinite(Number(src.minSamplesForAuto))
-    ? Math.max(3, Math.min(30, Math.round(Number(src.minSamplesForAuto))))
+    ? Math.max(1, Math.min(30, Math.round(Number(src.minSamplesForAuto))))
     : SMOOTH_LOOP_DEFAULTS.minSamplesForAuto;
   const cooldownMs = Number.isFinite(Number(src.cooldownMs))
     ? Math.max(60_000, Math.min(24 * 3600_000, Math.round(Number(src.cooldownMs))))
     : SMOOTH_LOOP_DEFAULTS.cooldownMs;
   const maxSessionAutoDispatches = Number.isFinite(Number(src.maxSessionAutoDispatches))
-    ? Math.max(1, Math.min(10, Math.round(Number(src.maxSessionAutoDispatches))))
+    ? Math.max(1, Math.min(20, Math.round(Number(src.maxSessionAutoDispatches))))
     : SMOOTH_LOOP_DEFAULTS.maxSessionAutoDispatches;
 
   return {
     mode,
     targetConvId,
     targetUrl,
+    autoSendEnabled,
+    preferredModel,
+    intervalMinutes,
+    autoResumeAfterReload,
+    stopTargetP50Ms,
+    maxCyclesPerDay,
     minSamplesForAuto,
     cooldownMs,
     maxSessionAutoDispatches
@@ -281,7 +327,10 @@ function computeGroupMetrics(items) {
   };
 }
 
-export function summarizeSmoothTelemetry(samples, currentVersion = "") {
+export function summarizeSmoothTelemetry(samples, currentVersion = "", config = null) {
+  const cfg = config ? normalizeSmoothLoopConfig(config) : SMOOTH_LOOP_DEFAULTS;
+  const targetP50Ms = cfg.stopTargetP50Ms || SMOOTH_LOOP_DEFAULTS.targetP50SwitchMs;
+  const targetP95Ms = Math.max(SMOOTH_LOOP_DEFAULTS.targetP95SwitchMs, Math.round(targetP50Ms * 2.6));
   const cleanList = Array.isArray(samples)
     ? samples.map((s) => sanitizeTransitionSample(s, currentVersion))
     : [];
@@ -353,8 +402,8 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "") {
       triggers.push("off_dom_router_fallback");
     }
     if (
-      (currentMetrics.p50SwitchMs !== null && currentMetrics.p50SwitchMs > SMOOTH_LOOP_DEFAULTS.targetP50SwitchMs) ||
-      (currentMetrics.p95SwitchMs !== null && currentMetrics.p95SwitchMs > SMOOTH_LOOP_DEFAULTS.targetP95SwitchMs)
+      (currentMetrics.p50SwitchMs !== null && currentMetrics.p50SwitchMs > targetP50Ms) ||
+      (currentMetrics.p95SwitchMs !== null && currentMetrics.p95SwitchMs > targetP95Ms)
     ) {
       triggers.push("switch_latency_high");
     }
@@ -410,6 +459,13 @@ export function evaluateGuardedAutoGate({
   if (dispatched.includes(summary.issueFingerprint)) {
     return { allowed: false, reason: "fingerprint-already-dispatched" };
   }
+  const todayKey = getLocalDayKey(now);
+  const dailyCount = runtimeState.dailyAutoDispatchDate === todayKey
+    ? (Number(runtimeState.dailyAutoDispatchCount) || 0)
+    : 0;
+  if (dailyCount >= cfg.maxCyclesPerDay) {
+    return { allowed: false, reason: "daily-cap-reached" };
+  }
   const sessionCount = Number(runtimeState.sessionAutoDispatchCount) || 0;
   if (sessionCount >= cfg.maxSessionAutoDispatches) {
     return { allowed: false, reason: "session-cap-reached" };
@@ -437,6 +493,14 @@ export function buildSmoothLoopReportPrompt(summary, config = {}) {
     generatedAt: new Date().toISOString(),
     version: s.version,
     loopMode: cfg.mode,
+    loopControl: {
+      autoSendEnabled: cfg.autoSendEnabled,
+      preferredModel: cfg.preferredModel || "current",
+      intervalMinutes: cfg.intervalMinutes,
+      autoResumeAfterReload: cfg.autoResumeAfterReload,
+      stopTargetP50Ms: cfg.stopTargetP50Ms,
+      maxCyclesPerDay: cfg.maxCyclesPerDay
+    },
     samples: {
       humanCount: s.sampleCount,
       inPageNavCount: s.navSampleCount,

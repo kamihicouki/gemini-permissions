@@ -749,6 +749,14 @@ const smoothSendAutoBtn = document.querySelector("#smooth-send-auto-btn");
 const smoothCopyReportBtn = document.querySelector("#smooth-copy-report-btn");
 const smoothResetMetricsBtn = document.querySelector("#smooth-reset-metrics-btn");
 const smoothFeedbackEl = document.querySelector("#smooth-loop-feedback");
+const smoothModelSelect = document.querySelector("#smooth-model-select");
+const smoothIntervalSelect = document.querySelector("#smooth-interval-select");
+const smoothTargetP50Select = document.querySelector("#smooth-target-p50-select");
+const smoothDailyCapSelect = document.querySelector("#smooth-daily-cap-select");
+const smoothCooldownSelect = document.querySelector("#smooth-cooldown-select");
+const smoothAutoSendToggle = document.querySelector("#smooth-auto-send-toggle");
+const smoothAutoResumeToggle = document.querySelector("#smooth-auto-resume-toggle");
+const smoothRuntimeLineEl = document.querySelector("#smooth-loop-runtime-line");
 const activeCountEl = document.querySelector("#auto-approval-active-count");
 const offCountEl = document.querySelector("#auto-approval-off-list")
   ? document.querySelector("#auto-approval-off-count") : null;
@@ -4759,6 +4767,43 @@ function renderSmoothLoopCard(smoothLoop, activeTab) {
       smoothTargetConvLabelEl.textContent = "未設定 — 改善用タスクを開いて「現在を設定」を押してください";
     }
   }
+
+  if (smoothModelSelect && document.activeElement !== smoothModelSelect) {
+    smoothModelSelect.value = cfg.preferredModel || "";
+  }
+  if (smoothIntervalSelect && document.activeElement !== smoothIntervalSelect) {
+    smoothIntervalSelect.value = String(Number(cfg.intervalMinutes) || 0);
+  }
+  if (smoothTargetP50Select && document.activeElement !== smoothTargetP50Select) {
+    smoothTargetP50Select.value = String(Number(cfg.stopTargetP50Ms) || 120);
+  }
+  if (smoothDailyCapSelect && document.activeElement !== smoothDailyCapSelect) {
+    smoothDailyCapSelect.value = String(Number(cfg.maxCyclesPerDay) || 6);
+  }
+  if (smoothCooldownSelect && document.activeElement !== smoothCooldownSelect) {
+    smoothCooldownSelect.value = String(Number(cfg.cooldownMs) || 1800000);
+  }
+  if (smoothAutoSendToggle) {
+    smoothAutoSendToggle.checked = cfg.autoSendEnabled !== false;
+  }
+  if (smoothAutoResumeToggle) {
+    smoothAutoResumeToggle.checked = cfg.autoResumeAfterReload !== false;
+  }
+  if (smoothRuntimeLineEl) {
+    const rt = smoothLoop.runtime || {};
+    const todayCount = Number(rt.dailyAutoDispatchCount) || 0;
+    const dailyCap = Number(cfg.maxCyclesPerDay) || 6;
+    const parts = [`本日 ${todayCount}/${dailyCap}回`];
+    parts.push(cfg.autoSendEnabled !== false ? "自動送信 ON" : "自動送信 OFF");
+    if (Number(cfg.intervalMinutes) > 0) parts.push(`${cfg.intervalMinutes}分周期`);
+    if (cfg.preferredModel) parts.push(`モデル: ${cfg.preferredModel}`);
+    if (rt.lastAutoBootVersion) parts.push(`v${rt.lastAutoBootVersion} 自動起動済`);
+    if (rt.lastDispatchMode) {
+      const strat = rt.lastSubmitStrategy ? ` (${rt.lastSubmitStrategy})` : "";
+      parts.push(`最終: ${rt.lastDispatchMode}${strat}`);
+    }
+    smoothRuntimeLineEl.textContent = parts.join(" · ");
+  }
 }
 
 document.querySelectorAll("[data-smooth-mode]").forEach((btn) => {
@@ -4774,6 +4819,71 @@ document.querySelectorAll("[data-smooth-mode]").forEach((btn) => {
     }
   });
 });
+
+async function updateSmoothControlPatch(patch, feedbackText) {
+  try {
+    const nextPayload = await autoApprovalAction("set-smooth-loop-config", patch);
+    renderAutoApproval(nextPayload);
+    if (feedbackText) showSmoothLoopFeedback(feedbackText);
+  } catch (error) {
+    showSmoothLoopFeedback(error?.message || "自律ループ設定の更新に失敗しました。", true);
+  }
+}
+
+if (smoothModelSelect) {
+  smoothModelSelect.addEventListener("change", () => {
+    const val = smoothModelSelect.value || "";
+    void updateSmoothControlPatch(
+      { preferredModel: val },
+      val ? `使用モデルを「${val}」に設定しました。` : "使用モデルを「現在のモデルを維持」に設定しました。"
+    );
+  });
+}
+if (smoothIntervalSelect) {
+  smoothIntervalSelect.addEventListener("change", () => {
+    const mins = Number(smoothIntervalSelect.value) || 0;
+    void updateSmoothControlPatch(
+      { intervalMinutes: mins },
+      mins > 0 ? `定期チェック間隔を ${mins}分ごと に設定しました。` : "定期チェックをイベント駆動のみに設定しました。"
+    );
+  });
+}
+if (smoothTargetP50Select) {
+  smoothTargetP50Select.addEventListener("change", () => {
+    const ms = Number(smoothTargetP50Select.value) || 120;
+    void updateSmoothControlPatch({ stopTargetP50Ms: ms }, `収束目標を P50 ${ms}ms 以下に設定しました。`);
+  });
+}
+if (smoothDailyCapSelect) {
+  smoothDailyCapSelect.addEventListener("change", () => {
+    const cap = Number(smoothDailyCapSelect.value) || 6;
+    void updateSmoothControlPatch({ maxCyclesPerDay: cap }, `1日の自律上限を ${cap}回 に設定しました。`);
+  });
+}
+if (smoothCooldownSelect) {
+  smoothCooldownSelect.addEventListener("change", () => {
+    const ms = Number(smoothCooldownSelect.value) || 1800000;
+    void updateSmoothControlPatch({ cooldownMs: ms }, `クールダウンを ${Math.round(ms / 60000)}分 に設定しました。`);
+  });
+}
+if (smoothAutoSendToggle) {
+  smoothAutoSendToggle.addEventListener("change", () => {
+    const enabled = smoothAutoSendToggle.checked;
+    void updateSmoothControlPatch(
+      { autoSendEnabled: enabled },
+      enabled ? "自律ループの自動送信を ON にしました。" : "自律ループの自動送信を OFF（下書き投入のみ）にしました。"
+    );
+  });
+}
+if (smoothAutoResumeToggle) {
+  smoothAutoResumeToggle.addEventListener("change", () => {
+    const enabled = smoothAutoResumeToggle.checked;
+    void updateSmoothControlPatch(
+      { autoResumeAfterReload: enabled },
+      enabled ? "新ビルド自動リロード後の自動再開を ON にしました。" : "新ビルド自動リロード後の自動再開を OFF にしました。"
+    );
+  });
+}
 
 if (smoothSaveTargetBtn && smoothTargetConvInput) {
   const saveSmoothTarget = async () => {
@@ -4847,6 +4957,8 @@ async function triggerSmoothReportDispatch(autoSend) {
         msg = "改善先タスクが処理中のため自動送信は控え、入力欄へ下書きとして流し込みました。";
       } else if (res.mode === "drafted-send-unavailable") {
         msg = "診断レポートを入力欄へ流し込みました（送信ボタンが非活性のため手動で送信してください）。";
+      } else if (res.mode === "drafted-send-unconfirmed") {
+        msg = "診断レポートを入力欄へ流し込みましたが、送信完了を確認できなかったため未確定として保留しました。";
       }
       showSmoothLoopFeedback(msg);
     } else if (res.busy) {
