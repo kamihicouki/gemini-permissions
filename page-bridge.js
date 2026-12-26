@@ -490,14 +490,14 @@
         }
       }
 
-      // Tier 1.5 (Off-DOM delegated Wiz/Angular router anchor click — 0 full-reload risk via untrusted MouseEvent)
-      if (!replaceHistory) {
+      // Tier 1.5 (Off-DOM & patrol delegated Wiz/Angular router anchor click — 0 full-reload risk via untrusted MouseEvent)
+      {
         const synthClicked = await trySyntheticDelegatedAnchorSpaClick(cid, resolvedPath);
         if (seq !== currentNavSeq) {
           return withTelemetry({ ok: true, method: "superseded", href: location.href });
         }
         if (synthClicked) {
-          if (expectedTitle) armSpaTitleGuard(cid, expectedTitle);
+          if (!replaceHistory && expectedTitle) armSpaTitleGuard(cid, expectedTitle);
           return withTelemetry({ ok: true, method: "spa-synthetic-link", href: location.href });
         }
       }
@@ -536,10 +536,15 @@
         });
       }
 
+      // v4.19.11: Give patrol one more sidebar / synthetic delegated click attempt before returning router-unresponsive
       if (replaceHistory) {
         const { clicked } = await trySidebarAnchorSpaClick(cid);
         if (clicked) {
           return withTelemetry({ ok: true, method: "spa-link", href: location.href });
+        }
+        const synthRetry = await trySyntheticDelegatedAnchorSpaClick(cid, resolvedPath);
+        if (synthRetry) {
+          return withTelemetry({ ok: true, method: "spa-synthetic-link", href: location.href });
         }
       }
 

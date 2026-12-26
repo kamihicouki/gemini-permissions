@@ -1841,6 +1841,11 @@ async function runPatrolTick() {
         routerCaps: spaRes.routerCaps
       });
     } else {
+      // v4.19.11: router-unresponsive on a non-urgent background sweep tick -> defer & retry SPA instead of destructive full reload
+      if (spaRes?.reason === "router-unresponsive" && chosen.tier > 1) {
+        schedulePatrolTick(4500);
+        return;
+      }
       verifiedSpaBridgeTabs.delete(patrolTab.id);
       const fullNavBudget = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now, tier: chosen.tier, cost: 2 });
       if (!fullNavBudget.allowed && chosen.tier > 1) {
