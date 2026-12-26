@@ -54,6 +54,11 @@
   let retryTimer;
   let fallbackScanInterval;
   let microtaskScheduled = false;
+  let immediateEvalTimer;
+  let lastImmediateEvalAt = 0;
+  let deleteModalCheckTimer;
+  let heartbeatFollowupTimer;
+  const buttonLabelCache = new WeakMap();
   let lastObservedHref = location.href;
   let lastStatus;
   let resourceScanTimer;
@@ -64,6 +69,7 @@
   const observer = new MutationObserver(onDomMutation);
 
   const sidebarConvLinkSelector = "a[href*='/app/'], a[href*='/gem/']";
+  const sidebarConvItemSelector = "a[href*='/app/'], a[href*='/gem/'], [data-test-id='conversation'], [data-conversation-id], [data-conv-id], .conversation-items-container [jslog*='c_'], .conversations-container [jslog*='c_']";
 
   function currentUrl() {
     return /^(?:\/u\/\d+)?\/(?:app\/[A-Za-z0-9_-]+|gem\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)(?:\/|$)/.test(location.pathname)
@@ -108,15 +114,17 @@
 
   let isPatrolWorkerTab = false;
   let patrolHibernating = false;
+  let smoothLoopBackgroundBridgeHold = false;
   let bypassSidebarInterceptUntil = 0;
 
   function emitBridgeWakeup() {
+    if (typeof window.dispatchEvent !== "function" || typeof CustomEvent !== "function") return;
     window.dispatchEvent(new CustomEvent(gravityWakeupEventName));
     window.dispatchEvent(new CustomEvent(wakeupEventName));
   }
 
   function syncPageBridgeState(sendWakeup = false) {
-    const active = !patrolHibernating && (isTargetConversation() || isPatrolWorkerTab);
+    const active = smoothLoopBackgroundBridgeHold || (!patrolHibernating && (isTargetConversation() || isPatrolWorkerTab));
     if (document.documentElement) {
       document.documentElement.setAttribute(gravityActiveAttr, active ? "true" : "false");
       document.documentElement.setAttribute(activeAttr, active ? "true" : "false");
@@ -138,7 +146,7 @@
           emitBridgeWakeup();
           void evaluateAutoApproval();
         }
-      }, 800);
+      }, 2500);
     } else if (!shouldPoll && fallbackScanInterval !== undefined) {
       clearInterval(fallbackScanInterval);
       fallbackScanInterval = undefined;
@@ -171,6 +179,12 @@
       timer = undefined;
       clearTimeout(retryTimer);
       retryTimer = undefined;
+      clearTimeout(immediateEvalTimer);
+      immediateEvalTimer = undefined;
+      clearTimeout(deleteModalCheckTimer);
+      deleteModalCheckTimer = undefined;
+      clearTimeout(heartbeatFollowupTimer);
+      heartbeatFollowupTimer = undefined;
     }
   }
 
@@ -180,30 +194,34 @@
     return Boolean(root.querySelector(bodyTurnSel));
   }
 
-  function onUrlChanged() {
+  function onUrlChanged({ deferSidebarScan = false, knownTitle = "", knownInSidebar = false } = {}) {
     lastObservedHref = location.href;
     lastStatus = undefined;
     const now = Date.now();
     const nowCid = extractConversationId(location.href);
     if (nowCid) {
-      const sbNow = extractSidebarConversations();
-      const navRoot = resolveSidebarNavRoot();
-      const scrollEl = findSidebarScrollContainer(navRoot);
-      const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+      // v4.19.6: O(1) single-node title/presence lookup — never synchronously scrape 500-881 sidebar nodes or force layout reflow during SPA route transitions
+      const directNode = deferSidebarScan && knownTitle ? null : findSidebarLinkById(nowCid);
+      let resolvedTitle = typeof knownTitle === "string" ? knownTitle.trim() : "";
+      if (!resolvedTitle && directNode) {
+        try {
+          const row = getSidebarRowContainer(directNode, nowCid);
+          resolvedTitle = extractCleanTextFromSidebarLink(directNode, row) || "";
+        } catch {}
+      }
       activeConvEntryWatch = {
         cid: nowCid,
         enteredAt: now,
         hadTurns: hasRenderedTurnsInMain(),
-        wasInTopSidebar: Boolean(unScrolled && sbNow.some((x) => x.id === nowCid))
+        wasInTopSidebar: Boolean(knownInSidebar || directNode)
       };
       scheduleNotFoundCheckForConversation(nowCid);
-      const sbEntryNow = sbNow.find((x) => x.id === nowCid);
       void chrome.runtime.sendMessage({
         source: "gemini-auto-approval-content",
         type: "active-url-changed",
         id: nowCid,
         url: location.href,
-        title: sbEntryNow?.title || ""
+        title: resolvedTitle
       }).catch(() => {});
     } else if (
       isRootGeminiAppLocation() &&
@@ -241,7 +259,7 @@
     syncObserver(true);
     scheduleReport();
     scheduleResourceScan(400);
-    scheduleSidebarCatalogScan(60);
+    scheduleSidebarCatalogScan(deferSidebarScan ? 220 : 120);
     ensureConversationContentObserver();
   }
 
@@ -287,20 +305,48 @@
       return;
     }
     maybeSignalWatchedTabsWakeup(mutations);
-    checkDeleteConfirmationModal();
+    if (autoApprovalConfig?.deleteAssist?.autoConfirmEnabled === true) {
+      const touchedOverlay = Array.isArray(mutations) && mutations.some((m) => {
+        const el = m.target instanceof Element ? m.target : m.target?.parentElement;
+        return Boolean(el?.closest?.(".cdk-overlay-container, mat-dialog-container, [role='dialog'], [role='alertdialog'], .mdc-dialog"));
+      });
+      if (touchedOverlay) {
+        checkDeleteConfirmationModal();
+      } else if (deleteModalCheckTimer === undefined) {
+        deleteModalCheckTimer = setTimeout(() => {
+          deleteModalCheckTimer = undefined;
+          checkDeleteConfirmationModal();
+        }, 220);
+      }
+    }
     scheduleReport();
     scheduleResourceScan(1400);
   }
 
   function scheduleImmediateAutoApproval() {
-    if (microtaskScheduled || !isTargetConversation()) return;
-    microtaskScheduled = true;
-    queueMicrotask(() => {
-      microtaskScheduled = false;
+    if (!isTargetConversation()) return;
+    const now = Date.now();
+    const elapsed = now - lastImmediateEvalAt;
+    if (elapsed >= 140) {
+      if (microtaskScheduled) return;
+      microtaskScheduled = true;
+      lastImmediateEvalAt = now;
+      queueMicrotask(() => {
+        microtaskScheduled = false;
+        if (isTargetConversation()) {
+          void evaluateAutoApproval();
+        }
+      });
+      return;
+    }
+    if (immediateEvalTimer !== undefined) return;
+    immediateEvalTimer = setTimeout(() => {
+      immediateEvalTimer = undefined;
+      lastImmediateEvalAt = Date.now();
       if (isTargetConversation()) {
         void evaluateAutoApproval();
       }
-    });
+    }, Math.max(20, 140 - elapsed));
   }
 
   function scheduleDelayedRetry(delayMs = retryCooldownMs + 150) {
@@ -338,7 +384,8 @@
       }
       reportQuotaStatusIfChanged(false);
       // 新規の承認待ちカードが出現したらサウンド通知キューを送信（同一カードは1回のみ）
-      for (const el of collectPendingConfirmationCards()) {
+      const pendingCards = collectPendingConfirmationCards();
+      for (const el of pendingCards) {
         if (notifiedPendingCards.has(el)) continue;
         const inspected = inspectCardElement(el);
         if (!inspected) continue;
@@ -351,10 +398,10 @@
           isTurbo: isTargetConversation()
         }).catch(() => {});
       }
-      if (isTargetConversation()) {
+      if (isTargetConversation() && pendingCards.length > 0) {
         void evaluateAutoApproval();
       }
-    }, 75);
+    }, 180);
   }
 
   const buttonIconNoiseSelector = "mat-icon, .mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .google-symbols, svg, [aria-hidden='true'], kbd, .shortcut, .hotkey, [class*='shortcut']";
@@ -369,6 +416,12 @@
 
   function extractButtonLabelCandidates(button) {
     if (!button) return [];
+    const rawText = String(button.textContent || "");
+    const ariaLabel = String(button.getAttribute?.("aria-label") || "");
+    const cached = buttonLabelCache.get(button);
+    if (cached && cached.rawText === rawText && cached.ariaLabel === ariaLabel) {
+      return cached.candidates;
+    }
     const candidates = [];
     const seen = new Set();
     const push = (val) => {
@@ -378,7 +431,10 @@
         candidates.push(normalized);
       }
     };
-    if (typeof button.cloneNode === "function") {
+    const hasNoiseChild = typeof button.querySelector === "function"
+      ? Boolean(button.querySelector(buttonIconNoiseSelector))
+      : false;
+    if (hasNoiseChild && typeof button.cloneNode === "function") {
       try {
         const clone = button.cloneNode(true);
         if (typeof clone.querySelectorAll === "function") {
@@ -389,8 +445,9 @@
         push(clone.textContent);
       } catch {}
     }
-    push(button.textContent);
-    push(button.getAttribute?.("aria-label"));
+    push(rawText);
+    push(ariaLabel);
+    try { buttonLabelCache.set(button, { rawText, ariaLabel, candidates }); } catch {}
     return candidates;
   }
 
@@ -415,13 +472,22 @@
   }
 
   function isAvailable(button) {
-    return Boolean(button) &&
-      button.isConnected !== false &&
-      !button.closest("[hidden], [inert], [aria-disabled='true']") &&
-      !button.matches(":disabled") &&
-      button.checkVisibility({
-        visibilityProperty: true
-      });
+    if (!button || button.isConnected === false) return false;
+    if (button.closest("[hidden], [inert], [aria-disabled='true']")) return false;
+    if (button.matches(":disabled")) return false;
+    if (typeof button.checkVisibility === "function" && button.checkVisibility({ visibilityProperty: true })) {
+      return true;
+    }
+    // v4.19.7: 裏タブ / パトロールタブでは content-visibility: auto 等により checkVisibility() が false を返す場合があるため、computedStyle で明示的非表示のみ除外して救済
+    if ((document.visibilityState !== "visible" || isPatrolWorkerTab || smoothLoopBackgroundBridgeHold) && typeof getComputedStyle === "function") {
+      try {
+        const cs = getComputedStyle(button);
+        if (cs && cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse" && cs.opacity !== "0") {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
   }
 
   const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
@@ -474,7 +540,7 @@
   }
 
   function isActionableApprovalButton(btn) {
-    return isAvailable(btn) && !isExcludedApprovalElement(btn);
+    return !isExcludedApprovalElement(btn) && isAvailable(btn);
   }
 
   function selectPreferredAllowButton(nonRejectAllows) {
@@ -503,7 +569,8 @@
     }
 
     // 2. 会話メッセージ内の承認カード／Workspace 権限カード／ローカル・MCP ツール確認カード／Backup 上限アラート等の検出
-    const root = document.body;
+    // v4.19.7: 881件超のサイドバー内ボタンを毎回走査しないよう main/chat-window にスコープ限定
+    const root = document.querySelector("main, [role='main'], chat-window") || document.body;
     if (!root) return result;
 
     const allButtons = root.querySelectorAll("button, [role='button']");
@@ -1644,6 +1711,24 @@
     return { resetAt: target.getTime(), resetLabel: `${hh}:${mm}` };
   }
 
+  function isPromptEditorAvailable(el) {
+    if (!el || el.isConnected === false) return false;
+    if (el.closest?.("[hidden], [inert], [aria-disabled='true']")) return false;
+    if (typeof el.checkVisibility === "function" && el.checkVisibility({ visibilityProperty: true, opacityProperty: false })) {
+      return true;
+    }
+    // v4.19.8: 裏タブ / バックグラウンド自律ループ実行時は checkVisibility() が false を返すため computedStyle で救済
+    if ((document.visibilityState !== "visible" || isPatrolWorkerTab || smoothLoopBackgroundBridgeHold) && typeof getComputedStyle === "function") {
+      try {
+        const cs = getComputedStyle(el);
+        if (cs && cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse") {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
   function findPromptEditor() {
     const selectors = [
       "rich-textarea [contenteditable='true']",
@@ -1654,7 +1739,7 @@
     ];
     for (const sel of selectors) {
       const el = document.querySelector(sel);
-      if (el && el.checkVisibility({ visibilityProperty: true, opacityProperty: false })) {
+      if (isPromptEditorAvailable(el)) {
         return el;
       }
     }
@@ -1670,18 +1755,142 @@
     return (editor.innerText || editor.textContent || "").replace(/​/g, "").trim();
   }
 
+  function isStopButtonState(btn) {
+    if (!btn) return false;
+    const aria = String(btn.getAttribute?.("aria-label") || "").trim();
+    if (/(?:送信|send|submit|音声|mic|microphone)/i.test(aria)) return false;
+    if (/(?:回答を停止|生成を停止|stop\s*response|^停止$|^stop$)/i.test(aria)) return true;
+    if (btn.classList?.contains?.("stop-button") || btn.classList?.contains?.("stop")) return true;
+    if (btn.matches?.("button.stop-button, button.send-button.stop, button.stop")) return true;
+    return false;
+  }
+
+  function isMicOrVoiceButtonState(btn) {
+    if (!btn) return false;
+    const aria = String(btn.getAttribute?.("aria-label") || "").trim();
+    const tooltip = String(btn.getAttribute?.("mattooltip") || btn.getAttribute?.("title") || "").trim();
+    const combined = `${aria} ${tooltip}`;
+    if (/(?:音声|マイク|microphone|\bmic\b|voice|live)/i.test(combined) && !/(?:送信|send|submit)/i.test(combined)) {
+      return true;
+    }
+    const iconName = String(
+      btn.querySelector?.("mat-icon[fonticon]")?.getAttribute?.("fonticon") ||
+      btn.querySelector?.("mat-icon")?.textContent ||
+      ""
+    ).trim().toLowerCase();
+    if (/^(?:mic|mic_none|keyboard_voice|graphic_eq)$/.test(iconName)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isButtonDisabled(btn) {
+    if (!btn) return true;
+    if (btn.disabled === true) return true;
+    if (String(btn.getAttribute?.("aria-disabled") || "").toLowerCase() === "true") return true;
+    if (btn.classList?.contains?.("disabled") || btn.classList?.contains?.("mat-mdc-button-disabled")) return true;
+    return false;
+  }
+
   function findSendButton() {
-    const candidates = Array.from(document.querySelectorAll(
-      "button.send-button, button[aria-label*='送信'], button[aria-label*='Send'], button[aria-label*='Submit'], button[data-test-id='send-button']"
-    ));
-    return candidates.find((btn) => isAvailable(btn)) || null;
+    const sel = "button.send-button, button[aria-label*='送信'], button[aria-label*='Send'], button[aria-label*='Submit'], button[data-test-id='send-button']";
+    const scopes = [
+      document.querySelector("input-area-v2"),
+      document.querySelector(".input-area-container"),
+      document
+    ].filter(Boolean);
+    for (const scope of scopes) {
+      const candidates = Array.from(scope.querySelectorAll(sel));
+      const found = candidates.find((btn) =>
+        isAvailable(btn) &&
+        !isStopButtonState(btn) &&
+        !isMicOrVoiceButtonState(btn) &&
+        !isButtonDisabled(btn)
+      );
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function buildModelMatchRegex(preferredModel) {
+    const raw = String(preferredModel || "").trim();
+    if (!raw) return null;
+    if (/^pro$/i.test(raw)) return /(?:\bpro\b|プロ)/i;
+    if (/^thinking$/i.test(raw)) return /(?:thinking|思考)/i;
+    if (/^(?:fast|flash)$/i.test(raw)) return /(?:\bfast\b|\bflash\b|高速)/i;
+    const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(escaped, "i");
+  }
+
+  async function selectGeminiModelIfRequested(preferredModel) {
+    const raw = String(preferredModel || "").trim();
+    if (!raw) {
+      return { ok: true, skipped: true, currentModel: detectCurrentModelLabel() };
+    }
+    const matcher = buildModelMatchRegex(raw);
+    if (!matcher) {
+      return { ok: true, skipped: true, currentModel: detectCurrentModelLabel() };
+    }
+    const beforeLabel = detectCurrentModelLabel();
+    if (beforeLabel && matcher.test(beforeLabel)) {
+      return { ok: true, alreadySelected: true, currentModel: beforeLabel };
+    }
+
+    const switcherSelectors = [
+      "bard-mode-switcher button",
+      "[data-test-id='bard-mode-menu-button']",
+      ".input-area-container button[aria-haspopup='menu']",
+      "input-area-v2 button[aria-haspopup='menu']"
+    ];
+    let switcherBtn = null;
+    for (const sel of switcherSelectors) {
+      const candidate = document.querySelector(sel);
+      if (candidate && isAvailable(candidate)) {
+        switcherBtn = candidate;
+        break;
+      }
+    }
+    if (!switcherBtn) {
+      return { ok: false, reason: "model-switcher-not-found", currentModel: beforeLabel };
+    }
+
+    triggerRealisticApprovalClick(switcherBtn);
+    const menuDeadline = Date.now() + 1200;
+    let matchedOption = null;
+    while (Date.now() < menuDeadline) {
+      await sleepMs(80);
+      const overlayRoot = document.querySelector(".cdk-overlay-container") || document;
+      const items = Array.from(overlayRoot.querySelectorAll(
+        "[role='menuitem'], [role='menuitemradio'], [role='option'], mat-option, button.mat-mdc-menu-item, .bard-mode-list-button"
+      ));
+      matchedOption = items.find((item) => {
+        if (!isAvailable(item) || isButtonDisabled(item)) return false;
+        const txt = String(item.textContent || item.getAttribute?.("aria-label") || "").replace(/\s+/g, " ").trim();
+        return Boolean(txt && matcher.test(txt));
+      }) || null;
+      if (matchedOption) break;
+    }
+
+    if (!matchedOption) {
+      try {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      } catch {}
+      return { ok: false, reason: "model-option-not-found", requestedModel: raw, currentModel: detectCurrentModelLabel() };
+    }
+
+    triggerRealisticApprovalClick(matchedOption);
+    await sleepMs(260);
+    return {
+      ok: true,
+      switched: true,
+      requestedModel: raw,
+      previousModel: beforeLabel,
+      currentModel: detectCurrentModelLabel()
+    };
   }
 
   function isResponseGenerating() {
-    const stopBtns = Array.from(document.querySelectorAll(
-      "button[aria-label*='停止'], button[aria-label*='Stop'], button.stop-button"
-    ));
-    return stopBtns.some((btn) => isAvailable(btn));
+    return isActiveChatThreadStreaming();
   }
 
   function detectCurrentModelLabel() {
@@ -1945,6 +2154,485 @@
     }
     editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
     return true;
+  }
+
+  function isStopNodeStrictlyVisible(el) {
+    if (!el || el.isConnected === false) return false;
+    if (el.disabled === true || el.matches?.(":disabled")) return false;
+    if (el.classList?.contains?.("hidden") || el.classList?.contains?.("ng-hide")) return false;
+    if (el.getAttribute?.("aria-hidden") === "true" || el.getAttribute?.("aria-disabled") === "true") return false;
+    if (el.closest?.("[hidden], [inert], [aria-disabled='true'], .hidden, .ng-hide, bard-sidenav, .cdk-overlay-container, [role='alert'], [role='dialog']")) {
+      return false;
+    }
+    if (typeof el.checkVisibility === "function") {
+      if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+    }
+    if (typeof getComputedStyle === "function") {
+      try {
+        const st = getComputedStyle(el);
+        if (st && (st.display === "none" || st.visibility === "hidden" || Number.parseFloat(st.opacity ?? "1") <= 0.05)) {
+          return false;
+        }
+      } catch {}
+    }
+    return true;
+  }
+
+  function isActiveChatThreadStreaming() {
+    const scopes = [
+      document.querySelector("input-area-v2"),
+      document.querySelector(".input-area-container"),
+      document.querySelector("main, [role='main'], chat-window")
+    ].filter(Boolean);
+    const explicitStopBtnSel = "button[aria-label*='回答を停止'], button[aria-label*='生成を停止'], button[aria-label*='Stop response' i], button.stop-button, button.send-button.stop";
+    const stopIconSel = "mat-icon[fonticon='stop_circle'], .stop-icon";
+
+    for (const scope of scopes) {
+      for (const btn of scope.querySelectorAll(explicitStopBtnSel)) {
+        if (isStopNodeStrictlyVisible(btn) && !/(?:送信|send|submit|音声|mic|microphone)/i.test(btn.getAttribute?.("aria-label") || "")) {
+          return true;
+        }
+      }
+      for (const icon of scope.querySelectorAll(stopIconSel)) {
+        // Must verify the icon ITSELF is visible AND its parent button is actually in Stop state (not an idle Send/Mic button keeping a hidden .stop-icon child)
+        if (!isStopNodeStrictlyVisible(icon)) continue;
+        const btn = icon.closest?.("button") || icon;
+        if (!isStopNodeStrictlyVisible(btn)) continue;
+        const aria = String(btn.getAttribute?.("aria-label") || "").trim();
+        if (/(?:送信|send|submit|音声|mic|microphone)/i.test(aria)) continue;
+        if (btn === icon || isStopButtonState(btn) || !aria) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function hasActiveThreadPendingApproval() {
+    for (const item of approvalCards()) {
+      const el = item.element;
+      if (!el || el.isConnected === false) continue;
+      // Scope strictly to the active conversation thread or official draft-approval card (exclude background Neon floating toasts for other tasks)
+      const isOfficialDraftCard = Boolean(el.matches?.("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval"));
+      const inMainThread = isOfficialDraftCard || Boolean(el.closest?.(activeChatThreadRootSelector));
+      if (!inMainThread) continue;
+      if (approvedButtons.has(item.allow)) continue;
+      if (canAttemptButton(item.allow) || item.requiresPage) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function getSelfImproveBusyState() {
+    if (evaluating || inFlightKeys.size > 0) {
+      return { busy: true, busyReason: "auto-approving" };
+    }
+    if (isActiveChatThreadStreaming()) {
+      return { busy: true, busyReason: "streaming" };
+    }
+    if (hasActiveThreadPendingApproval()) {
+      return { busy: true, busyReason: "pending-approval" };
+    }
+    return { busy: false, busyReason: "" };
+  }
+
+  function writeMultilinePromptToGeminiComposer(editor, promptText) {
+    if (!editor || typeof promptText !== "string") return false;
+    const normalized = promptText.replace(/\r\n/g, "\n");
+    try { editor.focus?.(); } catch {}
+
+    if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+      editor.value = normalized;
+      try { editor.dispatchEvent(new Event("input", { bubbles: true, composed: true })); } catch {}
+      try { editor.dispatchEvent(new Event("change", { bubbles: true })); } catch {}
+      return true;
+    }
+
+    // Trusted-Types-safe DOM assembly for Quill (.ql-editor): never use innerHTML or multiline execCommand('insertText')
+    const lines = normalized.split("\n");
+    const frag = typeof document.createDocumentFragment === "function"
+      ? document.createDocumentFragment()
+      : null;
+    const paragraphNodes = lines.map((line) => {
+      const p = document.createElement("p");
+      if (line.length > 0) {
+        if (typeof document.createTextNode === "function") {
+          p.appendChild(document.createTextNode(line));
+        } else {
+          p.textContent = line;
+        }
+      } else {
+        p.appendChild(document.createElement("br"));
+      }
+      if (frag) frag.appendChild(p);
+      return p;
+    });
+
+    if (typeof editor.replaceChildren === "function") {
+      if (frag) editor.replaceChildren(frag);
+      else editor.replaceChildren(...paragraphNodes);
+    } else {
+      while (editor.firstChild) {
+        editor.removeChild(editor.firstChild);
+      }
+      if (frag) editor.appendChild(frag);
+      else paragraphNodes.forEach((p) => editor.appendChild(p));
+    }
+
+    try { editor.classList?.remove?.("ql-blank"); } catch {}
+
+    // Move caret to end of Quill editor so Quill Selection & Angular rich-textarea recognize active input
+    try {
+      if (typeof window.getSelection === "function" && typeof document.createRange === "function") {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        sel?.removeAllRanges?.();
+        sel?.addRange?.(range);
+      }
+    } catch {}
+
+    try {
+      editor.dispatchEvent(new InputEvent("input", {
+        bubbles: true,
+        composed: true,
+        cancelable: false,
+        inputType: "insertFromPaste",
+        data: normalized
+      }));
+    } catch {
+      try { editor.dispatchEvent(new Event("input", { bubbles: true, composed: true })); } catch {}
+    }
+    try { editor.dispatchEvent(new Event("change", { bubbles: true })); } catch {}
+    try {
+      if (typeof KeyboardEvent === "function") {
+        editor.dispatchEvent(new KeyboardEvent("keyup", {
+          key: " ",
+          code: "Space",
+          bubbles: true,
+          composed: true
+        }));
+      }
+    } catch {}
+    return true;
+  }
+
+  function didComposerSubmissionTakeEffect(expectedTextLength = 0) {
+    const remaining = readDraftText();
+    if (!remaining) return true;
+    if (expectedTextLength >= 80 && remaining.length < Math.min(20, Math.floor(expectedTextLength / 4))) {
+      return true;
+    }
+    if (isActiveChatThreadStreaming()) return true;
+    const stopCandidate = document.querySelector("button.send-button.stop, button.stop-button, button[aria-label*='停止'], button[aria-label*='Stop']");
+    if (stopCandidate && isAvailable(stopCandidate) && isStopButtonState(stopCandidate)) {
+      return true;
+    }
+    return false;
+  }
+
+  async function waitForSubmissionConfirmation(expectedTextLength, timeoutMs = 1000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (didComposerSubmissionTakeEffect(expectedTextLength)) return true;
+      await sleepMs(80);
+    }
+    return didComposerSubmissionTakeEffect(expectedTextLength);
+  }
+
+  function dispatchComposerEnterKey(editor, { ctrlOrMeta = false } = {}) {
+    if (!editor) return;
+    try { editor.focus?.(); } catch {}
+    try {
+      if (typeof window.getSelection === "function" && typeof document.createRange === "function") {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        sel?.removeAllRanges?.();
+        sel?.addRange?.(range);
+      }
+    } catch {}
+    if (typeof KeyboardEvent !== "function") return;
+    const baseInit = {
+      key: "Enter",
+      code: "Enter",
+      keyCode: 13,
+      which: 13,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      ctrlKey: ctrlOrMeta,
+      metaKey: ctrlOrMeta
+    };
+    try { editor.dispatchEvent(new KeyboardEvent("keydown", baseInit)); } catch {}
+    try { editor.dispatchEvent(new KeyboardEvent("keypress", baseInit)); } catch {}
+    try { editor.dispatchEvent(new KeyboardEvent("keyup", baseInit)); } catch {}
+  }
+
+  async function submitGeminiComposerWithVerification(editor, expectedTextLength) {
+    let sendBtn = null;
+    for (let i = 0; i < 20; i++) {
+      sendBtn = findSendButton();
+      if (sendBtn) break;
+      if (document.visibilityState !== "visible" && i % 2 === 0) {
+        emitBridgeWakeup();
+      }
+      await sleepMs(80);
+    }
+
+    // Strategy 1: Realistic pointer/mouse click on active send button
+    if (sendBtn) {
+      triggerRealisticApprovalClick(sendBtn);
+      if (await waitForSubmissionConfirmation(expectedTextLength, 1100)) {
+        return { sent: true, strategy: "send-button-realistic" };
+      }
+
+      // Strategy 2: Direct native .click() on send button (handles Angular listeners ignoring synthetic pointerup)
+      const freshBtn = findSendButton() || sendBtn;
+      if (freshBtn && !isButtonDisabled(freshBtn) && !isStopButtonState(freshBtn) && !isMicOrVoiceButtonState(freshBtn)) {
+        try { freshBtn.click?.(); } catch {}
+        if (await waitForSubmissionConfirmation(expectedTextLength, 900)) {
+          return { sent: true, strategy: "send-button-click" };
+        }
+      }
+    }
+
+    // Strategy 3: Native Enter key submission on .ql-editor
+    const activeEditor = findPromptEditor() || editor;
+    if (activeEditor) {
+      dispatchComposerEnterKey(activeEditor, { ctrlOrMeta: false });
+      if (await waitForSubmissionConfirmation(expectedTextLength, 1000)) {
+        return { sent: true, strategy: "editor-enter-key" };
+      }
+
+      // Strategy 4: Ctrl/Meta+Enter submission fallback
+      dispatchComposerEnterKey(activeEditor, { ctrlOrMeta: true });
+      if (await waitForSubmissionConfirmation(expectedTextLength, 800)) {
+        return { sent: true, strategy: "editor-mod-enter-key" };
+      }
+    }
+
+    return {
+      sent: false,
+      strategy: sendBtn ? "unconfirmed-after-retries" : "send-button-unavailable"
+    };
+  }
+
+  async function injectSelfImproveReportIntoComposer({
+    targetCid = "",
+    promptText = "",
+    autoSend = false,
+    triggerSource = "manual",
+    preserveExistingDraft = false,
+    preferredModel = ""
+  } = {}) {
+    const cleanTarget = normalizeConversationId(targetCid);
+    const text = typeof promptText === "string" ? promptText.trim() : "";
+    if (!text) return { ok: false, reason: "empty-prompt" };
+
+    // v4.19.8: バックグラウンドタブでの自律ループ実行時は page-bridge の rAF/visibility 擬装を一時有効化
+    const shouldHoldBridge = document.visibilityState !== "visible" || triggerSource === "auto";
+    if (shouldHoldBridge) {
+      smoothLoopBackgroundBridgeHold = true;
+      syncPageBridgeState(true);
+    }
+    try {
+    // Wait for route & Quill editor readiness (extended in background tabs where Angular hydrates slower)
+    const deadline = Date.now() + (document.visibilityState !== "visible" ? 4500 : 2200);
+    let editor = findPromptEditor();
+    let waitTicks = 0;
+    while ((!editor || (cleanTarget && extractConversationId(location.href) !== cleanTarget)) && Date.now() < deadline) {
+      if (shouldHoldBridge && waitTicks % 3 === 0) {
+        emitBridgeWakeup();
+      }
+      waitTicks += 1;
+      await sleepMs(90);
+      editor = findPromptEditor();
+    }
+    if (cleanTarget && extractConversationId(location.href) !== cleanTarget) {
+      return { ok: false, reason: "route-mismatch", currentCid: extractConversationId(location.href) };
+    }
+    if (!editor) {
+      return { ok: false, reason: "editor-not-found" };
+    }
+
+    const existingDraft = readDraftText();
+    const hasNonReportUserDraft = Boolean(existingDraft && !existingDraft.startsWith("[GG-SMOOTH-REPORT"));
+    const isUnattendedAuto = triggerSource === "auto" || preserveExistingDraft === true;
+
+    // Never overwrite a user's unsent draft during unattended auto-loop dispatch
+    if (isUnattendedAuto && hasNonReportUserDraft) {
+      return { ok: false, skipped: true, reason: "composer-has-draft" };
+    }
+
+    const busyState = getSelfImproveBusyState();
+    if (busyState.busy) {
+      if (isUnattendedAuto) {
+        return { ok: false, busy: true, busyReason: busyState.busyReason, reason: "task-busy" };
+      }
+      // Manual click on "⚡ 即送信" while genuinely streaming/approving: safely draft into composer without pressing Send
+      if (autoSend) {
+        const composedWhenBusy = hasNonReportUserDraft ? `${existingDraft}\n\n${text}` : text;
+        const draftedWhileBusy = writeMultilinePromptToGeminiComposer(editor, composedWhenBusy);
+        if (!draftedWhileBusy) {
+          return { ok: false, busy: true, busyReason: busyState.busyReason, reason: "task-busy" };
+        }
+        return {
+          ok: true,
+          mode: "drafted-busy-held",
+          busyReason: busyState.busyReason,
+          cid: extractConversationId(location.href),
+          charCount: composedWhenBusy.length
+        };
+      }
+      // Manual click on "🔧 入力欄へ流し込む" (autoSend === false): always proceed to write draft into composer
+    }
+
+    const finalText = (!isUnattendedAuto && hasNonReportUserDraft)
+      ? `${existingDraft}\n\n${text}`
+      : text;
+
+    const wrote = writeMultilinePromptToGeminiComposer(editor, finalText);
+    if (!wrote) {
+      return { ok: false, reason: "write-failed" };
+    }
+
+    if (!autoSend) {
+      return {
+        ok: true,
+        mode: "drafted",
+        cid: extractConversationId(location.href),
+        charCount: finalText.length
+      };
+    }
+
+    let modelSwitchResult = null;
+    if (preferredModel) {
+      modelSwitchResult = await selectGeminiModelIfRequested(preferredModel);
+    }
+
+    // Revalidate route, editor identity, draft integrity, and idle state right before submitting
+    if (cleanTarget && extractConversationId(location.href) !== cleanTarget) {
+      return { ok: false, reason: "route-changed-before-send", currentCid: extractConversationId(location.href) };
+    }
+    const currentEditor = findPromptEditor();
+    const currentDraft = readDraftText();
+    if (currentEditor && currentEditor !== editor) {
+      return { ok: false, reason: "editor-changed-before-send" };
+    }
+    if (currentDraft && !currentDraft.includes("[GG-SMOOTH-REPORT")) {
+      return { ok: false, reason: "draft-modified-before-send" };
+    }
+    const preSendBusy = getSelfImproveBusyState();
+    if (preSendBusy.busy) {
+      return {
+        ok: true,
+        mode: "drafted-busy-held",
+        busyReason: preSendBusy.busyReason,
+        cid: extractConversationId(location.href),
+        charCount: finalText.length,
+        modelSwitch: modelSwitchResult
+      };
+    }
+
+    const submitRes = await submitGeminiComposerWithVerification(currentEditor || editor, finalText.length);
+    if (!submitRes.sent) {
+      return {
+        ok: true,
+        mode: submitRes.strategy === "send-button-unavailable" ? "drafted-send-unavailable" : "drafted-send-unconfirmed",
+        submitStrategy: submitRes.strategy,
+        cid: extractConversationId(location.href),
+        charCount: finalText.length,
+        modelSwitch: modelSwitchResult
+      };
+    }
+
+    return {
+      ok: true,
+      mode: "sent",
+      submitStrategy: submitRes.strategy,
+      cid: extractConversationId(location.href),
+      charCount: finalText.length,
+      modelSwitch: modelSwitchResult
+    };
+    } finally {
+      if (shouldHoldBridge) {
+        smoothLoopBackgroundBridgeHold = false;
+        syncPageBridgeState(false);
+      }
+    }
+  }
+
+  function captureRenderedTurnsSignature() {
+    const root = document.querySelector("main, [role='main'], chat-window");
+    if (!root) return "";
+    const turns = Array.from(root.querySelectorAll(bodyTurnSel));
+    if (turns.length === 0) return "";
+    const first = turns[0];
+    const last = turns[turns.length - 1];
+    const firstId = first.getAttribute?.("data-message-id") || first.getAttribute?.("data-response-id") || first.id || "";
+    const lastId = last.getAttribute?.("data-message-id") || last.getAttribute?.("data-response-id") || last.id || "";
+    const headTxt = (first.textContent || "").trim().slice(0, 48);
+    const tailTxt = (last.textContent || "").trim().slice(0, 48);
+    return `${turns.length}:${firstId}:${lastId}:${headTxt}:${tailTxt}`;
+  }
+
+  let activeHydrationWatchCleanup = null;
+  function scheduleHydrationTelemetry(targetCid, navId, preNavTurnSig = "") {
+    if (!targetCid || !navId) return;
+    if (activeHydrationWatchCleanup) {
+      try { activeHydrationWatchCleanup(); } catch {}
+      activeHydrationWatchCleanup = null;
+    }
+    const startedAt = Date.now();
+    const reportIfHydrated = () => {
+      if (extractConversationId(location.href) !== targetCid) return false;
+      if (!hasRenderedTurnsInMain()) return false;
+      if (preNavTurnSig && captureRenderedTurnsSignature() === preNavTurnSig) return false;
+      const hydrationMs = Math.max(0, Date.now() - startedAt);
+      void chrome.runtime.sendMessage({
+        source: "gemini-auto-approval-content",
+        type: "smooth-hydration-metric",
+        navId,
+        id: targetCid,
+        url: location.href,
+        hydrationMs
+      }).catch(() => {});
+      return true;
+    };
+    if (reportIfHydrated()) return;
+
+    const root = document.querySelector("main, [role='main'], chat-window") || document.body;
+    if (!root) return;
+    let obs = null;
+    let timerId = null;
+    const cleanup = () => {
+      if (timerId !== null) clearTimeout(timerId);
+      timerId = null;
+      try { obs?.disconnect(); } catch {}
+      if (activeHydrationWatchCleanup === cleanup) {
+        activeHydrationWatchCleanup = null;
+      }
+    };
+    obs = new MutationObserver(() => {
+      if (extractConversationId(location.href) !== targetCid) {
+        cleanup();
+        return;
+      }
+      if (reportIfHydrated()) {
+        cleanup();
+      }
+    });
+    try {
+      obs.observe(root, { childList: true, subtree: true });
+    } catch {
+      return;
+    }
+    timerId = setTimeout(cleanup, 4500);
+    activeHydrationWatchCleanup = cleanup;
   }
 
   const nonRepoOwners = new Set([
@@ -2653,18 +3341,32 @@
   const fallbackSidebarRootSelector = "nav, [role='navigation']";
   const sidebarNavSelector = `${dedicatedSidebarRootSelector}, ${fallbackSidebarRootSelector}`;
 
+  let cachedSidebarNavRoot = null;
   function resolveSidebarNavRoot() {
+    if (cachedSidebarNavRoot && cachedSidebarNavRoot.isConnected) {
+      return cachedSidebarNavRoot;
+    }
     const convHintSel = "a[href*='/app/'], [data-test-id='conversation'], .conversations-container, .conversation-items-container";
     const dedicated = Array.from(document.querySelectorAll(dedicatedSidebarRootSelector));
     for (const el of dedicated) {
-      if (el.querySelector(convHintSel)) return el;
+      if (el.querySelector(convHintSel)) {
+        cachedSidebarNavRoot = el;
+        return el;
+      }
     }
-    if (dedicated.length > 0) return dedicated[0];
+    if (dedicated.length > 0) {
+      cachedSidebarNavRoot = dedicated[0];
+      return dedicated[0];
+    }
     const fallbacks = Array.from(document.querySelectorAll(fallbackSidebarRootSelector));
     for (const el of fallbacks) {
-      if (el.querySelector(convHintSel)) return el;
+      if (el.querySelector(convHintSel)) {
+        cachedSidebarNavRoot = el;
+        return el;
+      }
     }
-    return fallbacks[0] || null;
+    cachedSidebarNavRoot = fallbacks[0] || null;
+    return cachedSidebarNavRoot;
   }
 
   function extractConversationIdFromSidebarNode(node) {
@@ -2677,20 +3379,25 @@
         if (id) return { id, absUrl };
       } catch {}
     }
-    const attrId = (
+    const acctPrefix = location.pathname.match(/^(\/u\/\d+)\//)?.[1] || "";
+    const rawAttrId = (
       node.getAttribute("data-conversation-id") ||
       node.getAttribute("data-conv-id") ||
       ""
-    ).replace(/^c_/i, "").trim();
+    ).trim();
+    const attrId = rawAttrId.replace(/^c_(?=[0-9a-f]{12,32}$)/i, "");
     if (/^[0-9a-f]{12,32}$/i.test(attrId)) {
       const id = attrId.toLowerCase();
-      return { id, absUrl: new URL(`/app/${id}`, location.origin).href };
+      return { id, absUrl: new URL(`${acctPrefix}/app/${id}`, location.origin).href };
+    }
+    if (/^[A-Za-z0-9_-]{4,128}$/.test(attrId)) {
+      return { id: attrId, absUrl: new URL(`${acctPrefix}/app/${attrId}`, location.origin).href };
     }
     const jslog = node.getAttribute("jslog") || "";
     const m = jslog.match(/(?:^|[^A-Za-z0-9_])c_([0-9a-f]{12,32})(?:$|[^A-Za-z0-9_])/i);
     if (m) {
       const id = m[1].toLowerCase();
-      return { id, absUrl: new URL(`/app/${id}`, location.origin).href };
+      return { id, absUrl: new URL(`${acctPrefix}/app/${id}`, location.origin).href };
     }
     return { id: "", absUrl: "" };
   }
@@ -2988,8 +3695,7 @@
     observedSidebarRoot = navRoot;
     applyOfficialSidebarArchiveVisibility();
     sidebarObserver = new MutationObserver(() => {
-      applyOfficialSidebarArchiveVisibility();
-      scheduleSidebarCatalogScan(60);
+      scheduleSidebarCatalogScan(350);
     });
     try {
       sidebarObserver.observe(navRoot, {
@@ -3547,23 +4253,278 @@
     return `/app/${targetId}`;
   }
 
+  function nowPerfMs() {
+    return typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  }
+
+  function detectContentSurface(pathname) {
+    if (typeof pathname !== "string") return "other";
+    if (/^\/u\/\d+\/gem(?:\/|$)/.test(pathname)) return "u-gem";
+    if (/^\/gem(?:\/|$)/.test(pathname)) return "gem";
+    if (/^\/u\/\d+\/app(?:\/|$)/.test(pathname)) return "u-app";
+    if (/^\/app(?:\/|$)/.test(pathname)) return "app";
+    if (/^\/(?:u\/\d+\/)?notebook/.test(pathname)) return "notebook";
+    return "other";
+  }
+
+  function describeContentSidebarNodeSchema(node) {
+    if (!node || typeof node !== "object") return "";
+    const tag = typeof node.tagName === "string" ? node.tagName.toLowerCase() : "a";
+    const parts = [tag];
+    const rawHref = node.getAttribute?.("href") || node.href || "";
+    if (typeof rawHref === "string" && rawHref) {
+      if (rawHref.includes("/gem/")) parts.push("[href*=/gem/]");
+      else if (rawHref.includes("/app/")) parts.push("[href*=/app/]");
+    }
+    const testId = node.hasAttribute?.("data-test-id") ? (node.getAttribute?.("data-test-id") || "") : "";
+    if (testId && /^[A-Za-z0-9_-]{1,32}$/.test(testId)) parts.push(`[data-test-id=${testId}]`);
+    if (node.hasAttribute?.("data-conversation-id")) parts.push("[data-conversation-id]");
+    else if (node.hasAttribute?.("data-conv-id")) parts.push("[data-conv-id]");
+    const jslog = node.hasAttribute?.("jslog") ? (node.getAttribute?.("jslog") || "") : "";
+    if (typeof jslog === "string" && /c_[A-Za-z0-9_-]{4,}/i.test(jslog)) parts.push("[jslog*=c_]");
+    if (node.hasAttribute?.("routerlink") || node.hasAttribute?.("ng-reflect-router-link")) parts.push("[routerlink]");
+    return parts.join("");
+  }
+
+  let cachedSidebarStructureMeta = {
+    at: 0,
+    routerLinkAttr: false,
+    sidebarItemCount: 0,
+    sampleSchema: ""
+  };
+  let sidebarStructureRefreshScheduled = false;
+
+  function refreshSidebarStructureMetaNow() {
+    try {
+      const navRoot = resolveSidebarNavRoot() || document;
+      const allCandidates = navRoot?.querySelectorAll?.(sidebarConvItemSelector) || [];
+      const firstNode = allCandidates[0] || null;
+      let routerLinkAttr = false;
+      const limit = Math.min(allCandidates.length, 16);
+      for (let i = 0; i < limit; i++) {
+        const n = allCandidates[i];
+        if (n?.hasAttribute?.("routerlink") || n?.hasAttribute?.("ng-reflect-router-link")) {
+          routerLinkAttr = true;
+          break;
+        }
+      }
+      cachedSidebarStructureMeta = {
+        at: Date.now(),
+        routerLinkAttr,
+        sidebarItemCount: allCandidates.length,
+        sampleSchema: firstNode ? describeContentSidebarNodeSchema(firstNode) : ""
+      };
+    } catch {}
+  }
+
+  function scheduleSidebarStructureMetaRefresh() {
+    if (sidebarStructureRefreshScheduled) return;
+    sidebarStructureRefreshScheduled = true;
+    setTimeout(() => {
+      sidebarStructureRefreshScheduled = false;
+      refreshSidebarStructureMetaNow();
+    }, 120);
+  }
+
+  function probeContentLiveStructure(matchedNode = null) {
+    const now = Date.now();
+    const isFresh = cachedSidebarStructureMeta.at > 0 && (now - cachedSidebarStructureMeta.at) < 15_000;
+    if (!isFresh) {
+      if (matchedNode) {
+        // O(1) on critical click path: use matchedNode schema immediately and refresh count asynchronously
+        scheduleSidebarStructureMetaRefresh();
+      } else {
+        refreshSidebarStructureMetaNow();
+      }
+    }
+    const matchedSchema = matchedNode ? describeContentSidebarNodeSchema(matchedNode) : "";
+    const routerLinkAttr = matchedNode
+      ? Boolean(matchedNode.hasAttribute?.("routerlink") || matchedNode.hasAttribute?.("ng-reflect-router-link") || cachedSidebarStructureMeta.routerLinkAttr)
+      : cachedSidebarStructureMeta.routerLinkAttr;
+    return {
+      surface: detectContentSurface(location.pathname),
+      domSchema: matchedSchema || cachedSidebarStructureMeta.sampleSchema || "",
+      matchedSchema,
+      routerCaps: {
+        navigationApi: typeof window.navigation === "object" && window.navigation !== null,
+        ngGetComponent: false,
+        ngGetInjector: false,
+        routerLinkAttr,
+        sidebarItemCount: cachedSidebarStructureMeta.sidebarItemCount || (matchedNode ? 1 : 0)
+      }
+    };
+  }
+
+  function armTitleGuardNonBlocking(cid, expectedTitle) {
+    const cleanTitle = typeof expectedTitle === "string" ? expectedTitle.trim() : "";
+    if (!cleanTitle || /^(?:Google\s+Gemini|Gemini|会話\s+[A-Za-z0-9_-]{4,16})$/i.test(cleanTitle)) return;
+    try { document.title = cleanTitle; } catch {}
+    try {
+      window.postMessage({
+        source: spaNavChannel,
+        type: "arm-title-guard",
+        targetId: cid,
+        expectedTitle: cleanTitle
+      }, location.origin);
+    } catch {}
+  }
+
+  function dispatchFastSpaClick(el) {
+    if (!el || typeof el.dispatchEvent !== "function") return false;
+    el.dispatchEvent(new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      button: 0,
+      buttons: 1,
+      detail: 1
+    }));
+    return true;
+  }
+
+  // v4.19.8: Event-driven Navigation API (currententrychange) waiter eliminates polling lag and premature Lane 2 duplicate clicks
+  function waitForConversationUrlMatch(cid, maxWaitMs = 180) {
+    if (extractConversationId(location.href) === cid) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let settled = false;
+      const timers = [];
+      const navApi = typeof window.navigation === "object" && window.navigation && typeof window.navigation.addEventListener === "function"
+        ? window.navigation
+        : null;
+      const done = (matched) => {
+        if (settled) return;
+        settled = true;
+        for (const tid of timers) clearTimeout(tid);
+        if (navApi) {
+          try { navApi.removeEventListener("currententrychange", onNavChange); } catch {}
+        }
+        resolve(matched);
+      };
+      const check = () => {
+        if (extractConversationId(location.href) === cid) done(true);
+      };
+      const onNavChange = () => check();
+      if (navApi) {
+        try { navApi.addEventListener("currententrychange", onNavChange); } catch {}
+      }
+      queueMicrotask(check);
+      for (const stepMs of [4, 14, 32, 65, 110]) {
+        if (stepMs < maxWaitMs) timers.push(setTimeout(check, stepMs));
+      }
+      timers.push(setTimeout(() => done(extractConversationId(location.href) === cid), Math.max(20, maxWaitMs)));
+    });
+  }
+
   async function performInPageSpaNavigation({
     targetId = "",
     targetUrl = "",
     replaceHistory = false,
     expectedTitle = "",
-    verifyTimeoutMs = 550
+    verifyTimeoutMs = 420
   } = {}) {
+    const startedAt = nowPerfMs();
     const cid = extractConversationId(targetId || targetUrl || "");
     if (!cid) return { ok: false, reason: "invalid-id" };
     if (extractConversationId(location.href) === cid) {
-      return { ok: true, method: "already-here", href: location.href };
+      if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
+      return { ok: true, method: "already-here", href: location.href, routerSwitchMs: 0 };
     }
 
     bypassSidebarInterceptUntil = Date.now() + 1200;
     const targetPath = buildAccountAwareAppPath(cid, targetUrl);
+    const spaBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || "";
+
+    // FAST LANE 1 (0ms IPC / 0 postMessage / 0 executeScript): Direct Isolated-World DOM click on rendered sidebar item
+    const directNode = findSidebarLinkById(cid);
+    if (directNode) {
+      try {
+        // Click FIRST before building telemetry metadata so Angular router starts immediately
+        dispatchFastSpaClick(directNode);
+        if (extractConversationId(location.href) !== cid && directNode.tagName !== "A" && typeof directNode.querySelector === "function") {
+          const inner = directNode.querySelector("a[href], [role='link'], [role='button'], .conversation-title, [data-test-id*='title']");
+          if (inner && inner !== directNode) dispatchFastSpaClick(inner);
+        }
+        const matched = extractConversationId(location.href) === cid ? true : await waitForConversationUrlMatch(cid, 180);
+        if (matched) {
+          const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
+          const structureSnap = probeContentLiveStructure(directNode);
+          if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
+          setTimeout(() => {
+            onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: true });
+          }, 0);
+          return {
+            ok: true,
+            method: "spa-link",
+            href: location.href,
+            routerSwitchMs,
+            inSidebarDom: true,
+            spaBridgeVersionAttr: spaBridgeAttr || "3",
+            ...structureSnap
+          };
+        }
+      } catch {}
+    }
+    const structureSnap = probeContentLiveStructure(directNode);
+
+    // FAST LANE 1.5 (Off-DOM conversations #122+ / patrol off-DOM): Transient synthetic <a href> click inside sidebar root for delegated Wiz/Angular router
+    if (!directNode && typeof document.createElement === "function") {
+      const host = resolveSidebarNavRoot() || document.body;
+      if (host && typeof host.appendChild === "function") {
+        let tempAnchor = null;
+        const preventDefaultGuard = (ev) => {
+          if (ev && ev.target === tempAnchor && !ev.defaultPrevented && typeof ev.preventDefault === "function") {
+            ev.preventDefault();
+          }
+        };
+        try {
+          tempAnchor = document.createElement("a");
+          if (tempAnchor && typeof tempAnchor.setAttribute === "function") {
+            tempAnchor.setAttribute("href", targetPath);
+            tempAnchor.setAttribute("data-gg-synthetic-spa", "1");
+            if (tempAnchor.style) tempAnchor.style.display = "none";
+            window.addEventListener("click", preventDefaultGuard, false);
+            host.appendChild(tempAnchor);
+            bypassSidebarInterceptUntil = Date.now() + 1200;
+            dispatchFastSpaClick(tempAnchor);
+          }
+        } catch {} finally {
+          try { window.removeEventListener("click", preventDefaultGuard, false); } catch {}
+          try {
+            if (tempAnchor) {
+              if (typeof tempAnchor.remove === "function") tempAnchor.remove();
+              else if (typeof host.removeChild === "function") host.removeChild(tempAnchor);
+            }
+          } catch {}
+        }
+        const syntheticMatched = extractConversationId(location.href) === cid
+          ? true
+          : await waitForConversationUrlMatch(cid, replaceHistory ? 180 : 120);
+        if (syntheticMatched) {
+          const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
+          if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
+          setTimeout(() => {
+            onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: false });
+          }, 0);
+          return {
+            ok: true,
+            method: "spa-synthetic-link",
+            href: location.href,
+            routerSwitchMs,
+            inSidebarDom: false,
+            spaBridgeVersionAttr: spaBridgeAttr || "3",
+            ...structureSnap
+          };
+        }
+      }
+    }
+
+    // LANE 2: MAIN-world page-bridge.js History pushState/replaceState + PopStateEvent
     const requestId = crypto.randomUUID();
-    const waitBudgetMs = Math.max(300, Number(verifyTimeoutMs) || 550) + 320;
+    const effectiveVerifyMs = Math.max(180, Math.min(600, Number(verifyTimeoutMs) || 420));
+    const waitBudgetMs = spaBridgeAttr === "3" ? (effectiveVerifyMs + 160) : Math.max(320, Math.min(effectiveVerifyMs, 480));
 
     const bridgeResult = await new Promise((resolve) => {
       const timerId = setTimeout(() => {
@@ -3586,7 +4547,8 @@
           targetPath,
           replaceHistory: replaceHistory === true,
           expectedTitle: typeof expectedTitle === "string" ? expectedTitle : "",
-          verifyTimeoutMs
+          verifyTimeoutMs: effectiveVerifyMs,
+          skipTier1: Boolean(directNode)
         }, location.origin);
       } catch {
         clearTimeout(timerId);
@@ -3595,38 +4557,34 @@
       }
     });
 
+    const latestBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || spaBridgeAttr;
     if (bridgeResult?.ok) {
       onUrlChanged();
-      return bridgeResult;
+      return {
+        ...structureSnap,
+        ...bridgeResult,
+        inSidebarDom: Boolean(directNode || bridgeResult.inSidebarDom),
+        routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt)),
+        spaBridgeVersionAttr: latestBridgeAttr
+      };
     }
 
-    // Isolated-world fallback if MAIN-world bridge timed out before replying
     if (!bridgeResult) {
-      const link = findSidebarLinkById(cid);
-      if (link) {
-        bypassSidebarInterceptUntil = Date.now() + 900;
-        try {
-          const ev = new MouseEvent("click", {
-            bubbles: true,
-            cancelable: true,
-            composed: true,
-            view: window,
-            button: 0,
-            buttons: 1,
-            detail: 1
-          });
-          link.dispatchEvent(ev);
-          await sleepMs(60);
-          if (extractConversationId(location.href) === cid) {
-            onUrlChanged();
-            return { ok: true, method: "isolated-spa-link", href: location.href };
-          }
-        } catch {}
-      }
-      return { ok: false, reason: "bridge-timeout" };
+      return {
+        ok: false,
+        reason: "bridge-timeout",
+        inSidebarDom: Boolean(directNode),
+        routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt)),
+        ...structureSnap
+      };
     }
 
-    return bridgeResult;
+    return {
+      ...structureSnap,
+      ...bridgeResult,
+      inSidebarDom: Boolean(directNode || bridgeResult.inSidebarDom),
+      routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt))
+    };
   }
 
   let lastRpcForwardAt = 0;
@@ -3685,16 +4643,14 @@
     if (!(target instanceof Element)) return;
     const navRoot = target.closest(sidebarNavSelector);
     if (!navRoot) return;
-    const a = target.closest(sidebarConvLinkSelector);
+    const a = target.closest(sidebarConvLinkSelector) || target.closest(sidebarConvItemSelector);
     if (!a || !navRoot.contains(a)) return;
     const innerControl = target.closest("button, [role='menu'], [role='menuitem']");
     if (innerControl && innerControl !== a) return;
-    const href = a.href || a.getAttribute("href") || "";
-    if (!href) return;
-    let absUrl = href;
-    try { absUrl = new URL(href, location.origin).href; } catch { return; }
-    const targetCid = extractConversationId(absUrl);
-    if (!targetCid) return;
+    const extracted = extractConversationIdFromSidebarNode(a);
+    const targetCid = extracted.id;
+    const absUrl = extracted.absUrl;
+    if (!targetCid || !absUrl) return;
     const currentCid = extractConversationId(location.href);
     if (targetCid === currentCid) return;
     const clickedTitleNode = a.querySelector("[class*='title'], [data-test-id*='title'], .conversation-title");
@@ -3737,15 +4693,44 @@
 
   function findSidebarLinkById(cid) {
     const navRoot = resolveSidebarNavRoot();
-    if (!navRoot) return null;
-    const links = navRoot.querySelectorAll(sidebarConvLinkSelector);
-    for (const a of links) {
-      const href = a.href || a.getAttribute("href") || "";
-      if (!href) continue;
-      try {
-        const absUrl = new URL(href, location.origin).href;
-        if (extractConversationId(absUrl) === cid) return a;
-      } catch {}
+    const roots = navRoot ? [navRoot, document] : [document];
+    const safeCid = typeof cid === "string" && /^[A-Za-z0-9_-]{4,128}$/.test(cid) ? cid : "";
+    if (safeCid) {
+      const primarySel = `a[href*="/app/${safeCid}"]`;
+      const secondarySel = [
+        `a[href*="/${safeCid}"]`,
+        `[data-conversation-id="${safeCid}"]`,
+        `[data-conv-id="${safeCid}"]`,
+        `[jslog*="c_${safeCid}"]`
+      ].join(", ");
+      for (const root of roots) {
+        if (!root || typeof root.querySelector !== "function") continue;
+        try {
+          const direct = root.querySelector(primarySel) || root.querySelector(secondarySel);
+          if (direct) {
+            if (root === document && direct.closest?.("main, [role='main'], chat-window, input-area-v2, .input-area-container")) {
+              // skip main-body links
+            } else if (extractConversationIdFromSidebarNode(direct).id === cid) {
+              return direct;
+            }
+          }
+        } catch {}
+      }
+    }
+    let fallbackNode = null;
+    for (const root of roots) {
+      if (!root || typeof root.querySelectorAll !== "function") continue;
+      const candidates = root.querySelectorAll(sidebarConvItemSelector);
+      for (const node of candidates) {
+        if (root === document && node.closest?.("main, [role='main'], chat-window, input-area-v2, .input-area-container")) {
+          continue;
+        }
+        const { id } = extractConversationIdFromSidebarNode(node);
+        if (id !== cid) continue;
+        if (node.tagName === "A") return node;
+        if (!fallbackNode) fallbackNode = node;
+      }
+      if (fallbackNode) return fallbackNode;
     }
     return null;
   }
@@ -4279,6 +5264,7 @@
       }
       if (event?.type === "wheel" && typeof event.deltaY === "number" && event.deltaY >= 0) return;
       cancelScheduledScrollToLatest();
+      if (activeHydrationWatchCleanup) { try { activeHydrationWatchCleanup(); } catch {} activeHydrationWatchCleanup = null; }
     };
     window.addEventListener("wheel", onUserScrollIntent, { passive: true, capture: true });
     window.addEventListener("touchmove", onUserScrollIntent, { passive: true, capture: true });
@@ -4328,7 +5314,15 @@
       if (message.config) setAutoApprovalConfig(message.config, true);
       else syncPageBridgeState(true);
       reportQuotaStatusIfChanged(false);
-      if (isTargetConversation()) void evaluateAutoApproval();
+      if (isTargetConversation()) {
+        void evaluateAutoApproval();
+        if (message.type === "heartbeat" && (document.visibilityState !== "visible" || isPatrolWorkerTab) && heartbeatFollowupTimer === undefined) {
+          heartbeatFollowupTimer = setTimeout(() => {
+            heartbeatFollowupTimer = undefined;
+            if (isTargetConversation()) void evaluateAutoApproval();
+          }, 180);
+        }
+      }
       respond(true);
       return;
     }
@@ -4386,11 +5380,7 @@
       if (hasActionableCard && turboTarget) {
         void evaluateAutoApproval();
       }
-      const isStreaming = Boolean(
-        document.querySelector(
-          "button[aria-label*='回答を停止'], button[aria-label*='生成を停止'], button[aria-label*='Stop response' i], mat-icon[fonticon='stop_circle'], .stop-icon"
-        )
-      );
+      const isStreaming = isActiveChatThreadStreaming();
       const isHydratingFreshEntry = Boolean(
         turboTarget &&
         activeConvEntryWatch.cid &&
@@ -4435,6 +5425,7 @@
     }
     if (message?.source === "gemini-auto-approval" && message.type === "human-spa-navigate") {
       const targetCid = normalizeConversationId(message.id || message.url || "");
+      const preNavTurnSig = captureRenderedTurnsSignature();
       if (targetCid) {
         activeConvEntryWatch = { cid: targetCid, enteredAt: Date.now() };
         scheduleNotFoundCheckForConversation(targetCid);
@@ -4446,13 +5437,42 @@
         expectedTitle: message.expectedTitle || "",
         verifyTimeoutMs: 550
       }).then((res) => {
-        if (res?.ok && message.scrollToBottom !== false) {
-          scheduleScrollChatToLatest(targetCid);
-        }
         respond(res || { ok: false, reason: "no-response" });
+        if (res?.ok) {
+          if (message.navId && res.method !== "already-here") {
+            scheduleHydrationTelemetry(targetCid, String(message.navId), preNavTurnSig);
+          }
+          if (message.scrollToBottom !== false) {
+            setTimeout(() => scheduleScrollChatToLatest(targetCid), 0);
+          }
+        }
       }).catch((err) => {
         respond({ ok: false, reason: err?.message || "human-spa-error" });
       });
+      return true;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "check-self-improve-busy") {
+      const busyState = getSelfImproveBusyState();
+      const draft = readDraftText();
+      respond({
+        ok: true,
+        cid: extractConversationId(location.href),
+        busy: busyState.busy,
+        busyReason: busyState.busyReason,
+        hasUserDraft: Boolean(draft && !draft.startsWith("[GG-SMOOTH-REPORT")),
+        hasEditor: Boolean(findPromptEditor())
+      });
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "inject-self-improve-report") {
+      void injectSelfImproveReportIntoComposer({
+        targetCid: message.id || message.targetCid || "",
+        promptText: message.promptText || "",
+        autoSend: message.autoSend === true,
+        triggerSource: message.triggerSource || "manual",
+        preserveExistingDraft: message.preserveExistingDraft === true,
+        preferredModel: typeof message.preferredModel === "string" ? message.preferredModel : ""
+      }).then(respond, (err) => respond({ ok: false, reason: err?.message || "inject-error" }));
       return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "scroll-to-latest") {

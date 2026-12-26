@@ -85,6 +85,7 @@ const runtimeFiles = [
   "storage/project-utils.mjs",
   "storage/usage-meter-utils.mjs",
   "storage/patrol-throttle-utils.mjs",
+  "storage/smooth-loop-utils.mjs",
   "storage/idb-store.mjs",
   "storage/sqlite-engine.mjs",
   "storage/db-worker.mjs",
