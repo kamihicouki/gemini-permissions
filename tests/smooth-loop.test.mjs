@@ -551,8 +551,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.5");
-  assert.equal(pkg.version, "4.19.5");
+  assert.equal(manifest.version, "4.19.6");
+  assert.equal(pkg.version, "4.19.6");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -1358,5 +1358,162 @@ test("v4.19.5: content.js verified auto-send excludes mic button, falls back to 
     assert.equal(r3.mode, "drafted-send-unconfirmed");
   } finally {
     env3.dispose();
+  }
+});
+
+
+test("v4.19.6: O(1) direct CSS sidebar lookup & deferred onUrlChanged avoid 881-item querySelectorAll scan and forced reflow on SPA click critical path", async () => {
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  assert.match(contentSrc, /v4\.19\.6: O\(1\) single-node title\/presence lookup/);
+  assert.match(contentSrc, /cachedSidebarStructureMeta/);
+
+  let onMessageListener = null;
+  let querySelectorAllCountDuringNav = 0;
+  let navInFlight = false;
+  let currentHref = "https://gemini.google.com/app/aaaaaaaa11111111";
+
+  class FakeEl {
+    constructor() {
+      this.classList = { contains: () => false, add: () => {}, remove: () => {} };
+      this.style = {};
+    }
+    checkVisibility() { return true; }
+    closest() { return null; }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    getAttribute() { return null; }
+    setAttribute() {}
+    removeAttribute() {}
+    hasAttribute() { return false; }
+  }
+
+  const targetAnchor = Object.assign(new FakeEl(), {
+    tagName: "A",
+    nodeType: 1,
+    href: "https://gemini.google.com/app/bbbbbbbb22222222",
+    textContent: "Target Fast Task",
+    getAttribute: (k) => {
+      if (k === "href") return "/app/bbbbbbbb22222222";
+      if (k === "jslog") return '12345;track:click;["c_bbbbbbbb22222222"]';
+      return null;
+    },
+    hasAttribute: (k) => k === "href" || k === "jslog",
+    dispatchEvent(ev) {
+      if (ev?.type === "click") {
+        currentHref = "https://gemini.google.com/app/bbbbbbbb22222222";
+      }
+      return true;
+    }
+  });
+
+  const navRoot = Object.assign(new FakeEl(), {
+    tagName: "NAV",
+    nodeType: 1,
+    querySelector(sel) {
+      if (sel.includes("bbbbbbbb22222222")) return targetAnchor;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (navInFlight && typeof sel === "string" && (sel.includes("jslog") || sel.includes("/app/"))) {
+        querySelectorAllCountDuringNav += 1;
+      }
+      return [targetAnchor];
+    }
+  });
+
+  const locationObj = {
+    get href() { return currentHref; },
+    get pathname() { return new URL(currentHref).pathname; },
+    origin: "https://gemini.google.com"
+  };
+
+  const documentObj = {
+    visibilityState: "visible",
+    title: "Gemini",
+    getElementById: () => null,
+    head: { appendChild: () => {} },
+    createElement: () => Object.assign(new FakeEl(), { style: {}, setAttribute: () => {} }),
+    body: { querySelectorAll: () => [], querySelector: () => null, contains: () => true, appendChild: () => {} },
+    documentElement: { querySelectorAll: () => [], setAttribute: () => {}, removeAttribute: () => {}, getAttribute: () => "3" },
+    querySelector: (sel) => {
+      if (typeof sel === "string" && sel.includes("bbbbbbbb22222222")) return targetAnchor;
+      if (typeof sel === "string" && (sel.includes("side-nav") || sel.includes("nav"))) return navRoot;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (navInFlight && typeof sel === "string" && (sel.includes("jslog") || sel.includes("/app/"))) {
+        querySelectorAllCountDuringNav += 1;
+      }
+      if (typeof sel === "string" && (sel.includes("side-nav") || sel.includes("nav") || sel.includes("sidenav"))) {
+        return [navRoot];
+      }
+      return [targetAnchor];
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+
+  const sandbox = {
+    console,
+    crypto: { randomUUID: () => "uuid-v4196" },
+    Element: FakeEl,
+    HTMLElement: FakeEl,
+    Node: FakeEl,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Promise,
+    Date,
+    Math,
+    URL,
+    performance: { now: () => Date.now() },
+    Event: class Event { constructor(t) { this.type = t; } },
+    MouseEvent: class MouseEvent { constructor(t, init = {}) { this.type = t; Object.assign(this, init); } },
+    MutationObserver: class MutationObserver { observe() {} disconnect() {} },
+    document: documentObj,
+    location: locationObj,
+    navigation: { addEventListener() {}, removeEventListener() {} },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    postMessage: () => {},
+    chrome: {
+      runtime: {
+        id: "test-ext",
+        getManifest: () => ({ version: "4.19.6" }),
+        sendMessage: async () => ({ ok: true }),
+        onMessage: { addListener: (fn) => { onMessageListener = fn; } }
+      },
+      storage: {
+        local: { get: async () => ({}), set: async () => {} },
+        onChanged: { addListener: () => {} }
+      }
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(contentSrc, sandbox);
+
+  try {
+    navInFlight = true;
+    const res = await new Promise((resolve) => onMessageListener({
+      source: "gemini-auto-approval",
+      type: "human-spa-navigate",
+      navId: "nav_o1_1",
+      id: "bbbbbbbb22222222",
+      url: "https://gemini.google.com/app/bbbbbbbb22222222",
+      expectedTitle: "Target Fast Task"
+    }, { id: "test-ext" }, resolve));
+    navInFlight = false;
+
+    assert.equal(res.ok, true);
+    assert.equal(res.method, "spa-link");
+    assert.equal(res.inSidebarDom, true);
+    assert.equal(querySelectorAllCountDuringNav, 0, "Expected 0 full-sidebar querySelectorAll scans on SPA click critical path");
+    assert.ok(res.routerSwitchMs < 40, `Expected routerSwitchMs < 40ms, got ${res.routerSwitchMs}ms`);
+    await new Promise((r) => setTimeout(r, 25));
+  } finally {
+    sandbox.__geminiCommandApproval?.dispose?.();
   }
 });

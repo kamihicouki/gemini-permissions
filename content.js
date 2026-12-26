@@ -181,30 +181,34 @@
     return Boolean(root.querySelector(bodyTurnSel));
   }
 
-  function onUrlChanged() {
+  function onUrlChanged({ deferSidebarScan = false, knownTitle = "", knownInSidebar = false } = {}) {
     lastObservedHref = location.href;
     lastStatus = undefined;
     const now = Date.now();
     const nowCid = extractConversationId(location.href);
     if (nowCid) {
-      const sbNow = extractSidebarConversations();
-      const navRoot = resolveSidebarNavRoot();
-      const scrollEl = findSidebarScrollContainer(navRoot);
-      const unScrolled = !scrollEl || scrollEl.scrollTop <= 40;
+      // v4.19.6: O(1) single-node title/presence lookup — never synchronously scrape 500-881 sidebar nodes or force layout reflow during SPA route transitions
+      const directNode = deferSidebarScan && knownTitle ? null : findSidebarLinkById(nowCid);
+      let resolvedTitle = typeof knownTitle === "string" ? knownTitle.trim() : "";
+      if (!resolvedTitle && directNode) {
+        try {
+          const row = getSidebarRowContainer(directNode, nowCid);
+          resolvedTitle = extractCleanTextFromSidebarLink(directNode, row) || "";
+        } catch {}
+      }
       activeConvEntryWatch = {
         cid: nowCid,
         enteredAt: now,
         hadTurns: hasRenderedTurnsInMain(),
-        wasInTopSidebar: Boolean(unScrolled && sbNow.some((x) => x.id === nowCid))
+        wasInTopSidebar: Boolean(knownInSidebar || directNode)
       };
       scheduleNotFoundCheckForConversation(nowCid);
-      const sbEntryNow = sbNow.find((x) => x.id === nowCid);
       void chrome.runtime.sendMessage({
         source: "gemini-auto-approval-content",
         type: "active-url-changed",
         id: nowCid,
         url: location.href,
-        title: sbEntryNow?.title || ""
+        title: resolvedTitle
       }).catch(() => {});
     } else if (
       isRootGeminiAppLocation() &&
@@ -242,7 +246,7 @@
     syncObserver(true);
     scheduleReport();
     scheduleResourceScan(400);
-    scheduleSidebarCatalogScan(60);
+    scheduleSidebarCatalogScan(deferSidebarScan ? 220 : 120);
     ensureConversationContentObserver();
   }
 
@@ -4170,27 +4174,71 @@
     return parts.join("");
   }
 
+  let cachedSidebarStructureMeta = {
+    at: 0,
+    routerLinkAttr: false,
+    sidebarItemCount: 0,
+    sampleSchema: ""
+  };
+  let sidebarStructureRefreshScheduled = false;
+
+  function refreshSidebarStructureMetaNow() {
+    try {
+      const navRoot = resolveSidebarNavRoot() || document;
+      const allCandidates = navRoot?.querySelectorAll?.(sidebarConvItemSelector) || [];
+      const firstNode = allCandidates[0] || null;
+      let routerLinkAttr = false;
+      const limit = Math.min(allCandidates.length, 16);
+      for (let i = 0; i < limit; i++) {
+        const n = allCandidates[i];
+        if (n?.hasAttribute?.("routerlink") || n?.hasAttribute?.("ng-reflect-router-link")) {
+          routerLinkAttr = true;
+          break;
+        }
+      }
+      cachedSidebarStructureMeta = {
+        at: Date.now(),
+        routerLinkAttr,
+        sidebarItemCount: allCandidates.length,
+        sampleSchema: firstNode ? describeContentSidebarNodeSchema(firstNode) : ""
+      };
+    } catch {}
+  }
+
+  function scheduleSidebarStructureMetaRefresh() {
+    if (sidebarStructureRefreshScheduled) return;
+    sidebarStructureRefreshScheduled = true;
+    setTimeout(() => {
+      sidebarStructureRefreshScheduled = false;
+      refreshSidebarStructureMetaNow();
+    }, 120);
+  }
+
   function probeContentLiveStructure(matchedNode = null) {
-    const allCandidates = Array.from(document.querySelectorAll?.(sidebarConvItemSelector) || []);
-    const sampleNode = matchedNode || allCandidates[0] || null;
-    let routerLinkAttr = false;
-    for (let i = 0; i < Math.min(allCandidates.length, 16); i++) {
-      const n = allCandidates[i];
-      if (n?.hasAttribute?.("routerlink") || n?.hasAttribute?.("ng-reflect-router-link")) {
-        routerLinkAttr = true;
-        break;
+    const now = Date.now();
+    const isFresh = cachedSidebarStructureMeta.at > 0 && (now - cachedSidebarStructureMeta.at) < 15_000;
+    if (!isFresh) {
+      if (matchedNode) {
+        // O(1) on critical click path: use matchedNode schema immediately and refresh count asynchronously
+        scheduleSidebarStructureMetaRefresh();
+      } else {
+        refreshSidebarStructureMetaNow();
       }
     }
+    const matchedSchema = matchedNode ? describeContentSidebarNodeSchema(matchedNode) : "";
+    const routerLinkAttr = matchedNode
+      ? Boolean(matchedNode.hasAttribute?.("routerlink") || matchedNode.hasAttribute?.("ng-reflect-router-link") || cachedSidebarStructureMeta.routerLinkAttr)
+      : cachedSidebarStructureMeta.routerLinkAttr;
     return {
       surface: detectContentSurface(location.pathname),
-      domSchema: sampleNode ? describeContentSidebarNodeSchema(sampleNode) : "",
-      matchedSchema: matchedNode ? describeContentSidebarNodeSchema(matchedNode) : "",
+      domSchema: matchedSchema || cachedSidebarStructureMeta.sampleSchema || "",
+      matchedSchema,
       routerCaps: {
         navigationApi: typeof window.navigation === "object" && window.navigation !== null,
         ngGetComponent: false,
         ngGetInjector: false,
         routerLinkAttr,
-        sidebarItemCount: allCandidates.length
+        sidebarItemCount: cachedSidebarStructureMeta.sidebarItemCount || (matchedNode ? 1 : 0)
       }
     };
   }
@@ -4255,13 +4303,16 @@
         for (const waitMs of [0, 4, 10, 22]) {
           if (waitMs > 0) await sleepMs(waitMs);
           if (extractConversationId(location.href) === cid) {
+            const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
             if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
-            onUrlChanged();
+            setTimeout(() => {
+              onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: true });
+            }, 0);
             return {
               ok: true,
               method: "spa-link",
               href: location.href,
-              routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt)),
+              routerSwitchMs,
               inSidebarDom: true,
               spaBridgeVersionAttr: spaBridgeAttr || "3",
               ...structureSnap
@@ -4304,13 +4355,16 @@
         for (const waitMs of [0, 6, 14]) {
           if (waitMs > 0) await sleepMs(waitMs);
           if (extractConversationId(location.href) === cid) {
+            const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
             if (expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
-            onUrlChanged();
+            setTimeout(() => {
+              onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: false });
+            }, 0);
             return {
               ok: true,
               method: "spa-synthetic-link",
               href: location.href,
-              routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt)),
+              routerSwitchMs,
               inSidebarDom: false,
               spaBridgeVersionAttr: spaBridgeAttr || "3",
               ...structureSnap
@@ -4493,6 +4547,29 @@
   function findSidebarLinkById(cid) {
     const navRoot = resolveSidebarNavRoot();
     const roots = navRoot ? [navRoot, document] : [document];
+    const safeCid = typeof cid === "string" && /^[A-Za-z0-9_-]{4,128}$/.test(cid) ? cid : "";
+    if (safeCid) {
+      const directSel = [
+        `a[href*="/app/${safeCid}"]`,
+        `a[href*="/${safeCid}"]`,
+        `[data-conversation-id="${safeCid}"]`,
+        `[data-conv-id="${safeCid}"]`,
+        `[jslog*="c_${safeCid}"]`
+      ].join(", ");
+      for (const root of roots) {
+        if (!root || typeof root.querySelector !== "function") continue;
+        try {
+          const direct = root.querySelector(directSel);
+          if (direct) {
+            if (root === document && direct.closest?.("main, [role='main'], chat-window, input-area-v2, .input-area-container")) {
+              // skip main-body links
+            } else if (extractConversationIdFromSidebarNode(direct).id === cid) {
+              return direct;
+            }
+          }
+        } catch {}
+      }
+    }
     let fallbackNode = null;
     for (const root of roots) {
       if (!root || typeof root.querySelectorAll !== "function") continue;
