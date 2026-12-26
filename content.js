@@ -3913,23 +3913,195 @@
     return `/app/${targetId}`;
   }
 
+  function nowPerfMs() {
+    return typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  }
+
+  function detectContentSurface(pathname) {
+    if (typeof pathname !== "string") return "other";
+    if (/^\/u\/\d+\/gem(?:\/|$)/.test(pathname)) return "u-gem";
+    if (/^\/gem(?:\/|$)/.test(pathname)) return "gem";
+    if (/^\/u\/\d+\/app(?:\/|$)/.test(pathname)) return "u-app";
+    if (/^\/app(?:\/|$)/.test(pathname)) return "app";
+    if (/^\/(?:u\/\d+\/)?notebook/.test(pathname)) return "notebook";
+    return "other";
+  }
+
+  function describeContentSidebarNodeSchema(node) {
+    if (!node || typeof node !== "object") return "";
+    const tag = typeof node.tagName === "string" ? node.tagName.toLowerCase() : "a";
+    const parts = [tag];
+    const rawHref = node.getAttribute?.("href") || node.href || "";
+    if (typeof rawHref === "string" && rawHref) {
+      if (rawHref.includes("/gem/")) parts.push("[href*=/gem/]");
+      else if (rawHref.includes("/app/")) parts.push("[href*=/app/]");
+    }
+    const testId = node.hasAttribute?.("data-test-id") ? (node.getAttribute?.("data-test-id") || "") : "";
+    if (testId && /^[A-Za-z0-9_-]{1,32}$/.test(testId)) parts.push(`[data-test-id=${testId}]`);
+    if (node.hasAttribute?.("data-conversation-id")) parts.push("[data-conversation-id]");
+    else if (node.hasAttribute?.("data-conv-id")) parts.push("[data-conv-id]");
+    const jslog = node.hasAttribute?.("jslog") ? (node.getAttribute?.("jslog") || "") : "";
+    if (typeof jslog === "string" && /c_[A-Za-z0-9_-]{4,}/i.test(jslog)) parts.push("[jslog*=c_]");
+    if (node.hasAttribute?.("routerlink") || node.hasAttribute?.("ng-reflect-router-link")) parts.push("[routerlink]");
+    return parts.join("");
+  }
+
+  function probeContentLiveStructure(matchedNode = null) {
+    const allCandidates = Array.from(document.querySelectorAll?.(sidebarConvItemSelector) || []);
+    const sampleNode = matchedNode || allCandidates[0] || null;
+    let routerLinkAttr = false;
+    for (let i = 0; i < Math.min(allCandidates.length, 16); i++) {
+      const n = allCandidates[i];
+      if (n?.hasAttribute?.("routerlink") || n?.hasAttribute?.("ng-reflect-router-link")) {
+        routerLinkAttr = true;
+        break;
+      }
+    }
+    return {
+      surface: detectContentSurface(location.pathname),
+      domSchema: sampleNode ? describeContentSidebarNodeSchema(sampleNode) : "",
+      matchedSchema: matchedNode ? describeContentSidebarNodeSchema(matchedNode) : "",
+      routerCaps: {
+        navigationApi: typeof window.navigation === "object" && window.navigation !== null,
+        ngGetComponent: false,
+        ngGetInjector: false,
+        routerLinkAttr,
+        sidebarItemCount: allCandidates.length
+      }
+    };
+  }
+
+  function armTitleGuardNonBlocking(cid, expectedTitle) {
+    const cleanTitle = typeof expectedTitle === "string" ? expectedTitle.trim() : "";
+    if (!cleanTitle || /^(?:Google\s+Gemini|Gemini|会話\s+[A-Za-z0-9_-]{4,16})$/i.test(cleanTitle)) return;
+    try { document.title = cleanTitle; } catch {}
+    try {
+      window.postMessage({
+        source: spaNavChannel,
+        type: "arm-title-guard",
+        targetId: cid,
+        expectedTitle: cleanTitle
+      }, location.origin);
+    } catch {}
+  }
+
+  function dispatchFastSpaClick(el) {
+    if (!el || typeof el.dispatchEvent !== "function") return false;
+    el.dispatchEvent(new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      button: 0,
+      buttons: 1,
+      detail: 1
+    }));
+    return true;
+  }
+
   async function performInPageSpaNavigation({
     targetId = "",
     targetUrl = "",
     replaceHistory = false,
     expectedTitle = "",
-    verifyTimeoutMs = 550
+    verifyTimeoutMs = 420
   } = {}) {
+    const startedAt = nowPerfMs();
     const cid = extractConversationId(targetId || targetUrl || "");
     if (!cid) return { ok: false, reason: "invalid-id" };
     if (extractConversationId(location.href) === cid) {
-      return { ok: true, method: "already-here", href: location.href };
+      if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
+      return { ok: true, method: "already-here", href: location.href, routerSwitchMs: 0 };
     }
 
     bypassSidebarInterceptUntil = Date.now() + 1200;
     const targetPath = buildAccountAwareAppPath(cid, targetUrl);
+    const spaBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || "";
+
+    // FAST LANE 1 (0ms IPC / 0 postMessage / 0 executeScript): Direct Isolated-World DOM click on rendered sidebar item
+    const directNode = findSidebarLinkById(cid);
+    const structureSnap = probeContentLiveStructure(directNode);
+    if (directNode) {
+      try {
+        dispatchFastSpaClick(directNode);
+        if (extractConversationId(location.href) !== cid && directNode.tagName !== "A" && typeof directNode.querySelector === "function") {
+          const inner = directNode.querySelector("a[href], [role='link'], [role='button'], .conversation-title, [data-test-id*='title']");
+          if (inner && inner !== directNode) dispatchFastSpaClick(inner);
+        }
+        for (const waitMs of [0, 4, 10, 22]) {
+          if (waitMs > 0) await sleepMs(waitMs);
+          if (extractConversationId(location.href) === cid) {
+            if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
+            onUrlChanged();
+            return {
+              ok: true,
+              method: "spa-link",
+              href: location.href,
+              routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt)),
+              inSidebarDom: true,
+              spaBridgeVersionAttr: spaBridgeAttr || "3",
+              ...structureSnap
+            };
+          }
+        }
+      } catch {}
+    }
+
+    // FAST LANE 1.5 (Off-DOM conversations #122+): Transient synthetic <a href> click inside sidebar root for delegated Wiz/Angular router
+    if (!directNode && !replaceHistory && typeof document.createElement === "function") {
+      const host = resolveSidebarNavRoot() || document.body;
+      if (host && typeof host.appendChild === "function") {
+        let tempAnchor = null;
+        const preventDefaultGuard = (ev) => {
+          if (ev && ev.target === tempAnchor && !ev.defaultPrevented && typeof ev.preventDefault === "function") {
+            ev.preventDefault();
+          }
+        };
+        try {
+          tempAnchor = document.createElement("a");
+          if (tempAnchor && typeof tempAnchor.setAttribute === "function") {
+            tempAnchor.setAttribute("href", targetPath);
+            tempAnchor.setAttribute("data-gg-synthetic-spa", "1");
+            if (tempAnchor.style) tempAnchor.style.display = "none";
+            window.addEventListener("click", preventDefaultGuard, false);
+            host.appendChild(tempAnchor);
+            bypassSidebarInterceptUntil = Date.now() + 1200;
+            dispatchFastSpaClick(tempAnchor);
+          }
+        } catch {} finally {
+          try { window.removeEventListener("click", preventDefaultGuard, false); } catch {}
+          try {
+            if (tempAnchor) {
+              if (typeof tempAnchor.remove === "function") tempAnchor.remove();
+              else if (typeof host.removeChild === "function") host.removeChild(tempAnchor);
+            }
+          } catch {}
+        }
+        for (const waitMs of [0, 6, 14]) {
+          if (waitMs > 0) await sleepMs(waitMs);
+          if (extractConversationId(location.href) === cid) {
+            if (expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
+            onUrlChanged();
+            return {
+              ok: true,
+              method: "spa-synthetic-link",
+              href: location.href,
+              routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt)),
+              inSidebarDom: false,
+              spaBridgeVersionAttr: spaBridgeAttr || "3",
+              ...structureSnap
+            };
+          }
+        }
+      }
+    }
+
+    // LANE 2: MAIN-world page-bridge.js History pushState/replaceState + PopStateEvent
     const requestId = crypto.randomUUID();
-    const waitBudgetMs = Math.max(300, Number(verifyTimeoutMs) || 550) + 320;
+    const effectiveVerifyMs = Math.max(180, Math.min(600, Number(verifyTimeoutMs) || 420));
+    const waitBudgetMs = spaBridgeAttr === "3" ? (effectiveVerifyMs + 160) : 180;
 
     const bridgeResult = await new Promise((resolve) => {
       const timerId = setTimeout(() => {
@@ -3952,7 +4124,8 @@
           targetPath,
           replaceHistory: replaceHistory === true,
           expectedTitle: typeof expectedTitle === "string" ? expectedTitle : "",
-          verifyTimeoutMs
+          verifyTimeoutMs: effectiveVerifyMs,
+          skipTier1: Boolean(directNode)
         }, location.origin);
       } catch {
         clearTimeout(timerId);
@@ -3961,39 +4134,34 @@
       }
     });
 
-    const spaBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || "";
+    const latestBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || spaBridgeAttr;
     if (bridgeResult?.ok) {
       onUrlChanged();
-      return { ...bridgeResult, spaBridgeVersionAttr: spaBridgeAttr };
+      return {
+        ...structureSnap,
+        ...bridgeResult,
+        inSidebarDom: Boolean(directNode || bridgeResult.inSidebarDom),
+        routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt)),
+        spaBridgeVersionAttr: latestBridgeAttr
+      };
     }
 
-    // Isolated-world fallback if MAIN-world bridge timed out before replying
     if (!bridgeResult) {
-      const link = findSidebarLinkById(cid);
-      if (link) {
-        bypassSidebarInterceptUntil = Date.now() + 900;
-        try {
-          const ev = new MouseEvent("click", {
-            bubbles: true,
-            cancelable: true,
-            composed: true,
-            view: window,
-            button: 0,
-            buttons: 1,
-            detail: 1
-          });
-          link.dispatchEvent(ev);
-          await sleepMs(60);
-          if (extractConversationId(location.href) === cid) {
-            onUrlChanged();
-            return { ok: true, method: "isolated-spa-link", href: location.href };
-          }
-        } catch {}
-      }
-      return { ok: false, reason: "bridge-timeout" };
+      return {
+        ok: false,
+        reason: "bridge-timeout",
+        inSidebarDom: Boolean(directNode),
+        routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt)),
+        ...structureSnap
+      };
     }
 
-    return bridgeResult;
+    return {
+      ...structureSnap,
+      ...bridgeResult,
+      inSidebarDom: Boolean(directNode || bridgeResult.inSidebarDom),
+      routerSwitchMs: Math.max(0, Math.round(nowPerfMs() - startedAt))
+    };
   }
 
   let lastRpcForwardAt = 0;
@@ -4102,16 +4270,23 @@
 
   function findSidebarLinkById(cid) {
     const navRoot = resolveSidebarNavRoot();
-    if (!navRoot) return null;
-    const candidates = navRoot.querySelectorAll(sidebarConvItemSelector);
+    const roots = navRoot ? [navRoot, document] : [document];
     let fallbackNode = null;
-    for (const node of candidates) {
-      const { id } = extractConversationIdFromSidebarNode(node);
-      if (id !== cid) continue;
-      if (node.tagName === "A") return node;
-      if (!fallbackNode) fallbackNode = node;
+    for (const root of roots) {
+      if (!root || typeof root.querySelectorAll !== "function") continue;
+      const candidates = root.querySelectorAll(sidebarConvItemSelector);
+      for (const node of candidates) {
+        if (root === document && node.closest?.("main, [role='main'], chat-window, input-area-v2, .input-area-container")) {
+          continue;
+        }
+        const { id } = extractConversationIdFromSidebarNode(node);
+        if (id !== cid) continue;
+        if (node.tagName === "A") return node;
+        if (!fallbackNode) fallbackNode = node;
+      }
+      if (fallbackNode) return fallbackNode;
     }
-    return fallbackNode;
+    return null;
   }
 
   function findSidebarMenuToggleButton() {

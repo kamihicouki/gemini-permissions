@@ -1,4 +1,4 @@
-// v4.19.3: Self-Improvement Smooth Transition Loop — Telemetry, Trigger & Guarded-Auto Utilities
+// v4.19.4: Self-Improvement Smooth Transition Loop — Telemetry, Trigger & Guarded-Auto Utilities
 
 export const SMOOTH_LOOP_MODES = new Set(["observe", "draft", "auto"]);
 
@@ -18,6 +18,7 @@ export const SMOOTH_LOOP_DEFAULTS = Object.freeze({
 const VALID_METHODS = new Set([
   "tier0-router",
   "spa-link",
+  "spa-synthetic-link",
   "isolated-spa-link",
   "spa-push-popstate",
   "spa-replace-popstate",
@@ -227,7 +228,7 @@ function computeGroupMetrics(items) {
   for (const s of items) {
     methodCounts[s.method] = (methodCounts[s.method] || 0) + 1;
     const isTabSwitchOnly = s.method === "tab-activate" || s.method === "tab-create";
-    const isTier1 = s.method === "tier0-router" || s.method === "spa-link" || s.method === "isolated-spa-link";
+    const isTier1 = s.method === "tier0-router" || s.method === "spa-link" || s.method === "spa-synthetic-link" || s.method === "isolated-spa-link";
     const isTier2 = s.method === "spa-push-popstate" || s.method === "spa-replace-popstate";
     if (!isTabSwitchOnly) {
       navSampleCount += 1;

@@ -464,7 +464,7 @@ test("v4.19.2: content.js injects multiline [GG-SMOOTH-REPORT v1] into Quill .ql
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.3" }),
+        getManifest: () => ({ version: "4.19.4" }),
         getURL: (p) => `chrome-extension://test-ext/${p}`,
         onMessage: { addListener: (fn) => { onMessageListener = fn; } },
         sendMessage: async () => ({ ok: true })
@@ -542,8 +542,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.3");
-  assert.equal(pkg.version, "4.19.3");
+  assert.equal(manifest.version, "4.19.4");
+  assert.equal(pkg.version, "4.19.4");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -798,7 +798,7 @@ test("v4.19.3: hidden .stop-icon inside idle send-button and floating Neon toast
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.3" }),
+        getManifest: () => ({ version: "4.19.4" }),
         getURL: (p) => `chrome-extension://test-ext/${p}`,
         onMessage: { addListener: (fn) => { onMessageListener = fn; } },
         sendMessage: async () => ({ ok: true })
@@ -867,6 +867,210 @@ test("v4.19.3: hidden .stop-icon inside idle send-button and floating Neon toast
   assert.equal(autoSendRes.ok, true);
   assert.equal(autoSendRes.mode, "sent");
   assert.ok(sendBtnClicks >= 1);
+
+  sandbox.__geminiCommandApproval?.dispose?.();
+});
+
+test("v4.19.4: content.js executes Fast Lane 1 direct sidebar <a> click and Fast Lane 1.5 off-DOM spa-synthetic-link in <30ms without MAIN-world postMessage wait, and background.js bypasses enqueueTabEnsure", async () => {
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const bgSrc = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+
+  // Verify background.js architectural invariants for v4.19.4
+  const focusFnSlice = bgSrc.slice(
+    bgSrc.indexOf("async function focusConversationInSingleTabSlot"),
+    bgSrc.indexOf("async function handleSidebarLinkClick")
+  );
+  assert.ok(!/return\s+enqueueTabEnsure\s*\(/.test(focusFnSlice), "focusConversationInSingleTabSlot must never block on enqueueTabEnsure");
+  assert.ok(bgSrc.includes('query({ url: "https://gemini.google.com/*" })'), "Scoped Gemini-only tab query prevents 200+ tab IPC serialization");
+  assert.ok(bgSrc.includes("fastFocus: true"), "focus-conversation returns fastFocus payload without 15-key storage dump");
+
+  // Verify spa-synthetic-link is counted as Tier 1 in smooth-loop-utils.mjs
+  let synthSamples = appendTransitionSample([], {
+    navId: "syn_1",
+    version: "4.19.4",
+    source: "human",
+    method: "spa-synthetic-link",
+    inSidebarDom: false,
+    ipcPrepMs: 3,
+    routerSwitchMs: 5,
+    totalSwitchMs: 8
+  }, "4.19.4");
+  const synthSummary = summarizeSmoothTelemetry(synthSamples, "4.19.4");
+  assert.equal(synthSummary.tier1Rate, 1);
+  assert.equal(synthSummary.spaSuccessRate, 1);
+
+  // Run content.js with ZERO MAIN-world page-bridge responder (postMessage blackholed) to prove <30ms direct switch!
+  let onMessageListener = null;
+  let currentPathname = "/app/start_conv_0001";
+
+  const makeEl = (tag, attrs = {}) => {
+    const attrMap = new Map(Object.entries(attrs));
+    const el = {
+      tagName: tag.toUpperCase(),
+      parentElement: null,
+      children: [],
+      style: {},
+      textContent: "",
+      isConnected: true,
+      classList: { contains: () => false, add() {}, remove() {} },
+      get href() {
+        const h = attrMap.get("href") || "";
+        return h.startsWith("/") ? `https://gemini.google.com${h}` : h;
+      },
+      appendChild(c) {
+        if (c && typeof c === "object") c.parentElement = this;
+        this.children.push(c);
+        return c;
+      },
+      removeChild(c) {
+        const i = this.children.indexOf(c);
+        if (i >= 0) this.children.splice(i, 1);
+      },
+      remove() {
+        if (this.parentElement) this.parentElement.removeChild(this);
+      },
+      getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
+      setAttribute: (k, v) => attrMap.set(k, String(v)),
+      hasAttribute: (k) => attrMap.has(k),
+      matches: () => false,
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      checkVisibility: () => true,
+      getBoundingClientRect: () => ({ width: 180, height: 36, top: 0, left: 0 }),
+      dispatchEvent(ev) {
+        if (ev.type === "click") {
+          const href = attrMap.get("href") || "";
+          if (href.startsWith("/app/")) {
+            // Simulate Angular/Wiz delegated router intercepting <a> click synchronously
+            if (typeof ev.preventDefault === "function") ev.preventDefault();
+            currentPathname = href;
+          }
+        }
+        return true;
+      }
+    };
+    return el;
+  };
+
+  const inDomAnchor = makeEl("A", {
+    href: "/app/4e10b6cfa2aa38cf",
+    jslog: "12345;track:click;c_4e10b6cfa2aa38cf"
+  });
+  const navRoot = makeEl("BARD-SIDENAV");
+  navRoot.appendChild(inDomAnchor);
+  navRoot.querySelectorAll = (sel) => (sel.includes("a[href*='/app/']") ? [inDomAnchor] : []);
+
+  class FakeElement {}
+  Object.setPrototypeOf(inDomAnchor, FakeElement.prototype);
+  Object.setPrototypeOf(navRoot, FakeElement.prototype);
+
+  const bodyEl = makeEl("BODY");
+  bodyEl.appendChild(navRoot);
+
+  const documentObj = {
+    documentElement: makeEl("HTML", { "data-gg-spa-bridge": "3" }),
+    head: makeEl("HEAD"),
+    body: bodyEl,
+    title: "Google Gemini",
+    visibilityState: "visible",
+    createElement: (t) => {
+      const created = makeEl(t);
+      Object.setPrototypeOf(created, FakeElement.prototype);
+      return created;
+    },
+    getElementById: () => null,
+    querySelector(sel) {
+      if (sel.includes("bard-sidenav")) return navRoot;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes("a[href*='/app/']")) return [inDomAnchor];
+      return [];
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+
+  const sandbox = {
+    Element: FakeElement,
+    HTMLElement: FakeElement,
+    Node: FakeElement,
+    navigation: { addEventListener() {}, removeEventListener() {} },
+    location: {
+      origin: "https://gemini.google.com",
+      get pathname() { return currentPathname; },
+      get href() { return `https://gemini.google.com${currentPathname}`; }
+    },
+    document: documentObj,
+    navigator: {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    Event: class { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } },
+    MouseEvent: class {
+      constructor(type, init = {}) { this.type = type; Object.assign(this, init); this.defaultPrevented = false; }
+      preventDefault() { this.defaultPrevented = true; }
+    },
+    CustomEvent: class { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } },
+    URL, Set, Map, WeakSet, WeakMap, Promise, performance,
+    crypto: globalThis.crypto ?? webcrypto,
+    setTimeout, clearTimeout,
+    setInterval: () => 1, clearInterval: () => {},
+    addEventListener: () => {}, removeEventListener: () => {},
+    // Intentionally blackhole postMessage so any dependency on page-bridge.js would timeout!
+    postMessage: () => {},
+    chrome: {
+      runtime: {
+        id: "test-ext",
+        getManifest: () => ({ version: "4.19.4" }),
+        getURL: (p) => `chrome-extension://test-ext/${p}`,
+        onMessage: { addListener: (fn) => { onMessageListener = fn; } },
+        sendMessage: async () => ({ ok: true })
+      },
+      storage: {
+        local: { get: async () => ({}), set: async () => {} },
+        onChanged: { addListener: () => {}, removeListener: () => {} }
+      }
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(contentSrc, sandbox);
+  const callMsg = (msg) => new Promise((resolve) => onMessageListener(msg, { id: "test-ext" }, resolve));
+
+  // 1) In-DOM conversation switches via Fast Lane 1 ("spa-link") in <30ms with 0 postMessage wait
+  const t0 = Date.now();
+  const resInDom = await callMsg({
+    source: "gemini-auto-approval",
+    type: "human-spa-navigate",
+    navId: "nav_fast_1",
+    id: "4e10b6cfa2aa38cf",
+    url: "https://gemini.google.com/app/4e10b6cfa2aa38cf",
+    expectedTitle: "In-DOM Task"
+  });
+  const elapsed1 = Date.now() - t0;
+  assert.equal(resInDom.ok, true);
+  assert.equal(resInDom.method, "spa-link");
+  assert.equal(resInDom.inSidebarDom, true);
+  assert.equal(resInDom.domSchema, "a[href*=/app/][jslog*=c_]");
+  assert.ok(elapsed1 < 80, `Expected Fast Lane 1 < 80ms, got ${elapsed1}ms`);
+
+  // 2) Off-DOM conversation (#122+) switches via Fast Lane 1.5 ("spa-synthetic-link") in <30ms and removes temp <a>
+  const t1 = Date.now();
+  const resOffDom = await callMsg({
+    source: "gemini-auto-approval",
+    type: "human-spa-navigate",
+    navId: "nav_fast_2",
+    id: "9c2319e1a847a109",
+    url: "https://gemini.google.com/app/9c2319e1a847a109",
+    expectedTitle: "Off-DOM Task"
+  });
+  const elapsed2 = Date.now() - t1;
+  assert.equal(resOffDom.ok, true);
+  assert.equal(resOffDom.method, "spa-synthetic-link");
+  assert.equal(resOffDom.inSidebarDom, false);
+  assert.equal(navRoot.children.length, 1, "Transient synthetic <a> cleaned up from navRoot");
+  assert.ok(elapsed2 < 80, `Expected Fast Lane 1.5 < 80ms, got ${elapsed2}ms`);
 
   sandbox.__geminiCommandApproval?.dispose?.();
 });

@@ -3703,16 +3703,25 @@ if (watchGroupedContainer) {
     if (!convId && tabId === null && !url) return;
 
     hideRichTooltip();
+    const rowTitle = (target.querySelector(".g-conv-title")?.textContent || target.getAttribute("aria-label") || "").trim();
+    applyFastFocusResult({
+      activeTab: convId ? {
+        id: convId,
+        tabId: tabId ?? uiState.lastPayload?.activeTab?.tabId ?? null,
+        url: url || `https://gemini.google.com/app/${convId}`,
+        title: rowTitle || "Gemini"
+      } : null
+    }, false);
     target.classList.add("is-opening");
     listInteractionState.focusInFlight = true;
     try {
       const nextPayload = await autoApprovalAction("focus-conversation", {
         id: convId,
         tabId,
-        url
+        url,
+        title: rowTitle
       });
-      listInteractionState.lastTaskListRenderSig = "";
-      renderAutoApproval(nextPayload);
+      applyFastFocusResult(nextPayload, true);
     } catch (error) {
       showText(autoFeedback, error?.message || "会話タブを開けませんでした。");
       void refreshAutoApproval();
@@ -3786,6 +3795,32 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
     }
   }
   return parts.join("\n");
+}
+
+let postFocusRefreshTimer = null;
+function applyFastFocusResult(res, scheduleFullSync = true) {
+  if (!res) return;
+  if (res.config) {
+    listInteractionState.lastTaskListRenderSig = "";
+    renderAutoApproval(res);
+    return;
+  }
+  if (uiState.lastPayload?.config) {
+    const patched = {
+      ...uiState.lastPayload,
+      activeTab: res.activeTab ?? uiState.lastPayload.activeTab,
+      smoothLoop: res.smoothLoop ?? uiState.lastPayload.smoothLoop
+    };
+    listInteractionState.lastTaskListRenderSig = "";
+    renderAutoApproval(patched);
+  }
+  if (scheduleFullSync) {
+    if (postFocusRefreshTimer !== null) clearTimeout(postFocusRefreshTimer);
+    postFocusRefreshTimer = setTimeout(() => {
+      postFocusRefreshTimer = null;
+      void refreshAutoApproval();
+    }, 340);
+  }
 }
 
 function renderAutoApproval(payload) {
@@ -7133,13 +7168,21 @@ function renderRelatedTasksIntoLowerDock(targetConv, merged, projects, masterPau
       projectUiState.selectedDetailConvId = conv.id;
       pill.classList.add("is-opening");
       try {
+        applyFastFocusResult({
+          activeTab: conv.id ? {
+            id: conv.id,
+            tabId: Number.isFinite(conv.tabId) ? conv.tabId : (uiState.lastPayload?.activeTab?.tabId ?? null),
+            url: conv.url || `https://gemini.google.com/app/${conv.id}`,
+            title: conv.title || "Gemini"
+          } : null
+        }, false);
         const nextPayload = await autoApprovalAction("focus-conversation", {
           id: conv.id,
           tabId: Number.isFinite(conv.tabId) ? conv.tabId : null,
-          url: conv.url || ""
+          url: conv.url || "",
+          title: conv.title || ""
         });
-        listInteractionState.lastTaskListRenderSig = "";
-        renderAutoApproval(nextPayload);
+        applyFastFocusResult(nextPayload, true);
       } catch (error) {
         showText(autoFeedback, error?.message || "会話タブを開けませんでした。");
       } finally {
@@ -7231,13 +7274,21 @@ function buildP2ConnectedTaskRow(conv, bulletColor, rightNode = null) {
   rowBtn.addEventListener("click", async () => {
     rowBtn.classList.add("is-opening");
     try {
+      applyFastFocusResult({
+        activeTab: conv.id ? {
+          id: conv.id,
+          tabId: Number.isFinite(conv.tabId) ? conv.tabId : (uiState.lastPayload?.activeTab?.tabId ?? null),
+          url: conv.url || `https://gemini.google.com/app/${conv.id}`,
+          title: conv.title || "Gemini"
+        } : null
+      }, false);
       const nextPayload = await autoApprovalAction("focus-conversation", {
         id: conv.id,
         tabId: Number.isFinite(conv.tabId) ? conv.tabId : null,
-        url: conv.url || ""
+        url: conv.url || "",
+        title: conv.title || ""
       });
-      listInteractionState.lastTaskListRenderSig = "";
-      renderAutoApproval(nextPayload);
+      applyFastFocusResult(nextPayload, true);
     } catch (error) {
       showText(autoFeedback, error?.message || "会話タブを開けませんでした。");
     } finally {

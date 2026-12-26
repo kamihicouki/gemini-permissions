@@ -400,12 +400,48 @@
       });
     }
 
+    async function trySyntheticDelegatedAnchorSpaClick(targetCid, resolvedPath) {
+      if (typeof document.createElement !== "function") return false;
+      const host = document.querySelector("bard-sidenav, side-navigation-content, nav, [role='navigation']") || document.body;
+      if (!host || typeof host.appendChild !== "function") return false;
+      let tempAnchor = null;
+      const preventFallbackNav = (ev) => {
+        if (ev && ev.target === tempAnchor && !ev.defaultPrevented && typeof ev.preventDefault === "function") {
+          ev.preventDefault();
+        }
+      };
+      try {
+        tempAnchor = document.createElement("a");
+        if (!tempAnchor || typeof tempAnchor.setAttribute !== "function") return false;
+        tempAnchor.setAttribute("href", resolvedPath);
+        tempAnchor.setAttribute("data-gg-synthetic-spa", "1");
+        if (tempAnchor.style) tempAnchor.style.display = "none";
+        window.addEventListener("click", preventFallbackNav, false);
+        host.appendChild(tempAnchor);
+        dispatchNativeClickSequence(tempAnchor);
+      } catch {
+        return false;
+      } finally {
+        try { window.removeEventListener("click", preventFallbackNav, false); } catch {}
+        try {
+          if (tempAnchor) {
+            if (typeof tempAnchor.remove === "function") tempAnchor.remove();
+            else if (typeof host.removeChild === "function") host.removeChild(tempAnchor);
+          }
+        } catch {}
+      }
+      if (extractCidFromPath(location.pathname) === targetCid) return true;
+      await sleepMs(12);
+      return extractCidFromPath(location.pathname) === targetCid;
+    }
+
     async function navigateSpa({
       targetId = "",
       targetPath = "",
       replaceHistory = false,
       expectedTitle = "",
-      verifyTimeoutMs = 550
+      verifyTimeoutMs = 420,
+      skipTier1 = false
     } = {}) {
       const startedAt = nowMs();
       const cid = normalizeRawCid(targetId);
@@ -430,7 +466,7 @@
       const seq = ++currentNavSeq;
       clearActiveTitleGuard();
       const resolvedPath = resolveAccountAwarePath(cid, targetPath);
-      const matchedSidebarNode = findMatchingSidebarTarget(cid);
+      const matchedSidebarNode = skipTier1 ? null : findMatchingSidebarTarget(cid);
       const inSidebarDom = Boolean(matchedSidebarNode);
       const structureSnap = probeLiveStructure(matchedSidebarNode);
 
@@ -451,6 +487,18 @@
         if (clicked) {
           if (!replaceHistory && expectedTitle) armSpaTitleGuard(cid, expectedTitle);
           return withTelemetry({ ok: true, method: "spa-link", href: location.href });
+        }
+      }
+
+      // Tier 1.5 (Off-DOM delegated Wiz/Angular router anchor click — 0 full-reload risk via untrusted MouseEvent)
+      if (!replaceHistory) {
+        const synthClicked = await trySyntheticDelegatedAnchorSpaClick(cid, resolvedPath);
+        if (seq !== currentNavSeq) {
+          return withTelemetry({ ok: true, method: "superseded", href: location.href });
+        }
+        if (synthClicked) {
+          if (expectedTitle) armSpaTitleGuard(cid, expectedTitle);
+          return withTelemetry({ ok: true, method: "spa-synthetic-link", href: location.href });
         }
       }
 
@@ -535,6 +583,11 @@
         }, location.origin);
         return;
       }
+      if (data.type === "arm-title-guard") {
+        const cid = normalizeRawCid(data.targetId || "");
+        if (cid && data.expectedTitle) armSpaTitleGuard(cid, String(data.expectedTitle));
+        return;
+      }
       if (data.type !== "navigate") return;
       const requestId = typeof data.requestId === "string" ? data.requestId : "";
       if (!requestId) return;
@@ -543,7 +596,8 @@
         targetPath: data.targetPath || "",
         replaceHistory: data.replaceHistory === true,
         expectedTitle: data.expectedTitle || "",
-        verifyTimeoutMs: data.verifyTimeoutMs
+        verifyTimeoutMs: data.verifyTimeoutMs,
+        skipTier1: data.skipTier1 === true
       }).then((result) => {
         window.postMessage({
           source: spaNavChannel,

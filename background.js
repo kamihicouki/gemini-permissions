@@ -204,12 +204,17 @@ function isTrustedGeminiAppSender(sender, messageUrl) {
     isGeminiAppUrl(messageUrl);
 }
 
+async function queryGeminiOriginTabs() {
+  const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" }).catch(() => []);
+  return Array.isArray(tabs) ? tabs.filter((tab) => isGeminiOriginUrl(tab.url || tab.pendingUrl)) : [];
+}
+
 async function queryGeminiTasks() {
-  return (await chrome.tabs.query({})).filter((tab) => isGeminiTaskUrl(tab.url || tab.pendingUrl));
+  return (await queryGeminiOriginTabs()).filter((tab) => isGeminiTaskUrl(tab.url || tab.pendingUrl));
 }
 
 async function queryGeminiAppTabs() {
-  return (await chrome.tabs.query({})).filter((tab) => isGeminiAppUrl(tab.url || tab.pendingUrl));
+  return (await queryGeminiOriginTabs()).filter((tab) => isGeminiAppUrl(tab.url || tab.pendingUrl));
 }
 
 async function ensureMainWorldPageBridgeRegistered() {
@@ -252,15 +257,23 @@ async function ensureMainWorldPageBridgeRegistered() {
   }
 }
 
-async function injectPageBridgeIntoTab(tabId) {
+async function injectPageBridgeIntoTab(tabId, timeoutMs = 1200) {
+  let timerId = null;
   try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      files: ["page-bridge.js"]
-    });
+    await Promise.race([
+      chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        files: ["page-bridge.js"]
+      }),
+      new Promise((resolve) => {
+        timerId = setTimeout(resolve, Math.max(250, timeoutMs));
+      })
+    ]);
   } catch {
     // 読み込み途中・破棄済みタブでは次回イベントで適用
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 }
 
@@ -1336,7 +1349,7 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
           }
           if (!isHibernating) {
             nextProtected.add(tab.id);
-            if (!tab.discarded) {
+            if (!tab.discarded && verifiedSpaBridgeTabs.get(tab.id) !== 3) {
               await injectPageBridgeIntoTab(tab.id);
             }
           }
@@ -1402,7 +1415,7 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
           await chrome.tabs.update(tab.id, { autoDiscardable: false });
         }
         nextProtected.add(tab.id);
-        if (!tab.discarded) {
+        if (!tab.discarded && verifiedSpaBridgeTabs.get(tab.id) !== 3) {
           await injectPageBridgeIntoTab(tab.id);
         }
       } catch {
@@ -1435,6 +1448,20 @@ async function reconcileWatchedTabsAndGroupsInternal(configArg) {
 
 function reconcileWatchedTabsAndGroups(configArg) {
   return enqueueTabEnsure(() => reconcileWatchedTabsAndGroupsInternal(configArg));
+}
+
+let debouncedReconcileTimer = null;
+function scheduleDebouncedReconcileWatchedTabs(delayMs = 300) {
+  if (debouncedReconcileTimer !== null) clearTimeout(debouncedReconcileTimer);
+  const waitMs = Math.max(delayMs, suppressActivatedReconcileUntil - Date.now() + 60);
+  debouncedReconcileTimer = setTimeout(() => {
+    debouncedReconcileTimer = null;
+    if (Date.now() < suppressActivatedReconcileUntil) {
+      scheduleDebouncedReconcileWatchedTabs(180);
+      return;
+    }
+    void getAutoApprovalConfig().then((cfg) => reconcileWatchedTabsAndGroups(cfg)).catch(() => {});
+  }, Math.max(80, waitMs));
 }
 
 function schedulePostOpenHeartbeats(tabId) {
@@ -1473,7 +1500,7 @@ async function runPatrolTick() {
     if (watchedTargets.length === 0) return;
 
     const [allTabs, sidebarCatalog, sessionData] = await Promise.all([
-      chrome.tabs.query({}),
+      queryGeminiOriginTabs(),
       getSidebarCatalog(),
       chrome.storage.session.get(extensionCreatedTabsSessionKey)
     ]);
@@ -2151,7 +2178,7 @@ async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSourc
         url: cfg.targetUrl
       });
     } else {
-      const allTabs = await chrome.tabs.query({});
+      const allTabs = await queryGeminiOriginTabs();
       targetTab = allTabs.find((t) =>
         !t.discarded &&
         t.id !== patrolRuntime.patrolTabId &&
@@ -2264,97 +2291,86 @@ async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSourc
   }
 }
 
-async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "" } = {}) {
+async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "", title = "", windowId = null } = {}) {
   const clickQueuedAt = Date.now();
-  return enqueueTabEnsure(async () => {
-    await ensureSmoothLoopHydrated();
-    suppressActivatedReconcileUntil = Date.now() + 1200;
-    const [config, sidebarCatalog, allTabs, lastFocusedWin] = await Promise.all([
-      getAutoApprovalConfig(),
-      getSidebarCatalog().catch(() => ({})),
-      chrome.tabs.query({}),
-      chrome.windows?.getLastFocused ? chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null) : Promise.resolve(null)
-    ]);
-    const preferredWindowId = lastFocusedWin?.id ?? null;
-    const cid = extractConversationId(id || url);
-    const targetUrl = cid ? normalizeTargetUrl(url, cid) : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
+  // v4.19.4: Human clicks NEVER enter enqueueTabEnsure (eliminates 2.6s-24.6s head-of-line blocking behind background tab-group reconciles)
+  suppressActivatedReconcileUntil = Date.now() + 1400;
+  void ensureSmoothLoopHydrated().catch(() => {});
 
-    let targetTab = null;
-    if (cid) {
-      const matchingTabs = allTabs.filter((t) => extractConversationId(t.url || t.pendingUrl) === cid);
-      if (typeof tabId === "number") {
-        targetTab = matchingTabs.find((t) => t.id === tabId) || null;
-      }
-      if (!targetTab && matchingTabs.length > 0) {
-        targetTab = (preferredWindowId != null ? matchingTabs.find((t) => !t.discarded && t.active && t.windowId === preferredWindowId) : null)
-          || matchingTabs.find((t) => !t.discarded && t.active)
-          || matchingTabs.find((t) => !t.discarded && t.id !== patrolRuntime.patrolTabId)
-          || matchingTabs.find((t) => !t.discarded)
-          || matchingTabs[0];
-      }
-    } else if (typeof tabId === "number") {
-      targetTab = allTabs.find((t) => t.id === tabId) || null;
+  const explicitWinId = Number.isInteger(windowId) && windowId >= 0 ? windowId : null;
+  const [config, allTabs, lastFocusedWin] = await Promise.all([
+    getFastAutoApprovalConfig(),
+    queryGeminiOriginTabs(),
+    explicitWinId !== null
+      ? Promise.resolve({ id: explicitWinId, focused: true })
+      : (chrome.windows?.getLastFocused ? chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null) : Promise.resolve(null))
+  ]);
+  const preferredWindowId = explicitWinId ?? lastFocusedWin?.id ?? null;
+  const cid = extractConversationId(id || url);
+  const targetUrl = cid ? normalizeTargetUrl(url, cid) : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
+  const cleanPassedTitle = typeof title === "string" ? cleanGeminiTitle(title) : "";
+
+  let targetTab = null;
+  if (cid) {
+    const matchingTabs = allTabs.filter((t) => extractConversationId(t.url || t.pendingUrl) === cid);
+    if (typeof tabId === "number") {
+      targetTab = matchingTabs.find((t) => t.id === tabId) || null;
     }
+    if (!targetTab && matchingTabs.length > 0) {
+      targetTab = (preferredWindowId != null ? matchingTabs.find((t) => !t.discarded && t.active && t.windowId === preferredWindowId) : null)
+        || matchingTabs.find((t) => !t.discarded && t.active)
+        || matchingTabs.find((t) => !t.discarded && t.id !== patrolRuntime.patrolTabId)
+        || matchingTabs.find((t) => !t.discarded)
+        || matchingTabs[0];
+    }
+  } else if (typeof tabId === "number") {
+    targetTab = allTabs.find((t) => t.id === tabId) || await chrome.tabs.get(tabId).catch(() => null);
+  }
 
-    const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
-    const singleTabFocus = config.singleTabFocusMode !== false;
-    const isPatrolMode = config.watchStrategy !== "multi-tab";
+  const noGroup = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
+  const singleTabFocus = config.singleTabFocusMode !== false;
+  const isPatrolMode = config.watchStrategy !== "multi-tab";
 
-    const candidateHumanTab = singleTabFocus
-      ? selectPreferredHumanGeminiTab(allTabs, preferredWindowId, isPatrolMode ? patrolRuntime.patrolTabId : null, noGroup)
-      : null;
-    const candidatePrevCid = candidateHumanTab
-      ? extractConversationId(candidateHumanTab.url || candidateHumanTab.pendingUrl || "")
-      : "";
-    const canReuseHumanTabViaSpa = Boolean(
-      candidateHumanTab &&
-      (
-        (isPatrolMode && (!targetTab || targetTab.id === patrolRuntime.patrolTabId || targetTab.id === candidateHumanTab.id)) ||
-        (!isPatrolMode && !targetTab && (!candidatePrevCid || !isTargetWatching(config, candidatePrevCid)))
-      )
-    );
+  const candidateHumanTab = singleTabFocus
+    ? selectPreferredHumanGeminiTab(allTabs, preferredWindowId, isPatrolMode ? patrolRuntime.patrolTabId : null, noGroup)
+    : null;
+  const candidatePrevCid = candidateHumanTab
+    ? extractConversationId(candidateHumanTab.url || candidateHumanTab.pendingUrl || "")
+    : "";
+  const canReuseHumanTabViaSpa = Boolean(
+    candidateHumanTab &&
+    (
+      (isPatrolMode && (!targetTab || targetTab.id === patrolRuntime.patrolTabId || targetTab.id === candidateHumanTab.id)) ||
+      (!isPatrolMode && !targetTab && (!candidatePrevCid || !isTargetWatching(config, candidatePrevCid)))
+    )
+  );
 
-    let usedAsyncReconcile = false;
+  if (canReuseHumanTabViaSpa && candidateHumanTab) {
+    if (isPatrolMode && candidatePrevCid && candidatePrevCid !== cid && isTargetWatching(config, candidatePrevCid)) {
+      markConversationHotForPatrol(candidatePrevCid, false);
+      schedulePatrolTick(600);
+    }
+    if (!candidateHumanTab.active) {
+      await chrome.tabs.update(candidateHumanTab.id, { active: true }).catch(() => {});
+    }
+    let needsDelayedScroll = false;
+    if (candidatePrevCid !== cid) {
+      const targetFromCfg = config.targets.find((t) => t.id === cid);
+      const expectedTitle = (cleanPassedTitle && !isPlaceholderConversationTitle(cleanPassedTitle))
+        ? cleanPassedTitle
+        : ((targetFromCfg?.title && !isPlaceholderConversationTitle(targetFromCfg.title)) ? targetFromCfg.title : "");
+      const navId = crypto.randomUUID();
+      let bridgeReinjected = false;
+      const ipcPrepMs = Math.max(0, Date.now() - clickQueuedAt);
+      recordRecentSpaTransition(candidateHumanTab.id, {
+        targetCid: cid,
+        prevTitle: candidateHumanTab.title || "",
+        expectedTitle
+      });
 
-    if (canReuseHumanTabViaSpa && candidateHumanTab) {
-      if (isPatrolMode && candidatePrevCid && candidatePrevCid !== cid && isTargetWatching(config, candidatePrevCid)) {
-        markConversationHotForPatrol(candidatePrevCid, false);
-        schedulePatrolTick(600);
-      }
-      if (!candidateHumanTab.active) {
-        await chrome.tabs.update(candidateHumanTab.id, { active: true }).catch(() => {});
-      }
-      let needsDelayedScroll = false;
-      if (candidatePrevCid !== cid) {
-        const expectedTitle = resolveKnownConversationTitle(cid, config, sidebarCatalog);
-        const navId = crypto.randomUUID();
-        let bridgeReinjected = false;
-        if (verifiedSpaBridgeTabs.get(candidateHumanTab.id) !== 3) {
-          await injectPageBridgeIntoTab(candidateHumanTab.id);
-          bridgeReinjected = true;
-        }
-        const ipcPrepMs = Math.max(0, Date.now() - clickQueuedAt);
-        recordRecentSpaTransition(candidateHumanTab.id, {
-          targetCid: cid,
-          prevTitle: candidateHumanTab.title || "",
-          expectedTitle
-        });
-        let spaRes = cid
-          ? await chrome.tabs.sendMessage(candidateHumanTab.id, {
-              source: "gemini-auto-approval",
-              type: "human-spa-navigate",
-              navId,
-              id: cid,
-              url: targetUrl,
-              expectedTitle,
-              scrollToBottom: true
-            }).catch(() => null)
-          : null;
-
-        if ((!spaRes || spaRes.reason === "bridge-timeout") && !bridgeReinjected && cid) {
-          await injectPageBridgeIntoTab(candidateHumanTab.id);
-          bridgeReinjected = true;
-          spaRes = await chrome.tabs.sendMessage(candidateHumanTab.id, {
+      // v4.19.4 Fast Lane: Send human-spa-navigate IMMEDIATELY without pre-emptive executeScript (content.js handles Tier 1 & 1.5 directly in <5ms)
+      let spaRes = cid
+        ? await chrome.tabs.sendMessage(candidateHumanTab.id, {
             source: "gemini-auto-approval",
             type: "human-spa-navigate",
             navId,
@@ -2362,17 +2378,32 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
             url: targetUrl,
             expectedTitle,
             scrollToBottom: true
-          }).catch(() => null);
-        }
+          }).catch(() => null)
+        : null;
 
-        if (spaRes?.ok) {
-          if (spaRes.spaBridgeVersionAttr === "3" || typeof spaRes.routerSwitchMs === "number") {
-            verifiedSpaBridgeTabs.set(candidateHumanTab.id, 3);
-          }
-          if (cid) {
-            const routerSwitchMs = typeof spaRes.routerSwitchMs === "number"
-              ? spaRes.routerSwitchMs
-              : Math.max(0, Date.now() - clickQueuedAt - ipcPrepMs);
+      if ((!spaRes || spaRes.reason === "bridge-timeout") && cid) {
+        await injectPageBridgeIntoTab(candidateHumanTab.id);
+        bridgeReinjected = true;
+        spaRes = await chrome.tabs.sendMessage(candidateHumanTab.id, {
+          source: "gemini-auto-approval",
+          type: "human-spa-navigate",
+          navId,
+          id: cid,
+          url: targetUrl,
+          expectedTitle,
+          scrollToBottom: true
+        }).catch(() => null);
+      }
+
+      if (spaRes?.ok) {
+        if (spaRes.spaBridgeVersionAttr === "3" || typeof spaRes.routerSwitchMs === "number") {
+          verifiedSpaBridgeTabs.set(candidateHumanTab.id, 3);
+        }
+        if (cid) {
+          const routerSwitchMs = typeof spaRes.routerSwitchMs === "number"
+            ? spaRes.routerSwitchMs
+            : Math.max(0, Date.now() - clickQueuedAt - ipcPrepMs);
+          void ensureSmoothLoopHydrated().then(() => {
             recordSmoothTransitionSample({
               navId,
               at: Date.now(),
@@ -2390,14 +2421,16 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
               matchedSchema: spaRes.matchedSchema || "",
               routerCaps: spaRes.routerCaps
             });
-          }
-        } else {
-          verifiedSpaBridgeTabs.delete(candidateHumanTab.id);
-          const reloadStart = Date.now();
-          await chrome.tabs.update(candidateHumanTab.id, { url: targetUrl, active: true }).catch(() => {});
-          needsDelayedScroll = true;
-          if (cid) {
-            const routerSwitchMs = (Number(spaRes?.routerSwitchMs) || 0) + Math.max(0, Date.now() - reloadStart);
+          }).catch(() => {});
+        }
+      } else {
+        verifiedSpaBridgeTabs.delete(candidateHumanTab.id);
+        const reloadStart = Date.now();
+        await chrome.tabs.update(candidateHumanTab.id, { url: targetUrl, active: true }).catch(() => {});
+        needsDelayedScroll = true;
+        if (cid) {
+          const routerSwitchMs = (Number(spaRes?.routerSwitchMs) || 0) + Math.max(0, Date.now() - reloadStart);
+          void ensureSmoothLoopHydrated().then(() => {
             recordSmoothTransitionSample({
               navId,
               at: Date.now(),
@@ -2415,48 +2448,49 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
               matchedSchema: spaRes?.matchedSchema || "",
               routerCaps: spaRes?.routerCaps
             });
-          }
+          }).catch(() => {});
         }
-      } else if (cid) {
-        scheduleScrollToLatestForTab(candidateHumanTab.id, cid, targetUrl, [0]);
       }
-      if (candidateHumanTab.windowId != null) {
-        await chrome.windows.update(candidateHumanTab.windowId, { focused: true }).catch(() => {});
-      }
-      if (needsDelayedScroll && cid) {
-        scheduleScrollToLatestForTab(candidateHumanTab.id, cid, targetUrl, [650, 1500, 2600]);
-      }
-      targetTab = candidateHumanTab;
-      usedAsyncReconcile = true;
-    } else {
-      if (targetTab?.id !== undefined && targetTab.id === patrolRuntime.patrolTabId && isPatrolMode) {
-        patrolRuntime.patrolTabId = null;
-        patrolRuntime.hibernated = false;
-        schedulePersistPatrolRuntime();
-        schedulePatrolTick(650);
-      }
+    } else if (cid) {
+      scheduleScrollToLatestForTab(candidateHumanTab.id, cid, targetUrl, [0]);
+    }
+    if (candidateHumanTab.windowId != null && explicitWinId === null) {
+      void chrome.windows.update(candidateHumanTab.windowId, { focused: true }).catch(() => {});
+    }
+    if (needsDelayedScroll && cid) {
+      scheduleScrollToLatestForTab(candidateHumanTab.id, cid, targetUrl, [650, 1500, 2600]);
+    }
+    targetTab = candidateHumanTab;
+  } else {
+    if (targetTab?.id !== undefined && targetTab.id === patrolRuntime.patrolTabId && isPatrolMode) {
+      patrolRuntime.patrolTabId = null;
+      patrolRuntime.hibernated = false;
+      schedulePersistPatrolRuntime();
+      schedulePatrolTick(650);
+    }
 
-      if (targetTab?.id !== undefined) {
-        if (typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
-          if (singleTabFocus) {
-            await chrome.tabs.ungroup(targetTab.id).catch(() => {});
-          } else if (chrome.tabGroups?.update) {
-            await chrome.tabGroups.update(targetTab.groupId, { collapsed: false }).catch(() => {});
-          }
+    if (targetTab?.id !== undefined) {
+      if (typeof targetTab.groupId === "number" && targetTab.groupId !== noGroup) {
+        if (singleTabFocus) {
+          await chrome.tabs.ungroup(targetTab.id).catch(() => {});
+        } else if (chrome.tabGroups?.update) {
+          await chrome.tabGroups.update(targetTab.groupId, { collapsed: false }).catch(() => {});
         }
-        const ipcPrepMs = Math.max(0, Date.now() - clickQueuedAt);
-        const actStart = Date.now();
-        const activated = await chrome.tabs.update(targetTab.id, { active: true }).catch(() => null);
-        const reloaded = Boolean(activated?.discarded || targetTab.discarded);
-        if (reloaded) {
-          verifiedSpaBridgeTabs.delete(targetTab.id);
-          await chrome.tabs.reload(targetTab.id).catch(() => {});
-        }
-        if (targetTab.windowId != null) {
-          await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
-        }
-        if (cid) {
-          const routerSwitchMs = Math.max(0, Date.now() - actStart);
+      }
+      const ipcPrepMs = Math.max(0, Date.now() - clickQueuedAt);
+      const actStart = Date.now();
+      const activated = await chrome.tabs.update(targetTab.id, { active: true }).catch(() => null);
+      const reloaded = Boolean(activated?.discarded || targetTab.discarded);
+      if (reloaded) {
+        verifiedSpaBridgeTabs.delete(targetTab.id);
+        await chrome.tabs.reload(targetTab.id).catch(() => {});
+      }
+      if (targetTab.windowId != null && explicitWinId === null) {
+        void chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+      }
+      if (cid) {
+        const routerSwitchMs = Math.max(0, Date.now() - actStart);
+        void ensureSmoothLoopHydrated().then(() => {
           recordSmoothTransitionSample({
             navId: crypto.randomUUID(),
             at: Date.now(),
@@ -2464,29 +2498,27 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
             method: reloaded ? "tabs-update-reload" : "tab-activate",
             fullReload: reloaded,
             bridgeReinjected: false,
-            reconcileAsync: false,
+            reconcileAsync: true,
             ipcPrepMs,
             routerSwitchMs,
             totalSwitchMs: ipcPrepMs + routerSwitchMs
           });
-          scheduleScrollToLatestForTab(targetTab.id, cid, targetUrl, reloaded ? [700, 1600, 2800] : [0, 350]);
-        }
-      } else {
-        let targetWindowId;
-        try {
-          const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-          if (win?.id != null) targetWindowId = win.id;
-        } catch {}
-        const ipcPrepMs = Math.max(0, Date.now() - clickQueuedAt);
-        const createStart = Date.now();
-        const createOpts = { url: targetUrl, active: true };
-        if (targetWindowId != null) createOpts.windowId = targetWindowId;
-        targetTab = await chrome.tabs.create(createOpts).catch(() => null);
-        if (targetTab?.windowId != null) {
-          await chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
-        }
-        if (targetTab?.id !== undefined && cid) {
-          const routerSwitchMs = Math.max(0, Date.now() - createStart);
+        }).catch(() => {});
+        scheduleScrollToLatestForTab(targetTab.id, cid, targetUrl, reloaded ? [700, 1600, 2800] : [0, 350]);
+      }
+    } else {
+      const targetWindowId = preferredWindowId;
+      const ipcPrepMs = Math.max(0, Date.now() - clickQueuedAt);
+      const createStart = Date.now();
+      const createOpts = { url: targetUrl, active: true };
+      if (targetWindowId != null) createOpts.windowId = targetWindowId;
+      targetTab = await chrome.tabs.create(createOpts).catch(() => null);
+      if (targetTab?.windowId != null && explicitWinId === null) {
+        void chrome.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+      }
+      if (targetTab?.id !== undefined && cid) {
+        const routerSwitchMs = Math.max(0, Date.now() - createStart);
+        void ensureSmoothLoopHydrated().then(() => {
           recordSmoothTransitionSample({
             navId: crypto.randomUUID(),
             at: Date.now(),
@@ -2494,39 +2526,37 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
             method: "tab-create",
             fullReload: false,
             bridgeReinjected: false,
-            reconcileAsync: false,
+            reconcileAsync: true,
             ipcPrepMs,
             routerSwitchMs,
             totalSwitchMs: ipcPrepMs + routerSwitchMs
           });
-          scheduleScrollToLatestForTab(targetTab.id, cid, targetUrl, [700, 1600, 2800]);
-        }
+        }).catch(() => {});
+        scheduleScrollToLatestForTab(targetTab.id, cid, targetUrl, [700, 1600, 2800]);
       }
     }
+  }
 
-    if (targetTab?.id !== undefined && cid) {
-      recentTabConversationIntents.set(targetTab.id, { cid, at: Date.now() });
-    }
-    if (usedAsyncReconcile) {
-      void reconcileWatchedTabsAndGroupsInternal(config).catch(() => {});
-    } else {
-      await reconcileWatchedTabsAndGroupsInternal(config);
-    }
-    if (targetTab?.id !== undefined && cid && isTargetWatching(config, cid)) {
-      schedulePostOpenHeartbeats(targetTab.id);
-    }
-    return targetTab;
-  });
+  if (targetTab?.id !== undefined && cid) {
+    recentTabConversationIntents.set(targetTab.id, { cid, at: Date.now() });
+  }
+  scheduleDebouncedReconcileWatchedTabs(320);
+  if (targetTab?.id !== undefined && cid && isTargetWatching(config, cid)) {
+    schedulePostOpenHeartbeats(targetTab.id);
+  }
+  return targetTab;
 }
 
 async function handleSidebarLinkClick({ id = "", url = "" } = {}, senderTab = null) {
-  return enqueueTabEnsure(async () => {
-    const config = await getAutoApprovalConfig();
-    const cid = extractConversationId(id || url);
-    const targetUrl = cid
-      ? normalizeTargetUrl(url, cid)
-      : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
-    const allTabs = await chrome.tabs.query({});
+  suppressActivatedReconcileUntil = Date.now() + 1400;
+  const [config, allTabs] = await Promise.all([
+    getFastAutoApprovalConfig(),
+    queryGeminiOriginTabs()
+  ]);
+  const cid = extractConversationId(id || url);
+  const targetUrl = cid
+    ? normalizeTargetUrl(url, cid)
+    : (typeof url === "string" && isGeminiOriginUrl(url) ? url : `${geminiOrigin}/app`);
     const existingTab = cid
       ? allTabs.find((t) => extractConversationId(t.url || t.pendingUrl) === cid) || null
       : null;
@@ -2587,12 +2617,11 @@ async function handleSidebarLinkClick({ id = "", url = "" } = {}, senderTab = nu
       }
     }
 
-    await reconcileWatchedTabsAndGroupsInternal(config);
-    if (targetTab?.id !== undefined && cid && isTargetWatching(config, cid)) {
-      schedulePostOpenHeartbeats(targetTab.id);
-    }
-    return { ok: true, tabId: targetTab?.id ?? null };
-  });
+  scheduleDebouncedReconcileWatchedTabs(320);
+  if (targetTab?.id !== undefined && cid && isTargetWatching(config, cid)) {
+    schedulePostOpenHeartbeats(targetTab.id);
+  }
+  return { ok: true, tabId: targetTab?.id ?? null };
 }
 
 async function pulseWatchedBackgroundTabs(configArg, onlyInactive = true) {
@@ -2723,9 +2752,31 @@ function isTargetWatching(config, conversationId) {
   return config.targets.some((target) => target.id === conversationId && target.mode === "turbo");
 }
 
+let hotAutoApprovalConfigCache = null;
+let hotAutoApprovalConfigAt = 0;
+
+if (chrome.storage?.onChanged?.addListener) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === "local" && changes && Object.hasOwn(changes, autoApprovalConfigKey)) {
+      hotAutoApprovalConfigCache = normalizeAutoApprovalConfig(changes[autoApprovalConfigKey]?.newValue);
+      hotAutoApprovalConfigAt = Date.now();
+    }
+  });
+}
+
 async function getAutoApprovalConfig() {
   const data = await chrome.storage.local.get(autoApprovalConfigKey);
-  return normalizeAutoApprovalConfig(data[autoApprovalConfigKey]);
+  const normalized = normalizeAutoApprovalConfig(data[autoApprovalConfigKey]);
+  hotAutoApprovalConfigCache = normalized;
+  hotAutoApprovalConfigAt = Date.now();
+  return normalized;
+}
+
+async function getFastAutoApprovalConfig() {
+  if (hotAutoApprovalConfigCache && (Date.now() - hotAutoApprovalConfigAt) < 30_000) {
+    return hotAutoApprovalConfigCache;
+  }
+  return await getAutoApprovalConfig();
 }
 
 async function getAutoApprovalHistory() {
@@ -4937,12 +4988,28 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "focus-conversation") {
-        await focusConversationInSingleTabSlot({
+        const focusedCid = extractConversationId(message.id || message.url || "");
+        const focusedTab = await focusConversationInSingleTabSlot({
           id: message.id || "",
           tabId: typeof message.tabId === "number" ? message.tabId : null,
-          url: message.url || ""
+          url: message.url || "",
+          title: message.title || "",
+          windowId: stateOpts.windowId
         });
-        return await autoApprovalPanelState(stateOpts);
+        const cleanUrl = focusedCid
+          ? normalizeTargetUrl(message.url || focusedTab?.url || "", focusedCid)
+          : (focusedTab?.url || message.url || "");
+        const cleanTitle = (typeof message.title === "string" && cleanGeminiTitle(message.title))
+          || (focusedTab?.title ? cleanGeminiTitle(focusedTab.title) : "")
+          || "Gemini";
+        return {
+          ok: true,
+          fastFocus: true,
+          activeTab: focusedCid && focusedTab?.id !== undefined
+            ? { id: focusedCid, tabId: focusedTab.id, url: cleanUrl, title: cleanTitle }
+            : null,
+          smoothLoop: getSmoothLoopStateSnapshot()
+        };
       }
       if (message.type === "set-master-paused") {
         const config = await getAutoApprovalConfig();
@@ -5397,34 +5464,35 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
     }).catch(() => {});
   }
   if (Date.now() < suppressActivatedReconcileUntil) return;
-  void (async () => {
-    const config = await getAutoApprovalConfig();
+  void getFastAutoApprovalConfig().then((config) => {
     if (config.singleTabFocusMode !== false) {
-      await reconcileWatchedTabsAndGroups(config);
+      scheduleDebouncedReconcileWatchedTabs(240);
     }
-  })();
+  }).catch(() => {});
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const becameDiscarded = changeInfo.discarded === true;
-  if (changeInfo.status === "loading" || becameDiscarded) {
+  const tabUrlNow = tab?.url || tab?.pendingUrl || "";
+  const isGeminiTab = isGeminiOriginUrl(tabUrlNow);
+  if (becameDiscarded || (changeInfo.status === "loading" && !isGeminiTab)) {
     verifiedSpaBridgeTabs.delete(tabId);
   }
-  const tabUrlNow = tab?.url || tab?.pendingUrl || "";
+  const inAnyGroup = typeof tab?.groupId === "number" && tab.groupId >= 0;
+  // Ignore unrelated non-Gemini tabs across large (200+ tab) browser sessions
+  if (!isGeminiTab && !inAnyGroup) return;
+
   const geminiTitleChanged = Boolean(changeInfo.title) && isGeminiTaskUrl(tabUrlNow);
   const relevantChange = Boolean(changeInfo.url) ||
     geminiTitleChanged ||
-    changeInfo.status === "loading" ||
     changeInfo.status === "complete" ||
     becameDiscarded ||
     "pinned" in changeInfo;
   if (!relevantChange) return;
 
   void (async () => {
-    const config = await getAutoApprovalConfig();
-
-    if (changeInfo.url || changeInfo.status === "complete" || "pinned" in changeInfo) {
-      await reconcileWatchedTabsAndGroups(config);
+    if (changeInfo.url || changeInfo.status === "complete" || becameDiscarded || "pinned" in changeInfo) {
+      scheduleDebouncedReconcileWatchedTabs(280);
     }
 
     const tabUrl = tab.url || tab.pendingUrl || "";
