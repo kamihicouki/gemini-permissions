@@ -4469,8 +4469,8 @@
     }
     const structureSnap = probeContentLiveStructure(directNode);
 
-    // FAST LANE 1.5 (Off-DOM conversations #122+): Transient synthetic <a href> click inside sidebar root for delegated Wiz/Angular router
-    if (!directNode && !replaceHistory && typeof document.createElement === "function") {
+    // FAST LANE 1.5 (Off-DOM conversations #122+ / patrol off-DOM): Transient synthetic <a href> click inside sidebar root for delegated Wiz/Angular router
+    if (!directNode && typeof document.createElement === "function") {
       const host = resolveSidebarNavRoot() || document.body;
       if (host && typeof host.appendChild === "function") {
         let tempAnchor = null;
@@ -4499,24 +4499,24 @@
             }
           } catch {}
         }
-        for (const waitMs of [0, 6, 14]) {
-          if (waitMs > 0) await sleepMs(waitMs);
-          if (extractConversationId(location.href) === cid) {
-            const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
-            if (expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
-            setTimeout(() => {
-              onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: false });
-            }, 0);
-            return {
-              ok: true,
-              method: "spa-synthetic-link",
-              href: location.href,
-              routerSwitchMs,
-              inSidebarDom: false,
-              spaBridgeVersionAttr: spaBridgeAttr || "3",
-              ...structureSnap
-            };
-          }
+        const syntheticMatched = extractConversationId(location.href) === cid
+          ? true
+          : await waitForConversationUrlMatch(cid, replaceHistory ? 180 : 120);
+        if (syntheticMatched) {
+          const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
+          if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
+          setTimeout(() => {
+            onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: false });
+          }, 0);
+          return {
+            ok: true,
+            method: "spa-synthetic-link",
+            href: location.href,
+            routerSwitchMs,
+            inSidebarDom: false,
+            spaBridgeVersionAttr: spaBridgeAttr || "3",
+            ...structureSnap
+          };
         }
       }
     }

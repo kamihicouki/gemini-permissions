@@ -423,6 +423,11 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "", config = 
     ...currentMetrics,
     patrolSampleCount: patrolMetrics.sampleCount,
     patrolSpaSuccessRate: patrolMetrics.spaSuccessRate,
+    patrolFullReloadCount: patrolMetrics.fullReloadCount,
+    patrolP50SwitchMs: patrolMetrics.p50SwitchMs,
+    patrolP95SwitchMs: patrolMetrics.p95SwitchMs,
+    patrolTier1Rate: patrolMetrics.tier1Rate,
+    patrolMethodCounts: patrolMetrics.methodCounts,
     patrolFallbackEvaluated,
     observedSchemas,
     observedSurfaces: Array.from(surfaceSet),
@@ -531,6 +536,13 @@ export function buildSmoothLoopReportPrompt(summary, config = {}) {
       p50Hydration: s.p50HydrationMs
     },
     methods: s.methodCounts || {},
+    patrolMetrics: {
+      fullReloadCount: s.patrolFullReloadCount ?? 0,
+      p50TotalSwitch: s.patrolP50SwitchMs ?? null,
+      p95TotalSwitch: s.patrolP95SwitchMs ?? null,
+      tier1DirectRate: s.patrolTier1Rate ?? null,
+      methods: s.patrolMethodCounts || {}
+    },
     liveStructure: {
       surfaces: s.observedSurfaces || [],
       sidebarDomSchemas: s.observedSchemas || [],
@@ -541,8 +553,11 @@ export function buildSmoothLoopReportPrompt(summary, config = {}) {
     issueFingerprint: s.issueFingerprint || "manual-diagnostic"
   };
 
+  const displayP50 = s.patrolFallbackEvaluated ? s.patrolP50SwitchMs : s.p50SwitchMs;
+  const displayReloads = s.patrolFallbackEvaluated ? (s.patrolFullReloadCount ?? 0) : s.fullReloadCount;
+  const displayScope = s.patrolFallbackEvaluated ? "パトロール計測: " : "";
   const statusLine = s.needsImprovement
-    ? `検知トリガー: ${s.triggers.join(", ")}（P50=${s.p50SwitchMs ?? "--"}ms / フルリロード=${s.fullReloadCount}回）`
+    ? `検知トリガー: ${s.triggers.join(", ")}（${displayScope}P50=${displayP50 ?? "--"}ms / フルリロード=${displayReloads}回）`
     : `計測サマリー共有（サンプル=${s.sampleCount}件 / P50=${s.p50SwitchMs ?? "--"}ms / SPA成功率=${s.spaSuccessRate !== null ? Math.round(s.spaSuccessRate * 100) + "%" : "--"}）`;
 
   return [

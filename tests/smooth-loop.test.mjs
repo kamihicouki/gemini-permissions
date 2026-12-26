@@ -551,8 +551,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.8");
-  assert.equal(pkg.version, "4.19.8");
+  assert.equal(manifest.version, "4.19.9");
+  assert.equal(pkg.version, "4.19.9");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -1482,7 +1482,7 @@ test("v4.19.6: O(1) direct CSS sidebar lookup & deferred onUrlChanged avoid 881-
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.8" }),
+        getManifest: () => ({ version: "4.19.9" }),
         sendMessage: async () => ({ ok: true }),
         onMessage: { addListener: (fn) => { onMessageListener = fn; } }
       },
@@ -1651,7 +1651,7 @@ test("v4.19.7: rescues background-tab content-visibility:auto buttons, skips sid
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.8" }),
+        getManifest: () => ({ version: "4.19.9" }),
         sendMessage: async (msg) => {
           if (msg?.type === "claim") return { granted: true };
           return { ok: true };
@@ -1792,7 +1792,7 @@ test("v4.19.8: waitForConversationUrlMatch resolves immediately on Navigation AP
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.8" }),
+        getManifest: () => ({ version: "4.19.9" }),
         sendMessage: async () => ({ ok: true }),
         onMessage: { addListener: (fn) => { onMessageListener = fn; } }
       },
@@ -1833,7 +1833,7 @@ test("v4.19.8: autonomous loop runs in background tabs (hidden composer/send res
   for (let i = 0; i < 4; i++) {
     patrolSamples = appendTransitionSample(patrolSamples, {
       navId: `bg_patrol_${i}`,
-      version: "4.19.8",
+      version: "4.19.9",
       source: "patrol",
       method: "spa-link",
       inSidebarDom: true,
@@ -1841,9 +1841,9 @@ test("v4.19.8: autonomous loop runs in background tabs (hidden composer/send res
       routerSwitchMs: 185,
       totalSwitchMs: 187,
       domSchema: "a[href*=/app/][jslog*=c_]"
-    }, "4.19.8");
+    }, "4.19.9");
   }
-  const bgSummary = summarizeSmoothTelemetry(patrolSamples, "4.19.8", { stopTargetP50Ms: 120 });
+  const bgSummary = summarizeSmoothTelemetry(patrolSamples, "4.19.9", { stopTargetP50Ms: 120 });
   assert.equal(bgSummary.sampleCount, 0);
   assert.equal(bgSummary.patrolSampleCount, 4);
   assert.equal(bgSummary.patrolFallbackEvaluated, true);
@@ -1976,7 +1976,7 @@ test("v4.19.8: autonomous loop runs in background tabs (hidden composer/send res
     chrome: {
       runtime: {
         id: "test-ext-id",
-        getManifest: () => ({ version: "4.19.8" }),
+        getManifest: () => ({ version: "4.19.9" }),
         onMessage: { addListener: (fn) => { onMessageListener = fn; } },
         sendMessage: async () => ({ ok: true })
       },
@@ -2013,4 +2013,154 @@ test("v4.19.8: autonomous loop runs in background tabs (hidden composer/send res
   assert.equal(res.mode, "sent");
   assert.equal(bridgeHeldDuringSend, true, "page-bridge must be held active during background auto-send");
   assert.equal(docAttrs.get("data-gemini-gravity-active"), "false", "page-bridge hold must be released after background auto-send");
+});
+
+test("v4.19.9: patrol & human SPA navigation re-inject content.js on post-reload null response, patrol uses Fast Lane 1.5 synthetic link off-DOM, and patrolFallback report surfaces real patrol metrics", async () => {
+  const bgSrc = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+
+  // 1. background.js re-injects content.js on !spaRes even when patrolBridgeReinjected is already true
+  assert.match(bgSrc, /if \(!spaRes\) \{\s*await chrome\.scripting\.executeScript\(\{ target: \{ tabId: patrolTab\.id \}, files: \["content\.js"\] \}\)/);
+  assert.match(bgSrc, /if \(!spaRes\) \{\s*await chrome\.scripting\.executeScript\(\{ target: \{ tabId: candidateHumanTab\.id \}, files: \["content\.js"\] \}\)/);
+
+  // 2. content.js allows Fast Lane 1.5 synthetic link for patrol off-DOM targets (replaceHistory: true)
+  let onMessageListener = null;
+  let currentHref = "https://gemini.google.com/app/aaaaaaaa11111111";
+  const appendedAnchors = [];
+  const navListeners = new Set();
+
+  const navRoot = {
+    tagName: "NAV",
+    nodeType: 1,
+    isConnected: true,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    appendChild(el) {
+      appendedAnchors.push(el);
+    },
+    removeChild() {}
+  };
+
+  const sandbox = {
+    console,
+    crypto: webcrypto,
+    Element: class Element {},
+    HTMLElement: class HTMLElement {},
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Promise,
+    Date,
+    Math,
+    URL,
+    performance: { now: () => Date.now() },
+    Event: class Event { constructor(type) { this.type = type; } },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    MouseEvent: class MouseEvent { constructor(type, init) { this.type = type; Object.assign(this, init || {}); } },
+    MutationObserver: class MutationObserver { observe() {} disconnect() {} },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    location: {
+      get href() { return currentHref; },
+      get pathname() { return new URL(currentHref).pathname; },
+      origin: "https://gemini.google.com"
+    },
+    navigation: {
+      addEventListener: (ev, fn) => { if (ev === "currententrychange") navListeners.add(fn); },
+      removeEventListener: (ev, fn) => { if (ev === "currententrychange") navListeners.delete(fn); }
+    },
+    document: {
+      visibilityState: "hidden",
+      hidden: true,
+      title: "Gemini",
+      getElementById: () => null,
+      head: { appendChild: () => {} },
+      documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute: () => "3" },
+      body: { querySelector: () => null, querySelectorAll: () => [], appendChild: (el) => appendedAnchors.push(el), removeChild() {} },
+      createElement(tag) {
+        const attrs = new Map();
+        return {
+          tagName: tag.toUpperCase(),
+          style: {},
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          getAttribute: (k) => attrs.get(k) || null,
+          remove() {},
+          dispatchEvent(ev) {
+            if (ev?.type === "click") {
+              setTimeout(() => {
+                currentHref = "https://gemini.google.com" + attrs.get("href");
+                for (const fn of Array.from(navListeners)) fn();
+              }, 25);
+            }
+            return true;
+          }
+        };
+      },
+      querySelector: (sel) => (sel.includes("nav") || sel.includes("sidenav") ? navRoot : null),
+      querySelectorAll: (sel) => (sel.includes("nav") || sel.includes("sidenav") ? [navRoot] : []),
+      addEventListener() {},
+      removeEventListener() {}
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+    postMessage() {},
+    chrome: {
+      runtime: {
+        id: "test-ext",
+        getManifest: () => ({ version: "4.19.9" }),
+        onMessage: { addListener: (fn) => { onMessageListener = fn; } },
+        sendMessage: async () => ({ ok: true })
+      },
+      storage: {
+        local: { get: async () => ({}), set: async () => {} },
+        onChanged: { addListener() {} }
+      }
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(contentSrc, sandbox, { filename: "content.js" });
+
+  const patrolRes = await new Promise((resolve) => {
+    onMessageListener(
+      {
+        source: "gemini-auto-approval",
+        type: "patrol-navigate",
+        id: "cccccccc33333333",
+        url: "https://gemini.google.com/app/cccccccc33333333"
+      },
+      { id: "test-ext" },
+      resolve
+    );
+  });
+  assert.equal(patrolRes.ok, true);
+  assert.equal(patrolRes.method, "spa-synthetic-link", "off-DOM patrol target should succeed via Fast Lane 1.5 synthetic link");
+  assert.equal(appendedAnchors.length, 1);
+
+  // 3. patrolFallbackEvaluated report displays real patrol reload count & latency in statusLine and patrolMetrics
+  let samples = [];
+  for (let i = 0; i < 4; i++) {
+    samples = appendTransitionSample(samples, {
+      navId: `p_${i}`,
+      version: "4.19.9",
+      source: "patrol",
+      method: i === 0 ? "tabs-update-reload" : "spa-link",
+      fullReload: i === 0,
+      inSidebarDom: true,
+      ipcPrepMs: 2,
+      routerSwitchMs: i === 0 ? 420 : 35,
+      totalSwitchMs: i === 0 ? 422 : 37,
+      domSchema: "a[href*=/app/][jslog*=c_]"
+    }, "4.19.9");
+  }
+  const summary = summarizeSmoothTelemetry(samples, "4.19.9", { stopTargetP50Ms: 120 });
+  assert.equal(summary.patrolFallbackEvaluated, true);
+  assert.equal(summary.patrolFullReloadCount, 1);
+  assert.equal(summary.patrolP50SwitchMs, 37);
+  const prompt = buildSmoothLoopReportPrompt(summary, { mode: "auto", targetConvId: "9c2319e1a847a109" });
+  assert.match(prompt, /パトロール計測: P50=37ms \/ フルリロード=1回/);
+  assert.ok(prompt.includes('"patrolMetrics"'));
+  assert.ok(prompt.includes('"tabs-update-reload": 1'));
 });

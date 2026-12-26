@@ -1786,7 +1786,20 @@ async function runPatrolTick() {
       id: nextTarget.id,
       url: nextTarget.url
     }).catch(() => null);
-    if ((!spaRes || spaRes.reason === "bridge-timeout") && !patrolBridgeReinjected) {
+    // v4.19.9: 拡張リロード直後は content.js 未接続で spaRes === null になるため、patrolBridgeReinjected に関わらず content.js を再注入して SPA 遷移を再試行
+    if (!spaRes) {
+      await chrome.scripting.executeScript({ target: { tabId: patrolTab.id }, files: ["content.js"] }).catch(() => {});
+      if (!patrolBridgeReinjected) {
+        await injectPageBridgeIntoTab(patrolTab.id, 1200, { force: true });
+        patrolBridgeReinjected = true;
+      }
+      spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
+        source: "gemini-auto-approval",
+        type: "patrol-navigate",
+        id: nextTarget.id,
+        url: nextTarget.url
+      }).catch(() => null);
+    } else if (spaRes.reason === "bridge-timeout" && !patrolBridgeReinjected) {
       await injectPageBridgeIntoTab(patrolTab.id, 1200, { force: true });
       patrolBridgeReinjected = true;
       spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
@@ -2512,7 +2525,10 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
         : null;
 
       if ((!spaRes || spaRes.reason === "bridge-timeout") && cid) {
-        await injectPageBridgeIntoTab(candidateHumanTab.id);
+        if (!spaRes) {
+          await chrome.scripting.executeScript({ target: { tabId: candidateHumanTab.id }, files: ["content.js"] }).catch(() => {});
+        }
+        await injectPageBridgeIntoTab(candidateHumanTab.id, 1200, { force: !spaRes });
         bridgeReinjected = true;
         spaRes = await chrome.tabs.sendMessage(candidateHumanTab.id, {
           source: "gemini-auto-approval",
