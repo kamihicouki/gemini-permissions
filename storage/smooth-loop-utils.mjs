@@ -17,7 +17,7 @@ export const SMOOTH_LOOP_DEFAULTS = Object.freeze({
   minSamplesForAuto: 3,
   cooldownMs: 30 * 60 * 1000,
   maxSessionAutoDispatches: 3,
-  maxStoredSamples: 60,
+  maxStoredSamples: 80,
   targetTier1Rate: 0.8,
   targetP50SwitchMs: 120,
   targetP95SwitchMs: 320
@@ -181,6 +181,9 @@ export function sanitizeTransitionSample(raw = {}, fallbackVersion = "") {
   const domSchema = sanitizeDomSchemaToken(src.domSchema || "");
   const matchedSchema = sanitizeDomSchemaToken(src.matchedSchema || "");
   const navId = typeof src.navId === "string" ? src.navId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 48) : "";
+  const failureReason = typeof src.failureReason === "string"
+    ? src.failureReason.trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 48)
+    : "";
 
   return {
     navId,
@@ -199,6 +202,7 @@ export function sanitizeTransitionSample(raw = {}, fallbackVersion = "") {
     totalSwitchMs,
     domSchema,
     matchedSchema,
+    failureReason,
     routerCaps: sanitizeRouterCaps(src.routerCaps)
   };
 }
@@ -254,10 +258,12 @@ function computeGroupMetrics(items) {
       p50IpcPrepMs: null,
       p50RouterMs: null,
       p50HydrationMs: null,
-      methodCounts: {}
+      methodCounts: {},
+      failureReasons: {}
     };
   }
   const methodCounts = {};
+  const failureReasons = {};
   let navSampleCount = 0;
   let tier1Count = 0;
   let tier2Count = 0;
@@ -273,6 +279,9 @@ function computeGroupMetrics(items) {
 
   for (const s of items) {
     methodCounts[s.method] = (methodCounts[s.method] || 0) + 1;
+    if (s.failureReason) {
+      failureReasons[s.failureReason] = (failureReasons[s.failureReason] || 0) + 1;
+    }
     const isTabSwitchOnly = s.method === "tab-activate" || s.method === "tab-create";
     const isTier1 = s.method === "tier0-router" || s.method === "spa-link" || s.method === "spa-synthetic-link" || s.method === "isolated-spa-link";
     const isTier2 = s.method === "spa-push-popstate" || s.method === "spa-replace-popstate";
@@ -323,7 +332,8 @@ function computeGroupMetrics(items) {
     p50IpcPrepMs: computePercentile(ipcTimes, 50),
     p50RouterMs: computePercentile(routerTimes, 50),
     p50HydrationMs: computePercentile(hydrationTimes, 50),
-    methodCounts
+    methodCounts,
+    failureReasons
   };
 }
 
@@ -428,6 +438,7 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "", config = 
     patrolP95SwitchMs: patrolMetrics.p95SwitchMs,
     patrolTier1Rate: patrolMetrics.tier1Rate,
     patrolMethodCounts: patrolMetrics.methodCounts,
+    patrolFailureReasons: patrolMetrics.failureReasons,
     patrolFallbackEvaluated,
     observedSchemas,
     observedSurfaces: Array.from(surfaceSet),
@@ -541,7 +552,8 @@ export function buildSmoothLoopReportPrompt(summary, config = {}) {
       p50TotalSwitch: s.patrolP50SwitchMs ?? null,
       p95TotalSwitch: s.patrolP95SwitchMs ?? null,
       tier1DirectRate: s.patrolTier1Rate ?? null,
-      methods: s.patrolMethodCounts || {}
+      methods: s.patrolMethodCounts || {},
+      failureReasons: s.patrolFailureReasons || {}
     },
     liveStructure: {
       surfaces: s.observedSurfaces || [],

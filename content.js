@@ -4524,7 +4524,7 @@
     // LANE 2: MAIN-world page-bridge.js History pushState/replaceState + PopStateEvent
     const requestId = crypto.randomUUID();
     const effectiveVerifyMs = Math.max(180, Math.min(600, Number(verifyTimeoutMs) || 420));
-    const waitBudgetMs = spaBridgeAttr === "3" ? (effectiveVerifyMs + 160) : 180;
+    const waitBudgetMs = spaBridgeAttr === "3" ? (effectiveVerifyMs + 160) : Math.max(320, Math.min(effectiveVerifyMs, 480));
 
     const bridgeResult = await new Promise((resolve) => {
       const timerId = setTimeout(() => {

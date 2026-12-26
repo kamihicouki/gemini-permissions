@@ -1767,6 +1767,12 @@ async function runPatrolTick() {
       return;
     }
 
+    // v4.19.10: パトロールタブが読み込み中のまま遷移すると content.js 未接続でフルリロード落ちするため、完了まで待機リスケジュール
+    if (patrolTab.status === "loading") {
+      schedulePatrolTick(1800);
+      return;
+    }
+
     // Navigate via lightweight SPA router click first; fallback to tabs.update only if not in sidebar DOM
     const patrolNavStartedAt = Date.now();
     let patrolBridgeReinjected = false;
@@ -1793,6 +1799,7 @@ async function runPatrolTick() {
         await injectPageBridgeIntoTab(patrolTab.id, 1200, { force: true });
         patrolBridgeReinjected = true;
       }
+      await new Promise((r) => setTimeout(r, 80));
       spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
         source: "gemini-auto-approval",
         type: "patrol-navigate",
@@ -1857,6 +1864,7 @@ async function runPatrolTick() {
         routerSwitchMs: (Number(spaRes?.routerSwitchMs) || 0) + Math.max(0, Date.now() - rStart),
         domSchema: spaRes?.domSchema || "",
         matchedSchema: spaRes?.matchedSchema || "",
+        failureReason: spaRes ? (spaRes.reason || "spa-failed") : "content-unreachable",
         routerCaps: spaRes?.routerCaps
       });
     }
@@ -2592,6 +2600,7 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
               totalSwitchMs: ipcPrepMs + routerSwitchMs,
               domSchema: spaRes?.domSchema || "",
               matchedSchema: spaRes?.matchedSchema || "",
+              failureReason: spaRes ? (spaRes.reason || "spa-failed") : "content-unreachable",
               routerCaps: spaRes?.routerCaps
             });
           }).catch(() => {});
