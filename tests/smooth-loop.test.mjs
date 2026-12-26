@@ -551,8 +551,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.6");
-  assert.equal(pkg.version, "4.19.6");
+  assert.equal(manifest.version, "4.19.7");
+  assert.equal(pkg.version, "4.19.7");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -1481,7 +1481,7 @@ test("v4.19.6: O(1) direct CSS sidebar lookup & deferred onUrlChanged avoid 881-
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.6" }),
+        getManifest: () => ({ version: "4.19.7" }),
         sendMessage: async () => ({ ok: true }),
         onMessage: { addListener: (fn) => { onMessageListener = fn; } }
       },
@@ -1513,6 +1513,175 @@ test("v4.19.6: O(1) direct CSS sidebar lookup & deferred onUrlChanged avoid 881-
     assert.equal(querySelectorAllCountDuringNav, 0, "Expected 0 full-sidebar querySelectorAll scans on SPA click critical path");
     assert.ok(res.routerSwitchMs < 40, `Expected routerSwitchMs < 40ms, got ${res.routerSwitchMs}ms`);
     await new Promise((r) => setTimeout(r, 25));
+  } finally {
+    sandbox.__geminiCommandApproval?.dispose?.();
+  }
+});
+
+
+test("v4.19.7: rescues background-tab content-visibility:auto buttons, skips sidebar buttons & redundant cloneNode, and wires background.js bridge dedup + patrol continuation", async () => {
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const bgSrc = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+
+  assert.match(bgSrc, /injectedPageBridgeTabs\.has\(tabId\)/);
+  assert.match(bgSrc, /fastPulseIntervalMs = 4_000/);
+  assert.match(bgSrc, /focusedWindowId/);
+  assert.match(bgSrc, /if \(candidates\.length > 1\)/);
+  assert.match(contentSrc, /buttonLabelCache/);
+  assert.match(contentSrc, /heartbeatFollowupTimer/);
+
+  let onMessageListener = null;
+  let clickedAllow = false;
+  let clickedHidden = false;
+  let sidebarButtonTouched = false;
+  let cloneCount = 0;
+
+  class FakeEl {
+    constructor(tag = "DIV") {
+      this.tagName = tag;
+      this.nodeType = 1;
+      this.isConnected = true;
+      this.classList = { contains: () => false, add: () => {}, remove: () => {} };
+      this.style = {};
+      this.children = [];
+      this.parentElement = null;
+    }
+    checkVisibility() { return false; } // Simulates background-tab content-visibility:auto
+    closest() { return null; }
+    matches() { return false; }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    getAttribute() { return null; }
+    setAttribute() {}
+    removeAttribute() {}
+    hasAttribute() { return false; }
+    contains(el) { return el === this || this.children.includes(el); }
+    getBoundingClientRect() { return { width: 0, height: 0, left: 0, top: 0 }; }
+    cloneNode() { if (this.tagName === "BUTTON") cloneCount += 1; return this; }
+  }
+
+  const cardEl = new FakeEl("DIV");
+  cardEl.textContent = "Google Drive へのアクセスを許可しますか？";
+  const allowBtn = new FakeEl("BUTTON");
+  allowBtn.textContent = "許可する";
+  allowBtn.parentElement = cardEl;
+  allowBtn.click = () => { clickedAllow = true; allowBtn.isConnected = false; };
+  allowBtn.dispatchEvent = (ev) => {
+    if (ev?.type === "click") { clickedAllow = true; allowBtn.isConnected = false; }
+    return true;
+  };
+  const rejectBtn = new FakeEl("BUTTON");
+  rejectBtn.textContent = "許可しない";
+  rejectBtn.parentElement = cardEl;
+
+  const hiddenAllowBtn = new FakeEl("BUTTON");
+  hiddenAllowBtn.textContent = "許可する";
+  hiddenAllowBtn.parentElement = cardEl;
+  hiddenAllowBtn._display = "none";
+  hiddenAllowBtn.click = () => { clickedHidden = true; };
+
+  cardEl.children = [allowBtn, rejectBtn, hiddenAllowBtn];
+  cardEl.querySelectorAll = (sel) => sel.includes("button") ? [allowBtn, rejectBtn, hiddenAllowBtn] : [];
+  allowBtn.closest = (sel) => (sel.includes("main") || sel.includes("chat-window")) ? mainEl : null;
+  rejectBtn.closest = (sel) => (sel.includes("main") || sel.includes("chat-window")) ? mainEl : null;
+  hiddenAllowBtn.closest = (sel) => (sel.includes("main") || sel.includes("chat-window")) ? mainEl : null;
+
+  const sidebarBtn = new FakeEl("BUTTON");
+  sidebarBtn.textContent = "許可する";
+  sidebarBtn.checkVisibility = () => { sidebarButtonTouched = true; return true; };
+
+  const mainEl = new FakeEl("MAIN");
+  mainEl.children = [cardEl];
+  cardEl.parentElement = mainEl;
+  mainEl.matches = (sel) => sel.includes("main");
+  mainEl.querySelectorAll = (sel) => sel.includes("button") ? [allowBtn, rejectBtn, hiddenAllowBtn] : [];
+
+  const documentObj = {
+    visibilityState: "hidden",
+    title: "Gemini",
+    getElementById: () => null,
+    head: { appendChild: () => {} },
+    createElement: (tag) => new FakeEl(String(tag).toUpperCase()),
+    body: {
+      querySelectorAll: () => [sidebarBtn, allowBtn, rejectBtn, hiddenAllowBtn],
+      querySelector: () => null,
+      contains: () => true,
+      appendChild: () => {}
+    },
+    documentElement: { querySelectorAll: () => [], setAttribute: () => {}, removeAttribute: () => {}, getAttribute: () => "3" },
+    querySelector: (sel) => (typeof sel === "string" && (sel.includes("main") || sel.includes("chat-window"))) ? mainEl : null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+
+  const sandbox = {
+    console,
+    crypto: { randomUUID: () => "uuid-v4197" },
+    Element: FakeEl,
+    HTMLElement: FakeEl,
+    Node: FakeEl,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    queueMicrotask,
+    Promise,
+    Date,
+    Math,
+    URL,
+    performance: { now: () => Date.now() },
+    Event: class Event { constructor(t) { this.type = t; } },
+    CustomEvent: class CustomEvent { constructor(t, init = {}) { this.type = t; this.detail = init.detail; } },
+    MouseEvent: class MouseEvent { constructor(t, init = {}) { this.type = t; Object.assign(this, init); } },
+    PointerEvent: class PointerEvent { constructor(t, init = {}) { this.type = t; Object.assign(this, init); } },
+    MutationObserver: class MutationObserver { observe() {} disconnect() {} },
+    document: documentObj,
+    location: { href: "https://gemini.google.com/app/cccc333344445555", origin: "https://gemini.google.com", pathname: "/app/cccc333344445555" },
+    getComputedStyle: (el) => ({
+      display: el?._display || "block",
+      visibility: "visible",
+      opacity: "1"
+    }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => true,
+    postMessage: () => {},
+    chrome: {
+      runtime: {
+        id: "test-ext",
+        getManifest: () => ({ version: "4.19.7" }),
+        sendMessage: async (msg) => {
+          if (msg?.type === "claim") return { granted: true };
+          return { ok: true };
+        },
+        onMessage: { addListener: (fn) => { onMessageListener = fn; } }
+      },
+      storage: {
+        local: { get: async () => ({}), set: async () => {} },
+        onChanged: { addListener: () => {} }
+      }
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(contentSrc, sandbox);
+
+  try {
+    await new Promise((resolve) => onMessageListener({
+      source: "gemini-auto-approval",
+      type: "heartbeat",
+      config: {
+        masterPaused: false,
+        targets: [{ id: "cccc333344445555", mode: "turbo", watching: true }]
+      }
+    }, { id: "test-ext" }, resolve));
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(clickedAllow, true, "Expected hidden background-tab button with checkVisibility()=false to be rescued and auto-approved");
+    assert.equal(clickedHidden, false, "Expected display:none button to remain ignored");
+    assert.equal(sidebarButtonTouched, false, "Expected sidebar button outside main/chat-window to never be scanned");
+    assert.equal(cloneCount, 0, "Expected 0 cloneNode(true) calls for plain text buttons without icon/kbd noise");
   } finally {
     sandbox.__geminiCommandApproval?.dispose?.();
   }

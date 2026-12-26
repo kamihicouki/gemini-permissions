@@ -107,6 +107,7 @@ const notebookConversationsKey = "geminiNotebookConversations";
 const maxDeletedConversations = 500;
 const recentTabConversationIntents = new Map();
 const verifiedSpaBridgeTabs = new Map();
+const injectedPageBridgeTabs = new Set();
 const smoothLoopConfigKey = "geminiSmoothLoopConfigV1";
 const smoothTelemetryKey = "geminiSmoothTelemetryV1";
 const smoothLoopRuntimeLocalKey = "geminiSmoothLoopRuntimeV1";
@@ -166,7 +167,7 @@ const extensionCreatedTabsSessionKey = "gemini-extension-created-tabs";
 const inFlightLeaseMs = 10_000;
 const unconfirmedRetryCooldownMs = 800;
 const acceptedDedupWindowMs = 15_000;
-const fastPulseIntervalMs = 1_500;
+const fastPulseIntervalMs = 4_000;
 
 let checkInProgress = false;
 let fastPulseTimerId = null;
@@ -259,19 +260,24 @@ async function ensureMainWorldPageBridgeRegistered() {
   }
 }
 
-async function injectPageBridgeIntoTab(tabId, timeoutMs = 1200) {
+async function injectPageBridgeIntoTab(tabId, timeoutMs = 1200, { force = false } = {}) {
+  if (!force && (injectedPageBridgeTabs.has(tabId) || verifiedSpaBridgeTabs.get(tabId) === 3)) {
+    return;
+  }
   let timerId = null;
+  let injected = false;
   try {
     await Promise.race([
       chrome.scripting.executeScript({
         target: { tabId },
         world: "MAIN",
         files: ["page-bridge.js"]
-      }),
+      }).then(() => { injected = true; }),
       new Promise((resolve) => {
         timerId = setTimeout(resolve, Math.max(250, timeoutMs));
       })
     ]);
+    if (injected) injectedPageBridgeTabs.add(tabId);
   } catch {
     // 読み込み途中・破棄済みタブでは次回イベントで適用
   } finally {
@@ -555,6 +561,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 
 chrome.tabs.onRemoved.addListener((id) => {
   verifiedSpaBridgeTabs.delete(id);
+  injectedPageBridgeTabs.delete(id);
   if (id === patrolRuntime.patrolTabId) {
     patrolRuntime.patrolTabId = null;
     patrolRuntime.hibernated = false;
@@ -1519,10 +1526,12 @@ async function runPatrolTick() {
       now - patrolRuntime.lastActiveSignalAt >= PATROL_HIBERNATE_IDLE_MS &&
       now - patrolRuntime.lastApprovalAt >= PATROL_HIBERNATE_IDLE_MS;
 
-    // Human tabs (active Gemini tabs) handle their own conversation directly; don't visit them in patrol
+    // Human tabs (active Gemini tabs in a currently focused window) handle their own conversation directly
+    const focusedWin = await chrome.windows.getLastFocused().catch(() => null);
+    const focusedWindowId = focusedWin?.focused ? focusedWin.id : null;
     const activeHumanCids = new Set();
     for (const t of allTabs) {
-      if (t.active && isGeminiTaskUrl(t.url || t.pendingUrl || "")) {
+      if (t.active && (focusedWindowId === null || t.windowId === focusedWindowId) && isGeminiTaskUrl(t.url || t.pendingUrl || "")) {
         const cid = extractConversationId(t.url || t.pendingUrl || "");
         if (cid) activeHumanCids.add(cid);
       }
@@ -1710,6 +1719,13 @@ async function runPatrolTick() {
       patrolRuntime.jitterFactorByConv[nextTarget.id] = rollTriangularFactor(0.25);
       if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
       await deliverAutoApprovalToTab(patrolTab, config, "heartbeat");
+      if (candidates.length > 1) {
+        schedulePatrolTick(
+          Math.round(PATROL_BASE_TIMINGS.nextCandidateDelayMs * (slowStartActive ? PATROL_BASE_TIMINGS.slowStartMultiplier : 1))
+        );
+      } else if (Number.isFinite(nearestCooldownWaitMs) && nearestCooldownWaitMs > 0) {
+        schedulePatrolTick(Math.min(60_000, Math.max(400, nearestCooldownWaitMs + 250)));
+      }
       return;
     }
 
@@ -1771,7 +1787,7 @@ async function runPatrolTick() {
       url: nextTarget.url
     }).catch(() => null);
     if ((!spaRes || spaRes.reason === "bridge-timeout") && !patrolBridgeReinjected) {
-      await injectPageBridgeIntoTab(patrolTab.id);
+      await injectPageBridgeIntoTab(patrolTab.id, 1200, { force: true });
       patrolBridgeReinjected = true;
       spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
         source: "gemini-auto-approval",
@@ -2717,11 +2733,15 @@ async function pulseWatchedBackgroundTabs(configArg, onlyInactive = true) {
   try {
     const config = configArg ?? await getAutoApprovalConfig();
     if (config.masterPaused) return;
-    const tabs = await queryGeminiTasks();
+    const [tabs, focusedWin] = await Promise.all([
+      queryGeminiTasks(),
+      onlyInactive ? chrome.windows.getLastFocused().catch(() => null) : Promise.resolve(null)
+    ]);
+    const focusedWindowId = focusedWin?.focused ? focusedWin.id : null;
     const targets = tabs.filter((tab) => {
       if (tab.id === undefined || tab.discarded) return false;
       if (config.watchStrategy !== "multi-tab" && patrolRuntime.hibernated && tab.id === patrolRuntime.patrolTabId) return false;
-      if (onlyInactive && tab.active) return false;
+      if (onlyInactive && tab.active && focusedWindowId !== null && tab.windowId === focusedWindowId) return false;
       return isTargetWatching(config, extractConversationId(tab.url || tab.pendingUrl));
     });
     if (targets.length === 0) return;
@@ -5588,6 +5608,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const becameDiscarded = changeInfo.discarded === true;
   const tabUrlNow = tab?.url || tab?.pendingUrl || "";
   const isGeminiTab = isGeminiOriginUrl(tabUrlNow);
+  if (becameDiscarded || changeInfo.status === "loading") {
+    injectedPageBridgeTabs.delete(tabId);
+  }
   if (becameDiscarded || (changeInfo.status === "loading" && !isGeminiTab)) {
     verifiedSpaBridgeTabs.delete(tabId);
   }

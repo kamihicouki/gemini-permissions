@@ -54,6 +54,11 @@
   let retryTimer;
   let fallbackScanInterval;
   let microtaskScheduled = false;
+  let immediateEvalTimer;
+  let lastImmediateEvalAt = 0;
+  let deleteModalCheckTimer;
+  let heartbeatFollowupTimer;
+  const buttonLabelCache = new WeakMap();
   let lastObservedHref = location.href;
   let lastStatus;
   let resourceScanTimer;
@@ -139,7 +144,7 @@
           emitBridgeWakeup();
           void evaluateAutoApproval();
         }
-      }, 800);
+      }, 2500);
     } else if (!shouldPoll && fallbackScanInterval !== undefined) {
       clearInterval(fallbackScanInterval);
       fallbackScanInterval = undefined;
@@ -172,6 +177,12 @@
       timer = undefined;
       clearTimeout(retryTimer);
       retryTimer = undefined;
+      clearTimeout(immediateEvalTimer);
+      immediateEvalTimer = undefined;
+      clearTimeout(deleteModalCheckTimer);
+      deleteModalCheckTimer = undefined;
+      clearTimeout(heartbeatFollowupTimer);
+      heartbeatFollowupTimer = undefined;
     }
   }
 
@@ -292,20 +303,48 @@
       return;
     }
     maybeSignalWatchedTabsWakeup(mutations);
-    checkDeleteConfirmationModal();
+    if (autoApprovalConfig?.deleteAssist?.autoConfirmEnabled === true) {
+      const touchedOverlay = Array.isArray(mutations) && mutations.some((m) => {
+        const el = m.target instanceof Element ? m.target : m.target?.parentElement;
+        return Boolean(el?.closest?.(".cdk-overlay-container, mat-dialog-container, [role='dialog'], [role='alertdialog'], .mdc-dialog"));
+      });
+      if (touchedOverlay) {
+        checkDeleteConfirmationModal();
+      } else if (deleteModalCheckTimer === undefined) {
+        deleteModalCheckTimer = setTimeout(() => {
+          deleteModalCheckTimer = undefined;
+          checkDeleteConfirmationModal();
+        }, 220);
+      }
+    }
     scheduleReport();
     scheduleResourceScan(1400);
   }
 
   function scheduleImmediateAutoApproval() {
-    if (microtaskScheduled || !isTargetConversation()) return;
-    microtaskScheduled = true;
-    queueMicrotask(() => {
-      microtaskScheduled = false;
+    if (!isTargetConversation()) return;
+    const now = Date.now();
+    const elapsed = now - lastImmediateEvalAt;
+    if (elapsed >= 140) {
+      if (microtaskScheduled) return;
+      microtaskScheduled = true;
+      lastImmediateEvalAt = now;
+      queueMicrotask(() => {
+        microtaskScheduled = false;
+        if (isTargetConversation()) {
+          void evaluateAutoApproval();
+        }
+      });
+      return;
+    }
+    if (immediateEvalTimer !== undefined) return;
+    immediateEvalTimer = setTimeout(() => {
+      immediateEvalTimer = undefined;
+      lastImmediateEvalAt = Date.now();
       if (isTargetConversation()) {
         void evaluateAutoApproval();
       }
-    });
+    }, Math.max(20, 140 - elapsed));
   }
 
   function scheduleDelayedRetry(delayMs = retryCooldownMs + 150) {
@@ -343,7 +382,8 @@
       }
       reportQuotaStatusIfChanged(false);
       // 新規の承認待ちカードが出現したらサウンド通知キューを送信（同一カードは1回のみ）
-      for (const el of collectPendingConfirmationCards()) {
+      const pendingCards = collectPendingConfirmationCards();
+      for (const el of pendingCards) {
         if (notifiedPendingCards.has(el)) continue;
         const inspected = inspectCardElement(el);
         if (!inspected) continue;
@@ -356,10 +396,10 @@
           isTurbo: isTargetConversation()
         }).catch(() => {});
       }
-      if (isTargetConversation()) {
+      if (isTargetConversation() && pendingCards.length > 0) {
         void evaluateAutoApproval();
       }
-    }, 75);
+    }, 180);
   }
 
   const buttonIconNoiseSelector = "mat-icon, .mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .google-symbols, svg, [aria-hidden='true'], kbd, .shortcut, .hotkey, [class*='shortcut']";
@@ -374,6 +414,12 @@
 
   function extractButtonLabelCandidates(button) {
     if (!button) return [];
+    const rawText = String(button.textContent || "");
+    const ariaLabel = String(button.getAttribute?.("aria-label") || "");
+    const cached = buttonLabelCache.get(button);
+    if (cached && cached.rawText === rawText && cached.ariaLabel === ariaLabel) {
+      return cached.candidates;
+    }
     const candidates = [];
     const seen = new Set();
     const push = (val) => {
@@ -383,7 +429,10 @@
         candidates.push(normalized);
       }
     };
-    if (typeof button.cloneNode === "function") {
+    const hasNoiseChild = typeof button.querySelector === "function"
+      ? Boolean(button.querySelector(buttonIconNoiseSelector))
+      : false;
+    if (hasNoiseChild && typeof button.cloneNode === "function") {
       try {
         const clone = button.cloneNode(true);
         if (typeof clone.querySelectorAll === "function") {
@@ -394,8 +443,9 @@
         push(clone.textContent);
       } catch {}
     }
-    push(button.textContent);
-    push(button.getAttribute?.("aria-label"));
+    push(rawText);
+    push(ariaLabel);
+    try { buttonLabelCache.set(button, { rawText, ariaLabel, candidates }); } catch {}
     return candidates;
   }
 
@@ -420,13 +470,22 @@
   }
 
   function isAvailable(button) {
-    return Boolean(button) &&
-      button.isConnected !== false &&
-      !button.closest("[hidden], [inert], [aria-disabled='true']") &&
-      !button.matches(":disabled") &&
-      button.checkVisibility({
-        visibilityProperty: true
-      });
+    if (!button || button.isConnected === false) return false;
+    if (button.closest("[hidden], [inert], [aria-disabled='true']")) return false;
+    if (button.matches(":disabled")) return false;
+    if (typeof button.checkVisibility === "function" && button.checkVisibility({ visibilityProperty: true })) {
+      return true;
+    }
+    // v4.19.7: 裏タブ / パトロールタブでは content-visibility: auto 等により checkVisibility() が false を返す場合があるため、computedStyle で明示的非表示のみ除外して救済
+    if ((document.visibilityState !== "visible" || isPatrolWorkerTab) && typeof getComputedStyle === "function") {
+      try {
+        const cs = getComputedStyle(button);
+        if (cs && cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse" && cs.opacity !== "0") {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
   }
 
   const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
@@ -479,7 +538,7 @@
   }
 
   function isActionableApprovalButton(btn) {
-    return isAvailable(btn) && !isExcludedApprovalElement(btn);
+    return !isExcludedApprovalElement(btn) && isAvailable(btn);
   }
 
   function selectPreferredAllowButton(nonRejectAllows) {
@@ -508,7 +567,8 @@
     }
 
     // 2. 会話メッセージ内の承認カード／Workspace 権限カード／ローカル・MCP ツール確認カード／Backup 上限アラート等の検出
-    const root = document.body;
+    // v4.19.7: 881件超のサイドバー内ボタンを毎回走査しないよう main/chat-window にスコープ限定
+    const root = document.querySelector("main, [role='main'], chat-window") || document.body;
     if (!root) return result;
 
     const allButtons = root.querySelectorAll("button, [role='button']");
@@ -3580,8 +3640,7 @@
     observedSidebarRoot = navRoot;
     applyOfficialSidebarArchiveVisibility();
     sidebarObserver = new MutationObserver(() => {
-      applyOfficialSidebarArchiveVisibility();
-      scheduleSidebarCatalogScan(60);
+      scheduleSidebarCatalogScan(350);
     });
     try {
       sidebarObserver.observe(navRoot, {
@@ -5167,7 +5226,15 @@
       if (message.config) setAutoApprovalConfig(message.config, true);
       else syncPageBridgeState(true);
       reportQuotaStatusIfChanged(false);
-      if (isTargetConversation()) void evaluateAutoApproval();
+      if (isTargetConversation()) {
+        void evaluateAutoApproval();
+        if (message.type === "heartbeat" && (document.visibilityState !== "visible" || isPatrolWorkerTab) && heartbeatFollowupTimer === undefined) {
+          heartbeatFollowupTimer = setTimeout(() => {
+            heartbeatFollowupTimer = undefined;
+            if (isTargetConversation()) void evaluateAutoApproval();
+          }, 180);
+        }
+      }
       respond(true);
       return;
     }

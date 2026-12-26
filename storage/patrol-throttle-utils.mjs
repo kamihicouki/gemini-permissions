@@ -5,13 +5,13 @@
 
 export const PATROL_BASE_TIMINGS = Object.freeze({
   hotTtlMs: 10 * 60_000,
-  attentionCooldownMs: 14_000,
+  attentionCooldownMs: 7_000,
   hotCooldownMs: 50_000,
   manualSweepCooldownMs: 5_000,
-  sweepCooldownMs: 300_000,
-  minDwellMs: 6_500,
-  postApprovalDwellMs: 8_000,
-  nextCandidateDelayMs: 8_500,
+  sweepCooldownMs: 120_000,
+  minDwellMs: 4_000,
+  postApprovalDwellMs: 6_000,
+  nextCandidateDelayMs: 3_500,
   hibernateIdleMs: 3 * 60_000,
   slowStartDurationMs: 10 * 60_000,
   slowStartMultiplier: 1.75,
