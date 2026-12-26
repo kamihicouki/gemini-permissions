@@ -345,10 +345,21 @@ test("v4.19.2: content.js injects multiline [GG-SMOOTH-REPORT v1] into Quill .ql
         this.children = [];
         for (const n of nodes) this.appendChild(n);
       },
+      _attrs: new Map(),
       focus() {},
-      getAttribute: () => null,
-      setAttribute: () => {},
-      hasAttribute: () => false,
+      get innerText() {
+        if (this.children.length === 0) return this.textContent || "";
+        return this.children.map((c) => {
+          if (c.tagName === "BR") return "";
+          if (c.children && c.children.length > 0) {
+            return c.children.map(( leaf ) => leaf.textContent || "").join("");
+          }
+          return c.textContent || "";
+        }).join("\n");
+      },
+      getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; },
+      setAttribute(k, v) { this._attrs.set(k, String(v)); },
+      hasAttribute(k) { return this._attrs.has(k); },
       closest: () => null,
       querySelector: () => null,
       querySelectorAll: () => [],
@@ -453,7 +464,7 @@ test("v4.19.2: content.js injects multiline [GG-SMOOTH-REPORT v1] into Quill .ql
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.2" }),
+        getManifest: () => ({ version: "4.19.3" }),
         getURL: (p) => `chrome-extension://test-ext/${p}`,
         onMessage: { addListener: (fn) => { onMessageListener = fn; } },
         sendMessage: async () => ({ ok: true })
@@ -474,17 +485,20 @@ test("v4.19.2: content.js injects multiline [GG-SMOOTH-REPORT v1] into Quill .ql
     onMessageListener(msg, { id: "test-ext" }, resolve);
   });
 
-  // 1) Busy streaming guard blocks overwrite
+  // 1) Busy streaming guard blocks UNATTENDED auto overwrite, while manual draft-only still works
   stopBtnVisible = true;
-  const busyRes = await callMsg({
+  stopBtn.setAttribute("aria-label", "回答を停止");
+  const busyAutoRes = await callMsg({
     source: "gemini-auto-approval",
     type: "inject-self-improve-report",
     id: "9c2319e1a847a109",
     promptText: "line1\nline2",
-    autoSend: false
+    autoSend: true,
+    triggerSource: "auto"
   });
-  assert.equal(busyRes.ok, false);
-  assert.equal(busyRes.busy, true);
+  assert.equal(busyAutoRes.ok, false);
+  assert.equal(busyAutoRes.busy, true);
+  assert.equal(busyAutoRes.busyReason, "streaming");
   assert.equal(qlEditor.children.length, 0);
 
   // 2) Draft mode populates <p> paragraphs per line + <br> on empty line without clicking send
@@ -528,8 +542,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.2");
-  assert.equal(pkg.version, "4.19.2");
+  assert.equal(manifest.version, "4.19.3");
+  assert.equal(pkg.version, "4.19.3");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -544,4 +558,315 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   assert.ok(html.includes('id="smooth-loop-card"'));
   assert.ok(html.includes('id="smooth-send-draft-btn"'));
   assert.ok(popup.includes("renderSmoothLoopCard"));
+});
+
+test("v4.19.3: tab-activate is excluded from tier1Rate denominator and default minSamplesForAuto is 3", () => {
+  let samples = [];
+  samples = appendTransitionSample(samples, {
+    navId: "s1",
+    version: "4.19.3",
+    source: "human",
+    method: "spa-link",
+    inSidebarDom: true,
+    ipcPrepMs: 10,
+    routerSwitchMs: 42,
+    totalSwitchMs: 52,
+    domSchema: "a[href*=/app/][jslog*=c_]"
+  }, "4.19.3");
+  samples = appendTransitionSample(samples, {
+    navId: "s2",
+    version: "4.19.3",
+    source: "human",
+    method: "tab-activate",
+    inSidebarDom: false,
+    ipcPrepMs: 15,
+    routerSwitchMs: 0,
+    totalSwitchMs: 180,
+    domSchema: "a[href*=/app/][jslog*=c_]"
+  }, "4.19.3");
+
+  const summary = summarizeSmoothTelemetry(samples, "4.19.3");
+  assert.equal(summary.sampleCount, 2);
+  assert.equal(summary.navSampleCount, 1);
+  assert.equal(summary.tier1Rate, 1, "tab-activate must not dilute tier1Rate to 50%");
+
+  // 3 degraded samples are sufficient to pass Guarded Auto gate (minSamplesForAuto === 3)
+  let degraded3 = [];
+  for (let i = 0; i < 3; i++) {
+    degraded3 = appendTransitionSample(degraded3, {
+      navId: `d_${i}`,
+      version: "4.19.3",
+      source: "human",
+      method: "tabs-update-reload",
+      fullReload: true,
+      totalSwitchMs: 500
+    }, "4.19.3");
+  }
+  const degSummary = summarizeSmoothTelemetry(degraded3, "4.19.3");
+  assert.equal(degSummary.needsImprovement, true);
+  const gate = evaluateGuardedAutoGate({
+    config: { mode: "auto", targetConvId: "9c2319e1a847a109" },
+    summary: degSummary,
+    runtimeState: {}
+  });
+  assert.equal(gate.allowed, true);
+});
+
+test("v4.19.3: hidden .stop-icon inside idle send-button and floating Neon toast outside main never cause false task-busy, and user drafts are preserved", async () => {
+  const contentSrc = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  let onMessageListener = null;
+  let sendBtnClicks = 0;
+
+  const makeEl = (tag, classes = [], attrs = {}) => {
+    const classSet = new Set(classes);
+    const attrMap = new Map(Object.entries(attrs));
+    const el = {
+      tagName: tag.toUpperCase(),
+      parentElement: null,
+      children: [],
+      textContent: "",
+      disabled: false,
+      isConnected: true,
+      classList: {
+        contains: (c) => classSet.has(c),
+        add: (c) => classSet.add(c),
+        remove: (c) => classSet.delete(c)
+      },
+      get innerText() {
+        if (this.children.length === 0) return this.textContent || "";
+        return this.children.map((c) => {
+          if (c.tagName === "BR") return "";
+          if (c.children && c.children.length > 0) return c.children.map((l) => l.textContent || "").join("");
+          return c.textContent || "";
+        }).join("\n");
+      },
+      get firstChild() { return this.children[0] || null; },
+      appendChild(child) {
+        if (child && child.isFragment) {
+          for (const item of child.children) this.appendChild(item);
+          return child;
+        }
+        if (child && typeof child === "object") child.parentElement = this;
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const i = this.children.indexOf(child);
+        if (i >= 0) this.children.splice(i, 1);
+      },
+      replaceChildren(...nodes) {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      },
+      focus() {},
+      getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
+      setAttribute: (k, v) => attrMap.set(k, String(v)),
+      hasAttribute: (k) => attrMap.has(k),
+      matches(sel) {
+        if (sel.includes(".hidden") && classSet.has("hidden")) return true;
+        if (sel.includes("stop-button") && classSet.has("stop-button")) return true;
+        if (sel.includes("send-button.stop") && classSet.has("send-button") && classSet.has("stop")) return true;
+        return false;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === "button" && cur.tagName === "BUTTON") return cur;
+          if (sel.includes(".hidden") && cur.classList?.contains?.("hidden")) return cur;
+          if (sel.includes("main") && cur.tagName === "MAIN") return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      checkVisibility({ opacityProperty } = {}) {
+        if (classSet.has("hidden")) return false;
+        if (opacityProperty && attrMap.get("data-zero-opacity") === "1") return false;
+        return true;
+      },
+      getBoundingClientRect: () => ({ width: 120, height: 42, top: 0, left: 0 }),
+      dispatchEvent(ev) {
+        if (this === idleSendBtn && ev.type === "click") sendBtnClicks += 1;
+        return true;
+      },
+      click() {
+        if (this === idleSendBtn) sendBtnClicks += 1;
+      }
+    };
+    return el;
+  };
+
+  const mainEl = makeEl("MAIN");
+  const qlEditor = makeEl("DIV", ["ql-editor", "ql-blank"], { contenteditable: "true" });
+  // Idle Gemini Web send button with permanently mounted hidden .stop-icon child!
+  const idleSendBtn = makeEl("BUTTON", ["send-button"], { "aria-label": "プロンプトを送信" });
+  const hiddenStopIcon = makeEl("DIV", ["stop-icon", "hidden"]);
+  const zeroOpacityStopIcon = makeEl("DIV", ["stop-icon"], { "data-zero-opacity": "1" });
+  idleSendBtn.appendChild(hiddenStopIcon);
+  idleSendBtn.appendChild(zeroOpacityStopIcon);
+
+  // Floating background Neon toast OUTSIDE <main> for another background task
+  const neonFloatingToast = makeEl("DIV", ["neon-floating-toast"]);
+  const neonRejectBtn = makeEl("BUTTON", [], { "aria-label": "許可しない" });
+  neonRejectBtn.textContent = "許可しない";
+  const neonAllowBtn = makeEl("BUTTON", [], { "aria-label": "許可する" });
+  neonAllowBtn.textContent = "許可する";
+  neonFloatingToast.appendChild(neonRejectBtn);
+  neonFloatingToast.appendChild(neonAllowBtn);
+  neonFloatingToast.querySelectorAll = () => [neonRejectBtn, neonAllowBtn];
+
+  const inputArea = makeEl("INPUT-AREA-V2");
+  inputArea.appendChild(idleSendBtn);
+  inputArea.querySelectorAll = (sel) => {
+    if (sel.includes(".stop-icon")) return [hiddenStopIcon, zeroOpacityStopIcon];
+    if (sel.includes("send-button")) return [idleSendBtn];
+    return [];
+  };
+
+  class FakeElement {}
+  for (const n of [mainEl, qlEditor, idleSendBtn, hiddenStopIcon, zeroOpacityStopIcon, neonFloatingToast, neonRejectBtn, neonAllowBtn, inputArea]) {
+    Object.setPrototypeOf(n, FakeElement.prototype);
+  }
+
+  const bodyEl = makeEl("BODY");
+  bodyEl.appendChild(mainEl);
+  bodyEl.appendChild(neonFloatingToast);
+  bodyEl.querySelectorAll = (sel) => {
+    if (sel.includes("button")) return [idleSendBtn, neonRejectBtn, neonAllowBtn];
+    return [];
+  };
+
+  const documentObj = {
+    documentElement: makeEl("HTML"),
+    head: makeEl("HEAD"),
+    body: bodyEl,
+    visibilityState: "visible",
+    createElement: (t) => makeEl(t),
+    createTextNode: (txt) => ({ nodeType: 3, textContent: txt }),
+    createDocumentFragment: () => ({
+      isFragment: true,
+      children: [],
+      appendChild(c) { this.children.push(c); return c; }
+    }),
+    createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+    getElementById: () => null,
+    querySelector(sel) {
+      if (sel.includes("ql-editor") || sel.includes("rich-textarea")) return qlEditor;
+      if (sel === "input-area-v2") return inputArea;
+      if (sel.includes("main")) return mainEl;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes("draft-approval")) return [];
+      if (sel.includes("send-button")) return [idleSendBtn];
+      return [];
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+
+  const sandbox = {
+    Element: FakeElement,
+    HTMLElement: FakeElement,
+    Node: FakeElement,
+    location: {
+      origin: "https://gemini.google.com",
+      pathname: "/app/9c2319e1a847a109",
+      href: "https://gemini.google.com/app/9c2319e1a847a109"
+    },
+    document: documentObj,
+    navigator: {},
+    getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    getComputedStyle: (el) => ({
+      display: el.classList?.contains?.("hidden") ? "none" : "block",
+      visibility: "visible",
+      opacity: el.getAttribute?.("data-zero-opacity") === "1" ? "0" : "1"
+    }),
+    MutationObserver: class { observe() {} disconnect() {} },
+    Event: class { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } },
+    InputEvent: class { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } },
+    MouseEvent: class { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } },
+    PointerEvent: class { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } },
+    KeyboardEvent: class { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } },
+    CustomEvent: class { constructor(type, init = {}) { this.type = type; Object.assign(this, init); } },
+    URL, Set, Map, WeakSet, WeakMap, Promise,
+    crypto: globalThis.crypto ?? webcrypto,
+    setTimeout, clearTimeout,
+    setInterval: () => 1, clearInterval: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, postMessage: () => {},
+    chrome: {
+      runtime: {
+        id: "test-ext",
+        getManifest: () => ({ version: "4.19.3" }),
+        getURL: (p) => `chrome-extension://test-ext/${p}`,
+        onMessage: { addListener: (fn) => { onMessageListener = fn; } },
+        sendMessage: async () => ({ ok: true })
+      },
+      storage: {
+        local: { get: async () => ({}), set: async () => {} },
+        onChanged: { addListener: () => {}, removeListener: () => {} }
+      }
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(contentSrc, sandbox);
+  const callMsg = (msg) => new Promise((resolve) => onMessageListener(msg, { id: "test-ext" }, resolve));
+
+  // 1) Idle page with hidden .stop-icon inside send-button + floating Neon toast must NOT report busy or streaming
+  const busyStatus = await callMsg({ source: "gemini-auto-approval", type: "check-self-improve-busy" });
+  assert.equal(busyStatus.busy, false);
+  assert.equal(busyStatus.busyReason, "");
+
+  const patrolStatus = await callMsg({ source: "gemini-auto-approval", type: "patrol-can-leave" });
+  assert.equal(patrolStatus.streaming, false);
+
+  // 2) Unattended auto-dispatch must preserve an existing user draft
+  const userParagraph = makeEl("P");
+  userParagraph.appendChild({ nodeType: 3, textContent: "ユーザーの書きかけメモ" });
+  qlEditor.replaceChildren(userParagraph);
+
+  const autoBlockedByDraft = await callMsg({
+    source: "gemini-auto-approval",
+    type: "inject-self-improve-report",
+    id: "9c2319e1a847a109",
+    promptText: "[GG-SMOOTH-REPORT v1]\ntest",
+    autoSend: true,
+    triggerSource: "auto"
+  });
+  assert.equal(autoBlockedByDraft.ok, false);
+  assert.equal(autoBlockedByDraft.reason, "composer-has-draft");
+  assert.equal(qlEditor.innerText, "ユーザーの書きかけメモ");
+
+  // 3) Manual draft click ("🔧 入力欄へ流し込む") preserves user draft AND appends the report!
+  const manualDraftRes = await callMsg({
+    source: "gemini-auto-approval",
+    type: "inject-self-improve-report",
+    id: "9c2319e1a847a109",
+    promptText: "[GG-SMOOTH-REPORT v1]\nmanual-draft",
+    autoSend: false,
+    triggerSource: "manual"
+  });
+  assert.equal(manualDraftRes.ok, true);
+  assert.equal(manualDraftRes.mode, "drafted");
+  assert.ok(qlEditor.innerText.includes("ユーザーの書きかけメモ"));
+  assert.ok(qlEditor.innerText.includes("[GG-SMOOTH-REPORT v1]"));
+
+  // 4) Unattended auto-send succeeds cleanly when composer is empty (or holds an older report)
+  qlEditor.replaceChildren();
+  const autoSendRes = await callMsg({
+    source: "gemini-auto-approval",
+    type: "inject-self-improve-report",
+    id: "9c2319e1a847a109",
+    promptText: "[GG-SMOOTH-REPORT v1]\nauto-fire",
+    autoSend: true,
+    triggerSource: "auto"
+  });
+  assert.equal(autoSendRes.ok, true);
+  assert.equal(autoSendRes.mode, "sent");
+  assert.ok(sendBtnClicks >= 1);
+
+  sandbox.__geminiCommandApproval?.dispose?.();
 });

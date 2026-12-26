@@ -1706,6 +1706,7 @@ async function runPatrolTick() {
       schedulePatrolTick(2800);
       return;
     }
+    await ensureSmoothLoopHydrated();
     if (canLeaveRes?.streaming && smoothLoopConfig.targetConvId && currentCid === smoothLoopConfig.targetConvId) {
       schedulePatrolTick(4500);
       return;
@@ -1716,7 +1717,6 @@ async function runPatrolTick() {
     }
 
     // Navigate via lightweight SPA router click first; fallback to tabs.update only if not in sidebar DOM
-    await ensureSmoothLoopHydrated();
     const patrolNavStartedAt = Date.now();
     let patrolBridgeReinjected = false;
     if (verifiedSpaBridgeTabs.get(patrolTab.id) !== 3) {
@@ -2036,8 +2036,23 @@ function getSmoothLoopStateSnapshot() {
   };
 }
 
+const pendingHydrationByNavId = new Map();
+let smoothDispatchMutex = Promise.resolve();
+
+function enqueueSmoothDispatch(taskFn) {
+  const next = smoothDispatchMutex.then(taskFn, taskFn);
+  smoothDispatchMutex = next.catch(() => {});
+  return next;
+}
+
 function recordSmoothTransitionSample(rawSample) {
   smoothTelemetrySamples = appendTransitionSample(smoothTelemetrySamples, rawSample, installedVersion);
+  const navId = typeof rawSample?.navId === "string" ? rawSample.navId : "";
+  if (navId && pendingHydrationByNavId.has(navId)) {
+    const earlyHydrationMs = pendingHydrationByNavId.get(navId);
+    pendingHydrationByNavId.delete(navId);
+    smoothTelemetrySamples = attachHydrationToSample(smoothTelemetrySamples, navId, earlyHydrationMs);
+  }
   schedulePersistSmoothTelemetry();
   if (rawSample?.source === "human" && smoothLoopConfig.mode === "auto" && smoothLoopConfig.targetConvId) {
     scheduleGuardedAutoLoopCheck(2400);
@@ -2045,10 +2060,20 @@ function recordSmoothTransitionSample(rawSample) {
 }
 
 function recordSmoothHydrationSample(navId, hydrationMs) {
+  if (!navId) return;
   const updated = attachHydrationToSample(smoothTelemetrySamples, navId, hydrationMs);
   if (updated !== smoothTelemetrySamples) {
     smoothTelemetrySamples = updated;
     schedulePersistSmoothTelemetry();
+    return;
+  }
+  // Buffer early hydration events arriving a few ms before recordSmoothTransitionSample completes
+  if (!smoothTelemetrySamples.some((s) => s && s.navId === navId)) {
+    pendingHydrationByNavId.set(navId, hydrationMs);
+    if (pendingHydrationByNavId.size > 24) {
+      const oldestKey = pendingHydrationByNavId.keys().next().value;
+      if (oldestKey) pendingHydrationByNavId.delete(oldestKey);
+    }
   }
 }
 
@@ -2087,10 +2112,18 @@ async function waitForTabLoadComplete(tabId, timeoutMs = 6000) {
   return await chrome.tabs.get(tabId).catch(() => null);
 }
 
-async function dispatchSmoothLoopReport({ autoSend = false, triggerSource = "manual" } = {}) {
+function dispatchSmoothLoopReport(options = {}) {
+  if (options.triggerSource === "auto" && guardedAutoDispatchInFlight) {
+    return Promise.resolve({ ok: false, skipped: true, reason: "in-flight" });
+  }
+  return enqueueSmoothDispatch(() => dispatchSmoothLoopReportInternal(options));
+}
+
+async function dispatchSmoothLoopReportInternal({ autoSend = false, triggerSource = "manual" } = {}) {
   await ensureSmoothLoopHydrated();
-  const cfg = smoothLoopConfig;
-  if (!cfg.targetConvId) {
+  const cfg = { ...smoothLoopConfig };
+  const capturedTargetCid = cfg.targetConvId;
+  if (!capturedTargetCid) {
     if (triggerSource === "manual") {
       throw new Error("改善先タスクの会話 ID または URL を設定してください。");
     }
@@ -2105,11 +2138,16 @@ async function dispatchSmoothLoopReport({ autoSend = false, triggerSource = "man
     guardedAutoDispatchInFlight = true;
   }
 
+  const isAutoStillAuthorized = () => (
+    triggerSource !== "auto" ||
+    (smoothLoopConfig.mode === "auto" && smoothLoopConfig.targetConvId === capturedTargetCid)
+  );
+
   try {
     let targetTab = null;
     if (triggerSource === "manual") {
       targetTab = await focusConversationInSingleTabSlot({
-        id: cfg.targetConvId,
+        id: capturedTargetCid,
         url: cfg.targetUrl
       });
     } else {
@@ -2117,10 +2155,10 @@ async function dispatchSmoothLoopReport({ autoSend = false, triggerSource = "man
       targetTab = allTabs.find((t) =>
         !t.discarded &&
         t.id !== patrolRuntime.patrolTabId &&
-        extractConversationId(t.url || t.pendingUrl || "") === cfg.targetConvId
+        extractConversationId(t.url || t.pendingUrl || "") === capturedTargetCid
       ) || allTabs.find((t) =>
         !t.discarded &&
-        extractConversationId(t.url || t.pendingUrl || "") === cfg.targetConvId
+        extractConversationId(t.url || t.pendingUrl || "") === capturedTargetCid
       ) || null;
 
       if (targetTab?.id !== undefined) {
@@ -2128,8 +2166,11 @@ async function dispatchSmoothLoopReport({ autoSend = false, triggerSource = "man
           source: "gemini-auto-approval",
           type: "check-self-improve-busy"
         }).catch(() => null);
+        if (busyCheck?.hasUserDraft) {
+          return { ok: false, skipped: true, reason: "composer-has-draft" };
+        }
         const gate = evaluateGuardedAutoGate({
-          config: cfg,
+          config: smoothLoopConfig,
           summary,
           runtimeState: smoothLoopRuntime,
           activeStreamingOnTarget: Boolean(busyCheck?.busy),
@@ -2140,7 +2181,7 @@ async function dispatchSmoothLoopReport({ autoSend = false, triggerSource = "man
         }
       } else {
         const gate = evaluateGuardedAutoGate({
-          config: cfg,
+          config: smoothLoopConfig,
           summary,
           runtimeState: smoothLoopRuntime,
           activeStreamingOnTarget: false,
@@ -2162,34 +2203,41 @@ async function dispatchSmoothLoopReport({ autoSend = false, triggerSource = "man
     }
 
     await waitForTabLoadComplete(targetTab.id, 6500);
+    if (!isAutoStillAuthorized()) {
+      return { ok: false, skipped: true, reason: "auto-disabled-during-wait" };
+    }
     if (verifiedSpaBridgeTabs.get(targetTab.id) !== 3) {
       await injectPageBridgeIntoTab(targetTab.id);
     }
+    if (!isAutoStillAuthorized()) {
+      return { ok: false, skipped: true, reason: "auto-disabled-during-wait" };
+    }
 
-    let injectRes = await chrome.tabs.sendMessage(targetTab.id, {
+    const injectPayload = {
       source: "gemini-auto-approval",
       type: "inject-self-improve-report",
-      id: cfg.targetConvId,
+      id: capturedTargetCid,
       promptText,
-      autoSend: autoSend === true
-    }).catch(() => null);
+      autoSend: autoSend === true,
+      triggerSource,
+      preserveExistingDraft: triggerSource === "auto"
+    };
+
+    let injectRes = await chrome.tabs.sendMessage(targetTab.id, injectPayload).catch(() => null);
 
     if (!injectRes) {
       await chrome.scripting.executeScript({ target: { tabId: targetTab.id }, files: ["content.js"] }).catch(() => {});
-      injectRes = await chrome.tabs.sendMessage(targetTab.id, {
-        source: "gemini-auto-approval",
-        type: "inject-self-improve-report",
-        id: cfg.targetConvId,
-        promptText,
-        autoSend: autoSend === true
-      }).catch(() => null);
+      if (!isAutoStillAuthorized()) {
+        return { ok: false, skipped: true, reason: "auto-disabled-during-wait" };
+      }
+      injectRes = await chrome.tabs.sendMessage(targetTab.id, injectPayload).catch(() => null);
     }
 
     if (injectRes?.ok) {
       const now = Date.now();
       smoothLoopRuntime.lastDispatchAt = now;
       smoothLoopRuntime.lastDispatchMode = triggerSource + ":" + (injectRes.mode || (autoSend ? "sent" : "drafted"));
-      if (triggerSource === "auto" && injectRes.mode === "sent" && summary.issueFingerprint) {
+      if (triggerSource === "auto" && summary.issueFingerprint) {
         smoothLoopRuntime.lastAutoDispatchAt = now;
         smoothLoopRuntime.sessionAutoDispatchCount += 1;
         if (!smoothLoopRuntime.dispatchedFingerprints.includes(summary.issueFingerprint)) {
@@ -2200,13 +2248,13 @@ async function dispatchSmoothLoopReport({ autoSend = false, triggerSource = "man
       broadcastRealtimeSync("smooth_loop_dispatched", {
         mode: injectRes.mode,
         triggerSource,
-        targetConvId: cfg.targetConvId
+        targetConvId: capturedTargetCid
       });
     }
 
     return {
       ...(injectRes || { ok: false, reason: "content-unreachable" }),
-      targetConvId: cfg.targetConvId,
+      targetConvId: capturedTargetCid,
       reportText: promptText
     };
   } finally {
@@ -5284,7 +5332,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       }
       if (message.type === "bind-current-self-improve-task") {
         await ensureSmoothLoopHydrated();
-        let rawIdOrUrl = String(message.id || message.url || "").trim();
+        let rawIdOrUrl = String(message.url || message.id || "").trim();
         if (!rawIdOrUrl) {
           const currentPanel = await autoApprovalPanelState(stateOpts);
           rawIdOrUrl = currentPanel.activeTab?.url || currentPanel.activeTab?.id || "";

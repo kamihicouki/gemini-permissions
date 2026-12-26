@@ -4679,6 +4679,8 @@ function renderSmoothLoopCard(smoothLoop, activeTab) {
     } else if (summary.needsImprovement) {
       smoothStatusChipEl.textContent = `改善候補 (${sampleCount}件)`;
       smoothStatusChipEl.classList.add("is-warn");
+    } else if (sampleCount < 3) {
+      smoothStatusChipEl.textContent = `計測中 (${sampleCount}/3件)`;
     } else {
       smoothStatusChipEl.textContent = `良好 (${sampleCount}件)`;
       smoothStatusChipEl.classList.add("is-ok");
@@ -4711,9 +4713,13 @@ function renderSmoothLoopCard(smoothLoop, activeTab) {
   if (smoothTargetConvLabelEl) {
     if (targetCid) {
       const isCurrent = activeTab?.id && activeTab.id === targetCid;
-      smoothTargetConvLabelEl.textContent = isCurrent
+      const baseLabel = isCurrent
         ? `設定済み: ${targetCid}（現在開いているタスク）`
         : `設定済み ID: ${targetCid}`;
+      const autoHint = cfg.mode === "auto"
+        ? (summary.needsImprovement ? " · 自律送信対象" : " · 劣化検知時に自動送信")
+        : "";
+      smoothTargetConvLabelEl.textContent = `${baseLabel}${autoHint}`;
     } else {
       smoothTargetConvLabelEl.textContent = "未設定 — 改善用タスクを開いて「現在を設定」を押してください";
     }
@@ -4786,10 +4792,11 @@ async function triggerSmoothReportDispatch(autoSend) {
   if (btn) btn.disabled = true;
   try {
     if (smoothTargetConvInput && smoothTargetConvInput.value.trim()) {
-      const currentSaved = uiState.lastPayload?.smoothLoop?.config?.targetConvId || "";
-      if (!currentSaved) {
+      const typedTarget = smoothTargetConvInput.value.trim();
+      const savedCfg = uiState.lastPayload?.smoothLoop?.config || {};
+      if (typedTarget !== (savedCfg.targetUrl || "") && typedTarget !== (savedCfg.targetConvId || "")) {
         const savedPayload = await autoApprovalAction("set-smooth-loop-config", {
-          targetInput: smoothTargetConvInput.value
+          targetInput: typedTarget
         });
         renderAutoApproval(savedPayload);
       }
@@ -4798,12 +4805,18 @@ async function triggerSmoothReportDispatch(autoSend) {
     renderAutoApproval(nextPayload);
     const res = nextPayload.smoothDispatchResult || {};
     if (res.ok) {
-      const msg = res.mode === "sent"
-        ? "診断レポートを改善先タスクへ送信しました。"
-        : "診断レポートを改善先タスクの入力欄へ流し込みました。確認して送信してください。";
+      let msg = "診断レポートを改善先タスクの入力欄へ流し込みました。確認して送信してください。";
+      if (res.mode === "sent") {
+        msg = "診断レポートを改善先タスクへ送信しました。";
+      } else if (res.mode === "drafted-busy-held") {
+        msg = "改善先タスクが処理中のため自動送信は控え、入力欄へ下書きとして流し込みました。";
+      } else if (res.mode === "drafted-send-unavailable") {
+        msg = "診断レポートを入力欄へ流し込みました（送信ボタンが非活性のため手動で送信してください）。";
+      }
       showSmoothLoopFeedback(msg);
     } else if (res.busy) {
-      showSmoothLoopFeedback("改善先タスクが回答生成中または承認待ちのため、流し込みを保留しました。", true);
+      const reasonDetail = res.busyReason === "streaming" ? "回答生成中" : (res.busyReason === "pending-approval" ? "承認カード待機中" : "自動承認処理中");
+      showSmoothLoopFeedback(`改善先タスクが${reasonDetail}のため、自動送信を保留しました。`, true);
     } else {
       showSmoothLoopFeedback(`流し込み失敗 (${res.reason || "unknown"}) — 「コピー」から貼り付けできます。`, true);
     }

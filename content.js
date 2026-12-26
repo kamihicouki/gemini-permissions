@@ -1671,18 +1671,33 @@
     return (editor.innerText || editor.textContent || "").replace(/​/g, "").trim();
   }
 
+  function isStopButtonState(btn) {
+    if (!btn) return false;
+    const aria = String(btn.getAttribute?.("aria-label") || "").trim();
+    if (/(?:送信|send|submit|音声|mic|microphone)/i.test(aria)) return false;
+    if (/(?:回答を停止|生成を停止|stop\s*response|^停止$|^stop$)/i.test(aria)) return true;
+    if (btn.classList?.contains?.("stop-button") || btn.classList?.contains?.("stop")) return true;
+    if (btn.matches?.("button.stop-button, button.send-button.stop, button.stop")) return true;
+    return false;
+  }
+
   function findSendButton() {
-    const candidates = Array.from(document.querySelectorAll(
-      "button.send-button, button[aria-label*='送信'], button[aria-label*='Send'], button[aria-label*='Submit'], button[data-test-id='send-button']"
-    ));
-    return candidates.find((btn) => isAvailable(btn)) || null;
+    const sel = "button.send-button, button[aria-label*='送信'], button[aria-label*='Send'], button[aria-label*='Submit'], button[data-test-id='send-button']";
+    const scopes = [
+      document.querySelector("input-area-v2"),
+      document.querySelector(".input-area-container"),
+      document
+    ].filter(Boolean);
+    for (const scope of scopes) {
+      const candidates = Array.from(scope.querySelectorAll(sel));
+      const found = candidates.find((btn) => isAvailable(btn) && !isStopButtonState(btn));
+      if (found) return found;
+    }
+    return null;
   }
 
   function isResponseGenerating() {
-    const stopBtns = Array.from(document.querySelectorAll(
-      "button[aria-label*='停止'], button[aria-label*='Stop'], button.stop-button"
-    ));
-    return stopBtns.some((btn) => isAvailable(btn));
+    return isActiveChatThreadStreaming();
   }
 
   function detectCurrentModelLabel() {
@@ -1948,22 +1963,85 @@
     return true;
   }
 
+  function isStopNodeStrictlyVisible(el) {
+    if (!el || el.isConnected === false) return false;
+    if (el.disabled === true || el.matches?.(":disabled")) return false;
+    if (el.classList?.contains?.("hidden") || el.classList?.contains?.("ng-hide")) return false;
+    if (el.getAttribute?.("aria-hidden") === "true" || el.getAttribute?.("aria-disabled") === "true") return false;
+    if (el.closest?.("[hidden], [inert], [aria-disabled='true'], .hidden, .ng-hide, bard-sidenav, .cdk-overlay-container, [role='alert'], [role='dialog']")) {
+      return false;
+    }
+    if (typeof el.checkVisibility === "function") {
+      if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+    }
+    if (typeof getComputedStyle === "function") {
+      try {
+        const st = getComputedStyle(el);
+        if (st && (st.display === "none" || st.visibility === "hidden" || Number.parseFloat(st.opacity ?? "1") <= 0.05)) {
+          return false;
+        }
+      } catch {}
+    }
+    return true;
+  }
+
   function isActiveChatThreadStreaming() {
     const scopes = [
       document.querySelector("input-area-v2"),
       document.querySelector(".input-area-container"),
       document.querySelector("main, [role='main'], chat-window")
     ].filter(Boolean);
-    const stopSel = "button[aria-label*='回答を停止'], button[aria-label*='生成を停止'], button[aria-label*='Stop response' i], button.stop-button, mat-icon[fonticon='stop_circle'], .stop-icon";
+    const explicitStopBtnSel = "button[aria-label*='回答を停止'], button[aria-label*='生成を停止'], button[aria-label*='Stop response' i], button.stop-button, button.send-button.stop";
+    const stopIconSel = "mat-icon[fonticon='stop_circle'], .stop-icon";
+
     for (const scope of scopes) {
-      const matches = scope.querySelectorAll(stopSel);
-      for (const node of matches) {
-        if (node.closest?.("bard-sidenav, .cdk-overlay-container, [role='alert'], [role='dialog']")) continue;
-        const btn = node.closest?.("button") || node;
-        if (isAvailable(btn)) return true;
+      for (const btn of scope.querySelectorAll(explicitStopBtnSel)) {
+        if (isStopNodeStrictlyVisible(btn) && !/(?:送信|send|submit|音声|mic|microphone)/i.test(btn.getAttribute?.("aria-label") || "")) {
+          return true;
+        }
+      }
+      for (const icon of scope.querySelectorAll(stopIconSel)) {
+        // Must verify the icon ITSELF is visible AND its parent button is actually in Stop state (not an idle Send/Mic button keeping a hidden .stop-icon child)
+        if (!isStopNodeStrictlyVisible(icon)) continue;
+        const btn = icon.closest?.("button") || icon;
+        if (!isStopNodeStrictlyVisible(btn)) continue;
+        const aria = String(btn.getAttribute?.("aria-label") || "").trim();
+        if (/(?:送信|send|submit|音声|mic|microphone)/i.test(aria)) continue;
+        if (btn === icon || isStopButtonState(btn) || !aria) {
+          return true;
+        }
       }
     }
     return false;
+  }
+
+  function hasActiveThreadPendingApproval() {
+    for (const item of approvalCards()) {
+      const el = item.element;
+      if (!el || el.isConnected === false) continue;
+      // Scope strictly to the active conversation thread or official draft-approval card (exclude background Neon floating toasts for other tasks)
+      const isOfficialDraftCard = Boolean(el.matches?.("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval"));
+      const inMainThread = isOfficialDraftCard || Boolean(el.closest?.(activeChatThreadRootSelector));
+      if (!inMainThread) continue;
+      if (approvedButtons.has(item.allow)) continue;
+      if (canAttemptButton(item.allow) || item.requiresPage) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function getSelfImproveBusyState() {
+    if (evaluating || inFlightKeys.size > 0) {
+      return { busy: true, busyReason: "auto-approving" };
+    }
+    if (isActiveChatThreadStreaming()) {
+      return { busy: true, busyReason: "streaming" };
+    }
+    if (hasActiveThreadPendingApproval()) {
+      return { busy: true, busyReason: "pending-approval" };
+    }
+    return { busy: false, busyReason: "" };
   }
 
   function writeMultilinePromptToGeminiComposer(editor, promptText) {
@@ -1973,7 +2051,7 @@
 
     if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
       editor.value = normalized;
-      try { editor.dispatchEvent(new Event("input", { bubbles: true })); } catch {}
+      try { editor.dispatchEvent(new Event("input", { bubbles: true, composed: true })); } catch {}
       try { editor.dispatchEvent(new Event("change", { bubbles: true })); } catch {}
       return true;
     }
@@ -2011,15 +2089,28 @@
 
     try { editor.classList?.remove?.("ql-blank"); } catch {}
 
+    // Move caret to end of Quill editor so Quill Selection & Angular rich-textarea recognize active input
+    try {
+      if (typeof window.getSelection === "function" && typeof document.createRange === "function") {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        sel?.removeAllRanges?.();
+        sel?.addRange?.(range);
+      }
+    } catch {}
+
     try {
       editor.dispatchEvent(new InputEvent("input", {
         bubbles: true,
+        composed: true,
         cancelable: false,
         inputType: "insertFromPaste",
         data: normalized
       }));
     } catch {
-      try { editor.dispatchEvent(new Event("input", { bubbles: true })); } catch {}
+      try { editor.dispatchEvent(new Event("input", { bubbles: true, composed: true })); } catch {}
     }
     try { editor.dispatchEvent(new Event("change", { bubbles: true })); } catch {}
     return true;
@@ -2028,7 +2119,9 @@
   async function injectSelfImproveReportIntoComposer({
     targetCid = "",
     promptText = "",
-    autoSend = false
+    autoSend = false,
+    triggerSource = "manual",
+    preserveExistingDraft = false
   } = {}) {
     const cleanTarget = normalizeConversationId(targetCid);
     const text = typeof promptText === "string" ? promptText.trim() : "";
@@ -2044,14 +2137,47 @@
     if (cleanTarget && extractConversationId(location.href) !== cleanTarget) {
       return { ok: false, reason: "route-mismatch", currentCid: extractConversationId(location.href) };
     }
-    if (evaluating || inFlightKeys.size > 0 || isActiveChatThreadStreaming() || collectPendingConfirmationCards().length > 0) {
-      return { ok: false, busy: true, reason: "task-busy" };
-    }
     if (!editor) {
       return { ok: false, reason: "editor-not-found" };
     }
 
-    const wrote = writeMultilinePromptToGeminiComposer(editor, text);
+    const existingDraft = readDraftText();
+    const hasNonReportUserDraft = Boolean(existingDraft && !existingDraft.startsWith("[GG-SMOOTH-REPORT"));
+    const isUnattendedAuto = triggerSource === "auto" || preserveExistingDraft === true;
+
+    // Never overwrite a user's unsent draft during unattended auto-loop dispatch
+    if (isUnattendedAuto && hasNonReportUserDraft) {
+      return { ok: false, skipped: true, reason: "composer-has-draft" };
+    }
+
+    const busyState = getSelfImproveBusyState();
+    if (busyState.busy) {
+      if (isUnattendedAuto) {
+        return { ok: false, busy: true, busyReason: busyState.busyReason, reason: "task-busy" };
+      }
+      // Manual click on "⚡ 即送信" while genuinely streaming/approving: safely draft into composer without pressing Send
+      if (autoSend) {
+        const composedWhenBusy = hasNonReportUserDraft ? `${existingDraft}\n\n${text}` : text;
+        const draftedWhileBusy = writeMultilinePromptToGeminiComposer(editor, composedWhenBusy);
+        if (!draftedWhileBusy) {
+          return { ok: false, busy: true, busyReason: busyState.busyReason, reason: "task-busy" };
+        }
+        return {
+          ok: true,
+          mode: "drafted-busy-held",
+          busyReason: busyState.busyReason,
+          cid: extractConversationId(location.href),
+          charCount: composedWhenBusy.length
+        };
+      }
+      // Manual click on "🔧 入力欄へ流し込む" (autoSend === false): always proceed to write draft into composer
+    }
+
+    const finalText = (!isUnattendedAuto && hasNonReportUserDraft)
+      ? `${existingDraft}\n\n${text}`
+      : text;
+
+    const wrote = writeMultilinePromptToGeminiComposer(editor, finalText);
     if (!wrote) {
       return { ok: false, reason: "write-failed" };
     }
@@ -2061,12 +2187,12 @@
         ok: true,
         mode: "drafted",
         cid: extractConversationId(location.href),
-        charCount: text.length
+        charCount: finalText.length
       };
     }
 
     let sendBtn = null;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 15; i++) {
       sendBtn = findSendButton();
       if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute?.("aria-disabled") !== "true") break;
       sendBtn = null;
@@ -2077,23 +2203,58 @@
         ok: true,
         mode: "drafted-send-unavailable",
         cid: extractConversationId(location.href),
-        charCount: text.length
+        charCount: finalText.length
       };
     }
-    if (isActiveChatThreadStreaming()) {
-      return { ok: false, busy: true, reason: "task-busy" };
+
+    // Revalidate route, editor identity, draft integrity, and idle state right before clicking Send
+    if (cleanTarget && extractConversationId(location.href) !== cleanTarget) {
+      return { ok: false, reason: "route-changed-before-send", currentCid: extractConversationId(location.href) };
     }
+    const currentEditor = findPromptEditor();
+    const currentDraft = readDraftText();
+    if (currentEditor && currentEditor !== editor) {
+      return { ok: false, reason: "editor-changed-before-send" };
+    }
+    if (currentDraft && !currentDraft.includes("[GG-SMOOTH-REPORT")) {
+      return { ok: false, reason: "draft-modified-before-send" };
+    }
+    const preSendBusy = getSelfImproveBusyState();
+    if (preSendBusy.busy) {
+      return {
+        ok: true,
+        mode: "drafted-busy-held",
+        busyReason: preSendBusy.busyReason,
+        cid: extractConversationId(location.href),
+        charCount: finalText.length
+      };
+    }
+
     triggerRealisticApprovalClick(sendBtn);
     return {
       ok: true,
       mode: "sent",
       cid: extractConversationId(location.href),
-      charCount: text.length
+      charCount: finalText.length
     };
   }
 
+  function captureRenderedTurnsSignature() {
+    const root = document.querySelector("main, [role='main'], chat-window");
+    if (!root) return "";
+    const turns = Array.from(root.querySelectorAll(bodyTurnSel));
+    if (turns.length === 0) return "";
+    const first = turns[0];
+    const last = turns[turns.length - 1];
+    const firstId = first.getAttribute?.("data-message-id") || first.getAttribute?.("data-response-id") || first.id || "";
+    const lastId = last.getAttribute?.("data-message-id") || last.getAttribute?.("data-response-id") || last.id || "";
+    const headTxt = (first.textContent || "").trim().slice(0, 48);
+    const tailTxt = (last.textContent || "").trim().slice(0, 48);
+    return `${turns.length}:${firstId}:${lastId}:${headTxt}:${tailTxt}`;
+  }
+
   let activeHydrationWatchCleanup = null;
-  function scheduleHydrationTelemetry(targetCid, navId) {
+  function scheduleHydrationTelemetry(targetCid, navId, preNavTurnSig = "") {
     if (!targetCid || !navId) return;
     if (activeHydrationWatchCleanup) {
       try { activeHydrationWatchCleanup(); } catch {}
@@ -2103,6 +2264,7 @@
     const reportIfHydrated = () => {
       if (extractConversationId(location.href) !== targetCid) return false;
       if (!hasRenderedTurnsInMain()) return false;
+      if (preNavTurnSig && captureRenderedTurnsSignature() === preNavTurnSig) return false;
       const hydrationMs = Math.max(0, Date.now() - startedAt);
       void chrome.runtime.sendMessage({
         source: "gemini-auto-approval-content",
@@ -4589,11 +4751,7 @@
       if (hasActionableCard && turboTarget) {
         void evaluateAutoApproval();
       }
-      const isStreaming = Boolean(
-        document.querySelector(
-          "button[aria-label*='回答を停止'], button[aria-label*='生成を停止'], button[aria-label*='Stop response' i], mat-icon[fonticon='stop_circle'], .stop-icon"
-        )
-      );
+      const isStreaming = isActiveChatThreadStreaming();
       const isHydratingFreshEntry = Boolean(
         turboTarget &&
         activeConvEntryWatch.cid &&
@@ -4638,6 +4796,7 @@
     }
     if (message?.source === "gemini-auto-approval" && message.type === "human-spa-navigate") {
       const targetCid = normalizeConversationId(message.id || message.url || "");
+      const preNavTurnSig = captureRenderedTurnsSignature();
       if (targetCid) {
         activeConvEntryWatch = { cid: targetCid, enteredAt: Date.now() };
         scheduleNotFoundCheckForConversation(targetCid);
@@ -4654,7 +4813,7 @@
             scheduleScrollChatToLatest(targetCid);
           }
           if (message.navId && res.method !== "already-here") {
-            scheduleHydrationTelemetry(targetCid, String(message.navId));
+            scheduleHydrationTelemetry(targetCid, String(message.navId), preNavTurnSig);
           }
         }
         respond(res || { ok: false, reason: "no-response" });
@@ -4664,15 +4823,14 @@
       return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "check-self-improve-busy") {
+      const busyState = getSelfImproveBusyState();
+      const draft = readDraftText();
       respond({
         ok: true,
         cid: extractConversationId(location.href),
-        busy: Boolean(
-          evaluating ||
-          inFlightKeys.size > 0 ||
-          isActiveChatThreadStreaming() ||
-          collectPendingConfirmationCards().length > 0
-        ),
+        busy: busyState.busy,
+        busyReason: busyState.busyReason,
+        hasUserDraft: Boolean(draft && !draft.startsWith("[GG-SMOOTH-REPORT")),
         hasEditor: Boolean(findPromptEditor())
       });
       return;
@@ -4681,7 +4839,9 @@
       void injectSelfImproveReportIntoComposer({
         targetCid: message.id || message.targetCid || "",
         promptText: message.promptText || "",
-        autoSend: message.autoSend === true
+        autoSend: message.autoSend === true,
+        triggerSource: message.triggerSource || "manual",
+        preserveExistingDraft: message.preserveExistingDraft === true
       }).then(respond, (err) => respond({ ok: false, reason: err?.message || "inject-error" }));
       return true;
     }

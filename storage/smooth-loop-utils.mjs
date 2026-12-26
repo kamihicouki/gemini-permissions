@@ -1,4 +1,4 @@
-// v4.19.2: Self-Improvement Smooth Transition Loop — Telemetry, Trigger & Guarded-Auto Utilities
+// v4.19.3: Self-Improvement Smooth Transition Loop — Telemetry, Trigger & Guarded-Auto Utilities
 
 export const SMOOTH_LOOP_MODES = new Set(["observe", "draft", "auto"]);
 
@@ -6,7 +6,7 @@ export const SMOOTH_LOOP_DEFAULTS = Object.freeze({
   mode: "draft",
   targetConvId: "",
   targetUrl: "",
-  minSamplesForAuto: 5,
+  minSamplesForAuto: 3,
   cooldownMs: 30 * 60 * 1000,
   maxSessionAutoDispatches: 3,
   maxStoredSamples: 60,
@@ -193,6 +193,7 @@ function computeGroupMetrics(items) {
   if (count === 0) {
     return {
       sampleCount: 0,
+      navSampleCount: 0,
       spaSuccessRate: null,
       tier1Rate: null,
       tier2Rate: null,
@@ -210,6 +211,7 @@ function computeGroupMetrics(items) {
     };
   }
   const methodCounts = {};
+  let navSampleCount = 0;
   let tier1Count = 0;
   let tier2Count = 0;
   let spaOkCount = 0;
@@ -224,8 +226,12 @@ function computeGroupMetrics(items) {
 
   for (const s of items) {
     methodCounts[s.method] = (methodCounts[s.method] || 0) + 1;
+    const isTabSwitchOnly = s.method === "tab-activate" || s.method === "tab-create";
     const isTier1 = s.method === "tier0-router" || s.method === "spa-link" || s.method === "isolated-spa-link";
     const isTier2 = s.method === "spa-push-popstate" || s.method === "spa-replace-popstate";
+    if (!isTabSwitchOnly) {
+      navSampleCount += 1;
+    }
     if (isTier1) tier1Count += 1;
     if (isTier2) tier2Count += 1;
     if (!s.fullReload && (isTier1 || isTier2 || s.method === "tab-activate")) {
@@ -234,7 +240,7 @@ function computeGroupMetrics(items) {
     if (s.fullReload || s.method === "tabs-update-reload") {
       reloadCount += 1;
     }
-    if (s.inSidebarDom) {
+    if (!isTabSwitchOnly && s.inSidebarDom) {
       inDomCount += 1;
       if (isTier1) inDomTier1Hits += 1;
     }
@@ -256,9 +262,10 @@ function computeGroupMetrics(items) {
 
   return {
     sampleCount: count,
+    navSampleCount,
     spaSuccessRate: roundRate(spaOkCount, count),
-    tier1Rate: roundRate(tier1Count, count),
-    tier2Rate: roundRate(tier2Count, count),
+    tier1Rate: roundRate(tier1Count, navSampleCount),
+    tier2Rate: roundRate(tier2Count, navSampleCount),
     fullReloadCount: reloadCount,
     fullReloadRate: roundRate(reloadCount, count),
     inDomSampleCount: inDomCount,
@@ -337,6 +344,7 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "") {
     ) {
       triggers.push("in_dom_tier1_miss");
     } else if (
+      currentMetrics.navSampleCount >= 2 &&
       currentMetrics.tier1Rate !== null &&
       currentMetrics.tier1Rate < SMOOTH_LOOP_DEFAULTS.targetTier1Rate &&
       (currentMetrics.p50SwitchMs ?? 0) > 90
@@ -430,6 +438,7 @@ export function buildSmoothLoopReportPrompt(summary, config = {}) {
     loopMode: cfg.mode,
     samples: {
       humanCount: s.sampleCount,
+      inPageNavCount: s.navSampleCount,
       patrolCount: s.patrolSampleCount,
       inSidebarDomCount: s.inDomSampleCount
     },
@@ -467,7 +476,7 @@ export function buildSmoothLoopReportPrompt(summary, config = {}) {
   return [
     `[GG-SMOOTH-REPORT v1] Gemini Gravity v${s.version} 実機遷移モニタからの自己改善レポートです。`,
     statusLine,
-    "以下の実測テレメトリとライブDOM/ルーター構造を解析し、オフィシャルサイドバー同等の滑らかなSPA遷移に近づける次の改善パッチを設計・実装してください（manifest.json の権限追加は行わず、単体テスト全通過後に git push と Google Drive dist/main 同期を同時実行してください）。",
+    "以下の実測テレメトリとライブDOM/ルーター構造を解析し、オフィシャルサイドバー同等の滑らかなSPA遷移に近づける次の改善パッチを設計・実装してください（manifest.json の権限追加は行わず、単体テスト全通過後に GitHub PR 更新/push と Google Drive dist/main 同期を実行してください）。",
     "```json",
     JSON.stringify(reportPayload, null, 2),
     "```"
