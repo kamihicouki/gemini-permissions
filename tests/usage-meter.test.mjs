@@ -131,3 +131,36 @@ test("parseOfficialUsageText handles spaced Japanese heading '1 週間の上限'
   assert.equal(metrics.remainingWeeklyPct, 74);
   assert.equal(metrics.paceLevel, "ok");
 });
+
+test("computeUsagePaceMetrics does not warn when weekly usage is below elapsed pace (e.g. 75% at 100% elapsed)", () => {
+  const now = new Date(2026, 11, 21, 18, 4, 0).getTime();
+  const resetAt = new Date(2026, 11, 21, 18, 25, 0).getTime(); // ~100% elapsed
+  const metrics = computeUsagePaceMetrics({
+    fiveHourPct: 9,
+    weeklyPct: 75,
+    weeklyResetAt: resetAt,
+    fetchedAt: now
+  }, now);
+  assert.equal(metrics.elapsedPct, 100);
+  assert.equal(metrics.diffPt, -25);
+  assert.equal(metrics.paceLevel, "ok");
+  assert.equal(metrics.paceLabel, "余裕あり");
+
+  const lateOnPace = computeUsagePaceMetrics({
+    fiveHourPct: 12,
+    weeklyPct: 88,
+    weeklyResetAt: new Date(2026, 11, 22, 2, 0, 0).getTime(), // ~95% elapsed
+    fetchedAt: now
+  }, now);
+  assert.equal(lateOnPace.paceLevel, "ok");
+  assert.equal(lateOnPace.paceLabel, "適正ペース");
+
+  const nearCap = computeUsagePaceMetrics({
+    fiveHourPct: 20,
+    weeklyPct: 96,
+    weeklyResetAt: resetAt,
+    fetchedAt: now
+  }, now);
+  assert.equal(nearCap.paceLevel, "over");
+  assert.equal(nearCap.paceLabel, "上限間近");
+});

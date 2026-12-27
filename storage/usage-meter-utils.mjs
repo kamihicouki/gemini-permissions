@@ -234,10 +234,27 @@ export function computeUsagePaceMetrics(snapshot, nowMs = Date.now()) {
   if (pw === null) {
     paceLevel = "idle";
     paceLabel = "未取得";
-  } else if (pw >= 85 || (diffPt !== null && diffPt >= 20)) {
+  } else if (pw >= 95) {
+    paceLevel = "over";
+    paceLabel = pw >= 100 ? "上限到達" : "上限間近";
+  } else if (diffPt !== null) {
+    if (diffPt >= 20) {
+      paceLevel = "over";
+      paceLabel = "使いすぎ注意";
+    } else if (diffPt >= 8) {
+      paceLevel = "warn";
+      paceLabel = "ややハイペース";
+    } else if (diffPt <= -15) {
+      paceLevel = "ok";
+      paceLabel = "余裕あり";
+    } else {
+      paceLevel = "ok";
+      paceLabel = "適正ペース";
+    }
+  } else if (pw >= 85) {
     paceLevel = "over";
     paceLabel = "使いすぎ注意";
-  } else if (pw >= 65 || (diffPt !== null && diffPt >= 8)) {
+  } else if (pw >= 65) {
     paceLevel = "warn";
     paceLabel = "ややハイペース";
   }
