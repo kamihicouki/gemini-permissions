@@ -30,6 +30,7 @@ import {
   classifyGeminiProbeOutcome
 } from "./storage/patrol-throttle-utils.mjs";
 import {
+  SMOOTH_LOOP_DEFAULTS,
   SMOOTH_LOOP_MODES,
   extractCleanConversationId,
   normalizeSmoothTargetUrl,
@@ -2047,7 +2048,7 @@ async function ensureSmoothLoopHydrated() {
       ]);
       smoothLoopConfig = normalizeSmoothLoopConfig(localData?.[smoothLoopConfigKey] || {});
       if (Array.isArray(localData?.[smoothTelemetryKey])) {
-        smoothTelemetrySamples = localData[smoothTelemetryKey].slice(-60);
+        smoothTelemetrySamples = localData[smoothTelemetryKey].slice(-SMOOTH_LOOP_DEFAULTS.maxStoredSamples);
       }
       const rtLocal = localData?.[smoothLoopRuntimeLocalKey] && typeof localData[smoothLoopRuntimeLocalKey] === "object"
         ? localData[smoothLoopRuntimeLocalKey]
@@ -2506,9 +2507,10 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
       markConversationHotForPatrol(candidatePrevCid, false);
       schedulePatrolTick(600);
     }
-    if (!candidateHumanTab.active) {
-      await chrome.tabs.update(candidateHumanTab.id, { active: true }).catch(() => {});
-    }
+    // v4.19.13: Run tab activation concurrently with human-spa-navigate IPC so tab focus doesn't serialize before SPA click
+    const tabActivatePromise = !candidateHumanTab.active
+      ? chrome.tabs.update(candidateHumanTab.id, { active: true }).catch(() => {})
+      : null;
     let needsDelayedScroll = false;
     if (candidatePrevCid !== cid) {
       const targetFromCfg = config.targets.find((t) => t.id === cid);
@@ -2554,6 +2556,7 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
         }).catch(() => null);
       }
 
+      if (tabActivatePromise) await tabActivatePromise;
       if (spaRes?.ok) {
         if (spaRes.spaBridgeVersionAttr === "3" || typeof spaRes.routerSwitchMs === "number") {
           verifiedSpaBridgeTabs.set(candidateHumanTab.id, 3);
@@ -2612,6 +2615,7 @@ async function focusConversationInSingleTabSlot({ id = "", tabId = null, url = "
         }
       }
     } else if (cid) {
+      if (tabActivatePromise) await tabActivatePromise;
       scheduleScrollToLatestForTab(candidateHumanTab.id, cid, targetUrl, [0]);
     }
     if (candidateHumanTab.windowId != null && explicitWinId === null) {

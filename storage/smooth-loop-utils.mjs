@@ -17,7 +17,7 @@ export const SMOOTH_LOOP_DEFAULTS = Object.freeze({
   minSamplesForAuto: 3,
   cooldownMs: 30 * 60 * 1000,
   maxSessionAutoDispatches: 3,
-  maxStoredSamples: 120,
+  maxStoredSamples: 160,
   targetTier1Rate: 0.8,
   targetP50SwitchMs: 120,
   targetP95SwitchMs: 320
@@ -214,8 +214,33 @@ export function appendTransitionSample(existingSamples, rawSample, fallbackVersi
     return list;
   }
   list.push(sample);
-  const cap = Math.max(10, Math.min(200, Number(maxEntries) || SMOOTH_LOOP_DEFAULTS.maxStoredSamples));
-  return list.length > cap ? list.slice(list.length - cap) : list;
+  const cap = Math.max(10, Math.min(250, Number(maxEntries) || SMOOTH_LOOP_DEFAULTS.maxStoredSamples));
+  if (list.length <= cap) return list;
+
+  // v4.19.13: Reserve up to 24 human samples so continuous background patrol sweeps never evict prior-version human baselines
+  const reservedHumanCap = Math.min(24, Math.floor(cap / 3));
+  const tail = list.slice(list.length - cap);
+  const tailHumanCount = tail.filter((s) => s.source === "human").length;
+  if (tailHumanCount >= reservedHumanCap) return tail;
+
+  const headHumans = list.slice(0, list.length - cap).filter((s) => s.source === "human");
+  if (headHumans.length === 0) return tail;
+
+  const needed = Math.min(headHumans.length, reservedHumanCap - tailHumanCount);
+  const preservedHumans = headHumans.slice(-needed);
+  const trimmedTail = [];
+  let droppedPatrol = 0;
+  for (const item of tail) {
+    if (droppedPatrol < needed && item.source !== "human") {
+      droppedPatrol += 1;
+      continue;
+    }
+    trimmedTail.push(item);
+  }
+  while (preservedHumans.length + trimmedTail.length > cap) {
+    trimmedTail.shift();
+  }
+  return [...preservedHumans, ...trimmedTail];
 }
 
 export function attachHydrationToSample(existingSamples, navId, hydrationMs) {
@@ -373,7 +398,11 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "", config = 
     .slice(0, 5)
     .map(([schema]) => schema);
 
-  // Previous version comparison (for automatic before/after convergence check)
+  const prevPatrol = currentVersion
+    ? patrolAll.filter((s) => s.version && s.version !== currentVersion)
+    : [];
+
+  // Previous version comparison (human preferred; falls back to patrol baseline when prior version had patrol-only runs)
   let prevComparison = null;
   if (prevHuman.length > 0) {
     const lastPrevVer = prevHuman[prevHuman.length - 1].version;
@@ -381,12 +410,29 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "", config = 
     const prevMetrics = computeGroupMetrics(prevVerItems);
     prevComparison = {
       prevVersion: lastPrevVer,
+      prevSource: "human",
       prevSampleCount: prevMetrics.sampleCount,
       prevP50SwitchMs: prevMetrics.p50SwitchMs,
       prevFullReloadRate: prevMetrics.fullReloadRate,
       prevTier1Rate: prevMetrics.tier1Rate,
       deltaP50Ms: (currentMetrics.p50SwitchMs !== null && prevMetrics.p50SwitchMs !== null)
         ? currentMetrics.p50SwitchMs - prevMetrics.p50SwitchMs
+        : null
+    };
+  } else if (prevPatrol.length > 0) {
+    const lastPrevVer = prevPatrol[prevPatrol.length - 1].version;
+    const prevVerItems = prevPatrol.filter((s) => s.version === lastPrevVer);
+    const prevMetrics = computeGroupMetrics(prevVerItems);
+    const refCurP50 = currentMetrics.p50SwitchMs ?? patrolMetrics.p50SwitchMs;
+    prevComparison = {
+      prevVersion: lastPrevVer,
+      prevSource: "patrol",
+      prevSampleCount: prevMetrics.sampleCount,
+      prevP50SwitchMs: prevMetrics.p50SwitchMs,
+      prevFullReloadRate: prevMetrics.fullReloadRate,
+      prevTier1Rate: prevMetrics.tier1Rate,
+      deltaP50Ms: (refCurP50 !== null && prevMetrics.p50SwitchMs !== null)
+        ? refCurP50 - prevMetrics.p50SwitchMs
         : null
     };
   }
@@ -414,9 +460,11 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "", config = 
     ) {
       triggers.push("off_dom_router_fallback");
     }
+    // v4.19.13: With <10 samples, p95 equals p100 (single cold click max); require >=10 samples for standard p95 threshold or >2x extreme outlier
+    const effectiveP95Limit = evalMetrics.sampleCount >= 10 ? targetP95Ms : (targetP95Ms * 2);
     if (
       (evalMetrics.p50SwitchMs !== null && evalMetrics.p50SwitchMs > targetP50Ms) ||
-      (evalMetrics.p95SwitchMs !== null && evalMetrics.p95SwitchMs > targetP95Ms)
+      (evalMetrics.p95SwitchMs !== null && evalMetrics.p95SwitchMs > effectiveP95Limit)
     ) {
       triggers.push("switch_latency_high");
     }

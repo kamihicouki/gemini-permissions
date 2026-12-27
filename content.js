@@ -299,7 +299,11 @@
     }).catch(() => {});
   }
 
+  let inFlightSpaNavUntil = 0;
+
   function onDomMutation(mutations) {
+    // v4.19.13: Suppress mid-click MutationObserver microtask hijack of onUrlChanged() while SPA switch is in flight
+    if (Date.now() < inFlightSpaNavUntil) return;
     if (location.href !== lastObservedHref) {
       onUrlChanged();
       return;
@@ -2566,18 +2570,31 @@
     }
   }
 
+  // v4.19.13: O(1) turn signature avoids serializing 50KB+ .textContent subtrees before human SPA click
   function captureRenderedTurnsSignature() {
     const root = document.querySelector("main, [role='main'], chat-window");
     if (!root) return "";
-    const turns = Array.from(root.querySelectorAll(bodyTurnSel));
-    if (turns.length === 0) return "";
+    const turns = root.querySelectorAll(bodyTurnSel);
+    const len = turns ? turns.length : 0;
+    if (len === 0) return "";
     const first = turns[0];
-    const last = turns[turns.length - 1];
+    const last = turns[len - 1];
     const firstId = first.getAttribute?.("data-message-id") || first.getAttribute?.("data-response-id") || first.id || "";
     const lastId = last.getAttribute?.("data-message-id") || last.getAttribute?.("data-response-id") || last.id || "";
-    const headTxt = (first.textContent || "").trim().slice(0, 48);
-    const tailTxt = (last.textContent || "").trim().slice(0, 48);
-    return `${turns.length}:${firstId}:${lastId}:${headTxt}:${tailTxt}`;
+    if (firstId || lastId) {
+      return `${len}:${firstId}:${lastId}:${last.childElementCount || 0}`;
+    }
+    const sampleLeafText = (el) => {
+      let cur = el;
+      let depth = 0;
+      while (cur && cur.firstElementChild && depth < 5) {
+        cur = cur.firstElementChild;
+        depth += 1;
+      }
+      const raw = cur?.firstChild?.nodeValue || cur?.textContent || "";
+      return String(raw).trim().slice(0, 48);
+    };
+    return `${len}:::${sampleLeafText(first)}:${sampleLeafText(last)}`;
   }
 
   let activeHydrationWatchCleanup = null;
@@ -4332,12 +4349,8 @@
     const now = Date.now();
     const isFresh = cachedSidebarStructureMeta.at > 0 && (now - cachedSidebarStructureMeta.at) < 15_000;
     if (!isFresh) {
-      if (matchedNode) {
-        // O(1) on critical click path: use matchedNode schema immediately and refresh count asynchronously
-        scheduleSidebarStructureMetaRefresh();
-      } else {
-        refreshSidebarStructureMetaNow();
-      }
+      // v4.19.13: Always refresh 880-node sidebar count asynchronously off the SPA click critical path
+      scheduleSidebarStructureMetaRefresh();
     }
     const matchedSchema = matchedNode ? describeContentSidebarNodeSchema(matchedNode) : "";
     const routerLinkAttr = matchedNode
@@ -4434,6 +4447,7 @@
     }
 
     bypassSidebarInterceptUntil = Date.now() + 1200;
+    inFlightSpaNavUntil = Date.now() + 360;
     const targetPath = buildAccountAwareAppPath(cid, targetUrl);
     const spaBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || "";
 
@@ -4453,6 +4467,7 @@
           const structureSnap = probeContentLiveStructure(directNode);
           if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
           setTimeout(() => {
+            inFlightSpaNavUntil = 0;
             onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: true });
           }, 0);
           return {
@@ -4467,7 +4482,6 @@
         }
       } catch {}
     }
-    const structureSnap = probeContentLiveStructure(directNode);
 
     // FAST LANE 1.5 (Off-DOM conversations #122+ / patrol off-DOM): Transient synthetic <a href> click inside sidebar root for delegated Wiz/Angular router
     if (!directNode && typeof document.createElement === "function") {
@@ -4504,8 +4518,10 @@
           : await waitForConversationUrlMatch(cid, replaceHistory ? 180 : 120);
         if (syntheticMatched) {
           const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
+          const structureSnap = probeContentLiveStructure(null);
           if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
           setTimeout(() => {
+            inFlightSpaNavUntil = 0;
             onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: false });
           }, 0);
           return {
@@ -4520,12 +4536,14 @@
         }
       }
     }
+    const structureSnap = probeContentLiveStructure(directNode);
 
     // v4.19.12: Re-check URL before Lane 2 postMessage in case Fast Lane 1/1.5 committed during probe/microtask
     if (extractConversationId(location.href) === cid) {
       const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
       if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
       setTimeout(() => {
+        inFlightSpaNavUntil = 0;
         onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: Boolean(directNode) });
       }, 0);
       return {
@@ -4575,9 +4593,10 @@
       }
     });
 
+    inFlightSpaNavUntil = 0;
     const latestBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || spaBridgeAttr;
     if (bridgeResult?.ok) {
-      onUrlChanged();
+      onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: Boolean(directNode) });
       return {
         ...structureSnap,
         ...bridgeResult,
@@ -4709,9 +4728,18 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  const sidebarLinkElementCache = new Map();
+
   function findSidebarLinkById(cid) {
+    if (cid) {
+      const cached = sidebarLinkElementCache.get(cid);
+      if (cached && cached.isConnected !== false && extractConversationIdFromSidebarNode(cached).id === cid) {
+        return cached;
+      }
+      sidebarLinkElementCache.delete(cid);
+    }
     const navRoot = resolveSidebarNavRoot();
-    const roots = navRoot ? [navRoot, document] : [document];
+    const roots = navRoot ? [navRoot] : [document];
     const safeCid = typeof cid === "string" && /^[A-Za-z0-9_-]{4,128}$/.test(cid) ? cid : "";
     if (safeCid) {
       const primarySel = `a[href*="/app/${safeCid}"]`;
@@ -4729,6 +4757,7 @@
             if (root === document && direct.closest?.("main, [role='main'], chat-window, input-area-v2, .input-area-container")) {
               // skip main-body links
             } else if (extractConversationIdFromSidebarNode(direct).id === cid) {
+              sidebarLinkElementCache.set(cid, direct);
               return direct;
             }
           }
@@ -4745,10 +4774,16 @@
         }
         const { id } = extractConversationIdFromSidebarNode(node);
         if (id !== cid) continue;
-        if (node.tagName === "A") return node;
+        if (node.tagName === "A") {
+          sidebarLinkElementCache.set(cid, node);
+          return node;
+        }
         if (!fallbackNode) fallbackNode = node;
       }
-      if (fallbackNode) return fallbackNode;
+      if (fallbackNode) {
+        sidebarLinkElementCache.set(cid, fallbackNode);
+        return fallbackNode;
+      }
     }
     return null;
   }
@@ -5443,10 +5478,9 @@
     }
     if (message?.source === "gemini-auto-approval" && message.type === "human-spa-navigate") {
       const targetCid = normalizeConversationId(message.id || message.url || "");
-      const preNavTurnSig = captureRenderedTurnsSignature();
+      const preNavTurnSig = message.navId ? captureRenderedTurnsSignature() : "";
       if (targetCid) {
         activeConvEntryWatch = { cid: targetCid, enteredAt: Date.now() };
-        scheduleNotFoundCheckForConversation(targetCid);
       }
       void performInPageSpaNavigation({
         targetId: message.id || "",

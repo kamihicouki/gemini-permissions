@@ -1,10 +1,10 @@
 {
-  "version": "4.19.12",
+  "version": "4.19.13",
   "files": {
-    "manifest.json": "41c71648be5f1b67fc3a72a5b87b9ffc58f1a567898467ec1a51680c554fda74",
-    "background.js": "3fa647ec210a8c03f0da9b60fcde0f037428ba56a7f5600c5b97429b18e66d1d",
+    "manifest.json": "6e631a4747f5041f7864f10fa7f8f82cd339f125615f80f9a91f60903065d63e",
+    "background.js": "d1d3d19f4a1091687f082eee83170a159dd677807a307aa332c3ff9e15c8ba01",
     "page-bridge.js": "5fa65791dbefb3f55141aba216c4e32baefb36c21ac8dde64351c470611062ea",
-    "content.js": "a1eab57d823fe1de1ddb985db076d431cc6f7a8512d0a9902933fd1222a9edfb",
+    "content.js": "c46a13e171c25889431d5810c4ccf2e52ed8202b4c9bdce41ba6e8afc8bb97e7",
     "popup.html": "c19fa8bd2533abc082bffa584f0c57061f2a813843c5adb96e6f42b53f410062",
     "popup.css": "b498ca5b95fb90c99c2d5bc9801b8be9a225e20cc3f4b1d78ee76933110fc226",
     "popup.js": "401d63308c5ce0284e90517a927d8ab8cc6b04cb6694f55b009b0df2ce505767",
@@ -12,7 +12,7 @@
     "storage/project-utils.mjs": "1d7b781672112569918760c9e8c347329c504c36514095a8fed081b34dd8b6e6",
     "storage/usage-meter-utils.mjs": "0a0bf2c090831ea2821b6d7a4f5c61f088a3d1d863c3771b72aa58fd75746a28",
     "storage/patrol-throttle-utils.mjs": "f129175887646b40e47c7026c292dfd47034b11358547c43a9ae06cc2bd022bd",
-    "storage/smooth-loop-utils.mjs": "fab5b15e28d077e88c763907699c2fa0a017663f9137a8d89d616ee76e6c9507",
+    "storage/smooth-loop-utils.mjs": "0508235c0b5023ba172f5115cfdc42355b266cd4436541037aa1afdbac591005",
     "storage/idb-store.mjs": "6fa569abff5078c8b27c82ef8a79d725d5da93e2ea8a0e6f9e9f381cf8f23f37",
     "storage/sqlite-engine.mjs": "61e8e66379d38ebbf82654e0661e3d974d9c2a1fc0103956942e269191a63175",
     "storage/db-worker.mjs": "96f988346b3931c494969a4fc026ebcb0a0c48a7ecf87664fa0657e4f1509318",
