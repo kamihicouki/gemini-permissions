@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.19.13');
+  assert.equal(manifest.version, '4.19.14');
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.13");
-  assert.equal(pkg.version, "4.19.13");
+  assert.equal(manifest.version, "4.19.14");
+  assert.equal(pkg.version, "4.19.14");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -1162,4 +1162,53 @@ test("v4.18.7: narrow-width responsive layout fixes (300px-440px) and styled #wa
   assert.match(html, /id="watch-autoassign-text"[^>]*class="[^"]*g-autoassign-text[^"]*"/);
   assert.match(html, /id="watch-autoassign-apply"[^>]*class="[^"]*g-mini-btn[^"]*"[^>]*>一括適用<\/button>/);
   assert.match(html, /id="watch-autoassign-dismiss"[^>]*class="[^"]*g-autoassign-close[^"]*"[^>]*aria-label="閉じる"[^>]*>×<\/button>/);
+});
+
+
+test("v4.19.14: Option 1 serializes onInstalled tab re-injection before Turbo recovery and recovers onStartup", () => {
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+  assert.equal(manifest.version, "4.19.14");
+
+  // Phase 1 runs activateOpenTabs() before Phase 2 runs recoverTurboAfterLifecycle()
+  const onInstalledIdx = bg.indexOf("chrome.runtime.onInstalled.addListener");
+  assert.ok(onInstalledIdx > 0, "onInstalled listener must exist");
+  const onInstalledBlock = bg.slice(onInstalledIdx, onInstalledIdx + 900);
+  const phase1Idx = onInstalledBlock.indexOf("const phase1 = await Promise.allSettled([");
+  const activateIdx = onInstalledBlock.indexOf("activateOpenTabs()");
+  const phase2Idx = onInstalledBlock.indexOf("const phase2 = await Promise.allSettled([");
+  const recoverIdx = onInstalledBlock.indexOf('recoverTurboAfterLifecycle({ triggerReason: "installed" })');
+  assert.ok(phase1Idx >= 0 && activateIdx > phase1Idx, "phase1 must await activateOpenTabs()");
+  assert.ok(phase2Idx > activateIdx && recoverIdx > phase2Idx, "phase2 must run recoverTurboAfterLifecycle() strictly after activateOpenTabs()");
+
+  // recoverTurboAfterLifecycle sends heartbeat delivery and schedules patrol tick when Turbo targets are active
+  const recoverFnIdx = bg.indexOf("async function recoverTurboAfterLifecycle");
+  assert.ok(recoverFnIdx > 0, "recoverTurboAfterLifecycle helper must exist");
+  const recoverFnBlock = bg.slice(recoverFnIdx, recoverFnIdx + 600);
+  assert.ok(recoverFnBlock.includes('syncWatchedEnvironment(config, { deliveryType: "heartbeat" })'), "must broadcast heartbeat deliveryType for immediate evaluation");
+  assert.ok(recoverFnBlock.includes("schedulePatrolTick(450)"), "must schedule immediate patrol tick after lifecycle recovery");
+
+  // onStartup also invokes recoverTurboAfterLifecycle
+  const onStartupIdx = bg.indexOf("chrome.runtime.onStartup.addListener");
+  assert.ok(onStartupIdx > 0, "onStartup listener must exist");
+  const onStartupBlock = bg.slice(onStartupIdx, onStartupIdx + 350);
+  assert.ok(onStartupBlock.includes('recoverTurboAfterLifecycle({ triggerReason: "startup" })'), "onStartup must recover Turbo");
+});
+
+test("v4.19.14: Option 2 gates automatic checkLocalBuild on idle tabs, persists pendingReload, and lets manual check-now force reload", () => {
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  assert.ok(bg.includes("async function checkSafeAutoReloadGate()"), "checkSafeAutoReloadGate must exist");
+  assert.ok(bg.includes('type: "patrol-can-leave"'), "idle gate must probe tabs via patrol-can-leave");
+  assert.ok(bg.includes("async function checkLocalBuild({ force = false } = {})"), "checkLocalBuild must accept { force } option");
+  assert.ok(bg.includes("if (!force) {") && bg.includes("const gate = await checkSafeAutoReloadGate();"), "automatic reload must check idle gate");
+  assert.ok(bg.includes("await chrome.storage.local.set({ pendingReload });"), "busy auto-reload must persist pendingReload without burning lastReload");
+  assert.ok(bg.includes('if (message.type === "check-now") return await checkLocalBuild({ force: true });'), "manual check-now must force reload");
+  assert.ok(bg.includes("checkLocalBuild({ force: false })"), "reloadAlarm must run with force: false");
+  assert.ok(bg.includes('await chrome.storage.local.remove(["reloadHandoff", "pendingReload"]);'), "activateOpenTabs must clear pendingReload");
+
+  // popup.js surfaces pendingReload state with warning highlight
+  assert.ok(popup.includes("更新待機中"), "popup.js must display 更新待機中 for pendingReload");
+  assert.ok(popup.includes("effective?.pendingReload"), "renderBuild must read effective.pendingReload");
 });

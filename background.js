@@ -324,15 +324,18 @@ async function digestAsset(path) {
 async function developerState() {
   const [installation, data] = await Promise.all([
     chrome.management.getSelf(),
-    chrome.storage.local.get(["devReloadEnabled", "lastReload", "lastActivated"])
+    chrome.storage.local.get(["devReloadEnabled", "lastReload", "lastActivated", "pendingReload"])
   ]);
   const available = installation.installType === "development";
+  const rawPending = data.pendingReload && typeof data.pendingReload === "object" ? data.pendingReload : null;
+  const pendingReload = rawPending && isNewer(rawPending.version) ? rawPending : null;
   return {
     available,
     enabled: available && data.devReloadEnabled === true,
     version: installedVersion,
     lastReload: data.lastReload ?? null,
-    lastActivated: data.lastActivated ?? null
+    lastActivated: data.lastActivated ?? null,
+    pendingReload
   };
 }
 
@@ -347,7 +350,73 @@ async function reconcileAlarm() {
   }
 }
 
-async function checkLocalBuild() {
+async function probeTabBusyForReload(tabId, timeoutMs = 1200) {
+  return await new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, timeoutMs);
+    chrome.tabs.sendMessage(tabId, {
+      source: "gemini-auto-approval",
+      type: "patrol-can-leave"
+    }).then((res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res || null);
+    }).catch(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(null);
+    });
+  });
+}
+
+async function checkSafeAutoReloadGate() {
+  if (patrolRuntime.tickInFlight) {
+    return {
+      safe: false,
+      reason: "patrol-in-flight",
+      reasonLabel: "パトロール巡回中",
+      busyTabCount: 1
+    };
+  }
+  const tabs = await queryGeminiTasks().catch(() => []);
+  const liveTabs = tabs.filter((tab) => tab?.id !== undefined && !tab.discarded);
+  if (liveTabs.length === 0) {
+    return { safe: true, reason: "", reasonLabel: "", busyTabCount: 0 };
+  }
+  const probes = await Promise.all(liveTabs.map((tab) => probeTabBusyForReload(tab.id)));
+  let approvalBusyCount = 0;
+  let streamingCount = 0;
+  for (const res of probes) {
+    if (!res) continue;
+    if (res.busy) approvalBusyCount += 1;
+    else if (res.streaming) streamingCount += 1;
+  }
+  if (approvalBusyCount > 0) {
+    return {
+      safe: false,
+      reason: "approval-active",
+      reasonLabel: "自動承認・処理中",
+      busyTabCount: approvalBusyCount + streamingCount
+    };
+  }
+  if (streamingCount > 0) {
+    return {
+      safe: false,
+      reason: "streaming",
+      reasonLabel: "応答生成中",
+      busyTabCount: streamingCount
+    };
+  }
+  return { safe: true, reason: "", reasonLabel: "", busyTabCount: 0 };
+}
+
+async function checkLocalBuild({ force = false } = {}) {
   if (checkInProgress) return { message: "更新チェック中です。" };
   checkInProgress = true;
   try {
@@ -355,7 +424,12 @@ async function checkLocalBuild() {
     if (!state.available) return { message: "開発版でのみ更新できます。" };
 
     const marker = await (await readLocalAsset("build-info.json")).json();
-    if (!isNewer(marker.version)) return { message: "新しいビルドはありません。" };
+    if (!isNewer(marker.version)) {
+      if (state.pendingReload) {
+        await chrome.storage.local.remove("pendingReload");
+      }
+      return { message: "新しいビルドはありません。" };
+    }
     if (state.lastReload?.version === marker.version) {
       return { message: "同じ版は再試行しません。次の版を発行してください。" };
     }
@@ -375,6 +449,28 @@ async function checkLocalBuild() {
       return { message: "Chromeの権限が増えるため、手動で更新内容を確認してください。" };
     }
 
+    if (!force) {
+      const gate = await checkSafeAutoReloadGate();
+      if (!gate.safe) {
+        const now = Date.now();
+        const pendingReload = {
+          version: marker.version,
+          detectedAt: state.pendingReload?.version === marker.version ? state.pendingReload.detectedAt : now,
+          deferredAt: now,
+          reason: gate.reason,
+          reasonLabel: gate.reasonLabel,
+          busyTabCount: gate.busyTabCount
+        };
+        await chrome.storage.local.set({ pendingReload });
+        return {
+          message: `v${marker.version} の更新待機中（${gate.reasonLabel}・アイドル時に自動適用）`,
+          deferred: true,
+          pendingReload
+        };
+      }
+    }
+
+    await chrome.storage.local.remove("pendingReload");
     await chrome.storage.local.set({
       lastReload: { version: marker.version, at: Date.now() }
     });
@@ -394,7 +490,7 @@ async function checkLocalBuild() {
 }
 
 async function activateOpenTabs() {
-  await chrome.storage.local.remove("reloadHandoff");
+  await chrome.storage.local.remove(["reloadHandoff", "pendingReload"]);
   const tabs = await queryGeminiAppTabs();
   const outcomes = await Promise.allSettled(tabs.map(async (tab) => {
     await injectPageBridgeIntoTab(tab.id);
@@ -425,28 +521,44 @@ async function activateOpenTabs() {
   });
 }
 
+async function recoverTurboAfterLifecycle({ triggerReason = "installed" } = {}) {
+  const config = await getAutoApprovalConfig();
+  await syncWatchedEnvironment(config, { deliveryType: "heartbeat" });
+  if (config.masterPaused || patrolRuntime.circuitBreaker.blocked) return;
+  const hasActiveTurbo = config.targets.some((target) => target.mode === "turbo" || target.watching === true);
+  if (hasActiveTurbo && config.watchStrategy !== "multi-tab") {
+    schedulePatrolTick(450);
+  }
+}
+
 chrome.runtime.onInstalled.addListener(async () => {
-  const result = await Promise.allSettled([
+  const phase1 = await Promise.allSettled([
     ensureMainWorldPageBridgeRegistered(),
     initializeAgyOnInstalled(),
     chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }),
-    activateOpenTabs(),
-    getAutoApprovalConfig().then((config) => syncWatchedEnvironment(config)),
+    activateOpenTabs()
+  ]);
+  for (const item of phase1) {
+    if (item.status === "rejected") console.error(item.reason);
+  }
+  const phase2 = await Promise.allSettled([
+    recoverTurboAfterLifecycle({ triggerReason: "installed" }),
     handlePostReloadSmoothLoopAutoBoot()
   ]);
-  for (const item of result) {
+  for (const item of phase2) {
     if (item.status === "rejected") console.error(item.reason);
   }
 });
 
 chrome.runtime.onStartup.addListener(() => {
   void initializeAgyOnStartup();
+  void recoverTurboAfterLifecycle({ triggerReason: "startup" }).catch(console.error);
   void ensureSmoothLoopHydrated().then(() => syncSmoothLoopPeriodicAlarm()).catch(() => {});
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === reloadAlarm) {
-    void developerState().then(({ enabled }) => enabled && checkLocalBuild()).catch(console.error);
+    void developerState().then(({ enabled }) => enabled && checkLocalBuild({ force: false })).catch(console.error);
     return;
   }
   if (alarm.name === watchHeartbeatAlarm) {
@@ -473,7 +585,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       await reconcileAlarm();
       return await developerState();
     }
-    if (message.type === "check-now") return await checkLocalBuild();
+    if (message.type === "check-now") return await checkLocalBuild({ force: true });
     return { error: "未対応の操作です。" };
   };
   void run().then(respond, (error) => respond({ error: error.message }));
@@ -2969,17 +3081,17 @@ function trimProcessedRecords(records) {
   return Object.fromEntries(entries.slice(entries.length - maxProcessedRecords));
 }
 
-async function syncWatchedEnvironment(config) {
+async function syncWatchedEnvironment(config, { deliveryType = "config" } = {}) {
   await Promise.allSettled([
     reconcileWatchHeartbeatAlarm(config),
     reconcileWatchedTabsAndGroups(config),
-    broadcastAutoApprovalConfig(config)
+    broadcastAutoApprovalConfig(config, deliveryType)
   ]);
 }
 
-async function broadcastAutoApprovalConfig(config) {
+async function broadcastAutoApprovalConfig(config, type = "config") {
   const tabs = await queryGeminiTasks();
-  await Promise.allSettled(tabs.map((tab) => deliverAutoApprovalToTab(tab, config, "config")));
+  await Promise.allSettled(tabs.map((tab) => deliverAutoApprovalToTab(tab, config, type)));
 }
 
 function enqueueClaim(fn) {
