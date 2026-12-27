@@ -1,13 +1,13 @@
 {
-  "version": "4.19.13",
+  "version": "4.19.14",
   "files": {
-    "manifest.json": "6e631a4747f5041f7864f10fa7f8f82cd339f125615f80f9a91f60903065d63e",
-    "background.js": "d1d3d19f4a1091687f082eee83170a159dd677807a307aa332c3ff9e15c8ba01",
+    "manifest.json": "a2fac4e577347b7bda6b90c7454be1fd6308716384e43384c18161e0dbbfd26b",
+    "background.js": "7e5c16d3b5493bb87967174206c5049c46f2519c8962ab3fa778b957075124f2",
     "page-bridge.js": "5fa65791dbefb3f55141aba216c4e32baefb36c21ac8dde64351c470611062ea",
     "content.js": "c46a13e171c25889431d5810c4ccf2e52ed8202b4c9bdce41ba6e8afc8bb97e7",
     "popup.html": "c19fa8bd2533abc082bffa584f0c57061f2a813843c5adb96e6f42b53f410062",
     "popup.css": "b498ca5b95fb90c99c2d5bc9801b8be9a225e20cc3f4b1d78ee76933110fc226",
-    "popup.js": "401d63308c5ce0284e90517a927d8ab8cc6b04cb6694f55b009b0df2ce505767",
+    "popup.js": "75ba68492b211a95f4b658269bc1f0f2b9b270dd2d432bc720ed92ee6ae447f7",
     "storage/text-search-utils.mjs": "fb8e55d9a3fc5a1093aeafe0dff41213dd772fcb76a9cc5212bf76eec5a3b024",
     "storage/project-utils.mjs": "1d7b781672112569918760c9e8c347329c504c36514095a8fed081b34dd8b6e6",
     "storage/usage-meter-utils.mjs": "0a0bf2c090831ea2821b6d7a4f5c61f088a3d1d863c3771b72aa58fd75746a28",

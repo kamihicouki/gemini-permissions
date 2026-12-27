@@ -328,7 +328,7 @@ async function developerAction(type, details = {}) {
 }
 
 function isWarnBuildMessage(text) {
-  return typeof text === "string" && /権限が増える|保留|エラー|できません/.test(text);
+  return typeof text === "string" && /権限が増える|保留|更新待機中|エラー|できません/.test(text);
 }
 
 function setUsageMeterPopoverOpen(open) {
@@ -381,9 +381,12 @@ function renderBuild(state, customMessage) {
   devVersionChev.hidden = false;
   autoReload.setAttribute("aria-checked", String(devUiState.enabled));
 
-  const defaultSummary = effective?.lastActivated?.version === ver
-    ? `稼働バージョン v${ver} · Gemini タブ ${effective.lastActivated.verifiedTabs} 件で稼働確認`
-    : `稼働バージョン v${ver}（自動更新 ${devUiState.enabled ? "ON" : "OFF"}）`;
+  const pending = effective?.pendingReload;
+  const defaultSummary = pending?.version
+    ? `v${pending.version} の更新待機中（${pending.reasonLabel || "アイドル時に自動適用"}）`
+    : effective?.lastActivated?.version === ver
+      ? `稼働バージョン v${ver} · Gemini タブ ${effective.lastActivated.verifiedTabs} 件で稼働確認`
+      : `稼働バージョン v${ver}（自動更新 ${devUiState.enabled ? "ON" : "OFF"}）`;
   const msg = devUiState.customMessage || defaultSummary;
   const warn = isWarnBuildMessage(msg);
 
@@ -398,7 +401,11 @@ function renderBuild(state, customMessage) {
 devVersionPill.addEventListener("click", (event) => {
   event.stopPropagation();
   if (!devUiState.available) return;
-  setDevPopoverOpen(!devUiState.popoverOpen);
+  const nextOpen = !devUiState.popoverOpen;
+  setDevPopoverOpen(nextOpen);
+  if (nextOpen) {
+    void developerAction("status").then((s) => renderBuild(s, "")).catch(() => {});
+  }
 });
 
 devPopover.addEventListener("click", (event) => {
