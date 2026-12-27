@@ -138,6 +138,7 @@
     const shouldPoll = isTargetConversation();
     if (shouldPoll && fallbackScanInterval === undefined) {
       fallbackScanInterval = setInterval(() => {
+        if (Date.now() < inFlightSpaNavUntil) return;
         if (location.href !== lastObservedHref) {
           onUrlChanged();
           return;
@@ -3637,6 +3638,9 @@
       if (node.closest("[role='menu'], [data-test-id*='notebook' i], [class*='notebook-list' i], [class*='notebooks-section' i]")) continue;
       const { id, absUrl } = extractConversationIdFromSidebarNode(node);
       if (!id || !absUrl || seen.has(id)) continue;
+      if (node.tagName === "A" || !sidebarLinkElementCache.has(id)) {
+        sidebarLinkElementCache.set(id, node);
+      }
       const row = getSidebarRowContainer(node, id);
       const rawTitle = extractCleanTextFromSidebarLink(node, row);
       if (!rawTitle) continue;
@@ -3733,6 +3737,7 @@
     }
     observedMainRoot = mainRoot;
     conversationContentObserver = new MutationObserver(() => {
+      if (Date.now() < inFlightSpaNavUntil) return;
       if (location.href !== lastObservedHref) {
         onUrlChanged();
         return;
@@ -4424,7 +4429,7 @@
         try { navApi.addEventListener("currententrychange", onNavChange); } catch {}
       }
       queueMicrotask(check);
-      for (const stepMs of [4, 14, 32, 65, 110]) {
+      for (const stepMs of [4, 14, 32, 65, 110, 190]) {
         if (stepMs < maxWaitMs) timers.push(setTimeout(check, stepMs));
       }
       timers.push(setTimeout(() => done(extractConversationId(location.href) === cid), Math.max(20, maxWaitMs)));
@@ -4447,7 +4452,7 @@
     }
 
     bypassSidebarInterceptUntil = Date.now() + 1200;
-    inFlightSpaNavUntil = Date.now() + 360;
+    inFlightSpaNavUntil = Date.now() + 420;
     const targetPath = buildAccountAwareAppPath(cid, targetUrl);
     const spaBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || "";
 
@@ -4461,7 +4466,7 @@
           const inner = directNode.querySelector("a[href], [role='link'], [role='button'], .conversation-title, [data-test-id*='title']");
           if (inner && inner !== directNode) dispatchFastSpaClick(inner);
         }
-        const matched = extractConversationId(location.href) === cid ? true : await waitForConversationUrlMatch(cid, 180);
+        const matched = extractConversationId(location.href) === cid ? true : await waitForConversationUrlMatch(cid, replaceHistory ? 320 : 260);
         if (matched) {
           const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
           const structureSnap = probeContentLiveStructure(directNode);

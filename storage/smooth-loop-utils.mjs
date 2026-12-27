@@ -20,7 +20,7 @@ export const SMOOTH_LOOP_DEFAULTS = Object.freeze({
   maxStoredSamples: 160,
   targetTier1Rate: 0.8,
   targetP50SwitchMs: 120,
-  targetP95SwitchMs: 320
+  targetP95SwitchMs: 420
 });
 
 const VALID_METHODS = new Set([
