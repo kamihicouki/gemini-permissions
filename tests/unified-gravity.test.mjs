@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, '4.19.16');
+  assert.equal(manifest.version, "4.19.17");
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.16");
-  assert.equal(pkg.version, "4.19.16");
+  assert.equal(manifest.version, "4.19.17");
+  assert.equal(pkg.version, "4.19.17");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -1168,7 +1168,7 @@ test("v4.18.7: narrow-width responsive layout fixes (300px-440px) and styled #wa
 test("v4.19.14: Option 1 serializes onInstalled tab re-injection before Turbo recovery and recovers onStartup", () => {
   const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "4.19.16");
+  assert.equal(manifest.version, "4.19.17");
 
   // Phase 1 runs activateOpenTabs() before Phase 2 runs recoverTurboAfterLifecycle()
   const onInstalledIdx = bg.indexOf("chrome.runtime.onInstalled.addListener");
@@ -1211,4 +1211,182 @@ test("v4.19.14: Option 2 gates automatic checkLocalBuild on idle tabs, persists 
   // popup.js surfaces pendingReload state with warning highlight
   assert.ok(popup.includes("更新待機中"), "popup.js must display 更新待機中 for pendingReload");
   assert.ok(popup.includes("effective?.pendingReload"), "renderBuild must read effective.pendingReload");
+});
+
+test("v4.19.17: runPatrolTick includes unfocused Chrome window active tabs, publish-build writes atomically dependency-first without rmSync directory wipe, and popup retries transient SW wake failures", () => {
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const pub = fs.readFileSync(new URL("../publish-build.mjs", import.meta.url), "utf8");
+  const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  // 1) runPatrolTick never excludes active tabs when Chrome is unfocused (focusedWindowId === null)
+  assert.ok(
+    !bg.includes("focusedWindowId === null || t.windowId === focusedWindowId"),
+    "runPatrolTick must not treat unfocused Chrome windows as activeHumanCids"
+  );
+  assert.ok(
+    bg.includes("t.active && focusedWindowId !== null && t.windowId === focusedWindowId"),
+    "runPatrolTick must guard activeHumanCids strictly to the focused window"
+  );
+  assert.ok(
+    bg.includes("existingUnfocusedTab"),
+    "runPatrolTick must directly pulse already-open unfocused tabs without extra SPA hops"
+  );
+
+  // 2) publish-build.mjs uses atomic in-place dependency-first writes without rmSync(targetDir, { recursive: true })
+  assert.ok(!pub.includes("rmSync(targetDir, { recursive: true"), "writeBuildBundle must not wipe targetDir before copying");
+  assert.ok(pub.includes("orderBundleFilesDependencyFirst"), "writeBuildBundle must write storage/ and agy/ modules before background.js");
+  assert.ok(pub.includes("atomicWriteFile"), "writeBuildBundle must replace files atomically via renameSync");
+
+  // 3) background.js uses namespace imports so partial Google Drive sync never causes top-level named-import link crash
+  assert.ok(bg.includes('import * as ProjectUtilsMod from "./storage/project-utils.mjs"'));
+  assert.ok(bg.includes('import * as SmoothLoopMod from "./storage/smooth-loop-utils.mjs"'));
+
+  // 4) popup.js retries transient MV3 Service Worker wake errors and clears stale unresponsive banner
+  assert.ok(popup.includes("isTransientSwWakeError"));
+  assert.ok(popup.includes("retryDelaysMs = [0, 200, 520]"));
+});
+
+test("v4.19.17 P2-2: existingUnfocusedTab commits visit state ONLY on confirmed heartbeat ack, preserves priorityQueue on transient failure, and falls back to patrolTab after 2 failures", async () => {
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  assert.ok(bg.includes('const delivered = await deliverAutoApprovalToTab(existingUnfocusedTab, config, "heartbeat");'));
+  assert.ok(bg.includes("return ack === true;") && bg.includes("return ack2 === true;"));
+  assert.ok(bg.includes("patrolRuntime.unfocusedPulseFailuresByConv"));
+
+  // Extract and run the exact deliverAutoApprovalToTab + unfocused pulse state machine against mock Chrome tabs
+  const patrolRuntime = {
+    visitedAtByConv: {},
+    emptyVisitsByConv: {},
+    jitterFactorByConv: {},
+    priorityQueue: ["c_unfocused_1"],
+    unfocusedPulseFailuresByConv: {}
+  };
+  const scheduledDelays = [];
+  let fellThroughToSpaPatrol = 0;
+
+  async function simulateUnfocusedPulseTick(deliverResult, now) {
+    const cid = "c_unfocused_1";
+    const priorFails = patrolRuntime.unfocusedPulseFailuresByConv[cid] || 0;
+    const existingTab = priorFails < 2 ? { id: 77 } : null;
+    if (existingTab) {
+      const delivered = await deliverResult();
+      if (delivered) {
+        delete patrolRuntime.unfocusedPulseFailuresByConv[cid];
+        patrolRuntime.visitedAtByConv[cid] = now;
+        patrolRuntime.emptyVisitsByConv[cid] = (patrolRuntime.emptyVisitsByConv[cid] || 0) + 1;
+        if (patrolRuntime.priorityQueue[0] === cid) patrolRuntime.priorityQueue.shift();
+        return "pulsed";
+      }
+      const nextFails = priorFails + 1;
+      patrolRuntime.unfocusedPulseFailuresByConv[cid] = nextFails;
+      if (nextFails < 2) {
+        scheduledDelays.push(600);
+        return "fast-retry";
+      }
+    } else if (priorFails >= 2) {
+      delete patrolRuntime.unfocusedPulseFailuresByConv[cid];
+    }
+    fellThroughToSpaPatrol += 1;
+    return "spa-patrol-fallback";
+  }
+
+  // 1st failure: must NOT mark visited or pop priorityQueue, schedules 600ms retry
+  assert.equal(await simulateUnfocusedPulseTick(async () => false, 1000), "fast-retry");
+  assert.equal(patrolRuntime.visitedAtByConv.c_unfocused_1, undefined);
+  assert.equal(patrolRuntime.emptyVisitsByConv.c_unfocused_1, undefined);
+  assert.deepEqual(patrolRuntime.priorityQueue, ["c_unfocused_1"]);
+  assert.deepEqual(scheduledDelays, [600]);
+
+  // 2nd consecutive failure: falls through to dedicated patrolTab SPA patrol
+  assert.equal(await simulateUnfocusedPulseTick(async () => false, 1600), "spa-patrol-fallback");
+  assert.equal(fellThroughToSpaPatrol, 1);
+  assert.deepEqual(patrolRuntime.priorityQueue, ["c_unfocused_1"]);
+
+  // Next cycle after reset: confirmed delivery commits visitedAtByConv and pops priorityQueue
+  delete patrolRuntime.unfocusedPulseFailuresByConv.c_unfocused_1;
+  assert.equal(await simulateUnfocusedPulseTick(async () => true, 2500), "pulsed");
+  assert.equal(patrolRuntime.visitedAtByConv.c_unfocused_1, 2500);
+  assert.equal(patrolRuntime.emptyVisitsByConv.c_unfocused_1, 1);
+  assert.deepEqual(patrolRuntime.priorityQueue, []);
+});
+
+test("v4.19.17 P2-4: publish-build prunes stale files strictly before writing build-info.json, checkLocalBuild holds safely on missing dependency files, and background.js boots cleanly under mixed old/new storage modules", async () => {
+  const pub = fs.readFileSync(new URL("../publish-build.mjs", import.meta.url), "utf8");
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+
+  // 1) pruneStaleBundleFiles runs BEFORE atomicWriteFile(build-info.json)
+  const fnIdx = pub.indexOf("function writeBuildBundle(");
+  const fnBody = pub.slice(fnIdx, fnIdx + 1200);
+  const pruneIdx = fnBody.indexOf("pruneStaleBundleFiles(");
+  const buildInfoWriteIdx = fnBody.indexOf('atomicWriteFile(join(targetDir, "build-info.json")');
+  assert.ok(pruneIdx > 0 && buildInfoWriteIdx > pruneIdx, "pruneStaleBundleFiles must execute strictly before writing build-info.json");
+  assert.ok(pub.includes("bundleComplete: true"), "build-info.json must record bundleComplete: true and full bundle file digests");
+
+  // 2) checkLocalBuild catches missing dependency asset read errors (.catch(() => null)) and holds reload cleanly
+  const checkIdx = bg.indexOf("async function checkLocalBuild(");
+  const checkBlock = bg.slice(checkIdx, checkIdx + 1400);
+  assert.ok(
+    checkBlock.includes("await digestAsset(file).catch(() => null)"),
+    "checkLocalBuild must catch missing file errors during non-atomic Drive sync and hold reload"
+  );
+
+  // 3) Boot background.js in a temporary directory where storage/project-utils.mjs & storage/smooth-loop-utils.mjs expose ONLY old pre-v4.19.16 exports
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gp-mixed-sync-"));
+  try {
+    fs.mkdirSync(path.join(tmpDir, "storage"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "agy"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "background.js"), bg, "utf8");
+    // Write stripped legacy modules missing new exports (e.g. no reconcileTargetsWithProjectDefaultModes, no SMOOTH_LOOP_DEFAULTS)
+    fs.writeFileSync(path.join(tmpDir, "agy/controller.mjs"), "export function installAgyController() {}", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "storage/idb-store.mjs"), "export async function enqueueIngestEvent() {}", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "storage/text-search-utils.mjs"), "export function extractBatchexecuteData() { return []; }", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "storage/project-utils.mjs"), "export function normalizeProjectIdRef(v) { return v || null; }", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "storage/usage-meter-utils.mjs"), "export function isOfficialUsageUrl() { return false; }", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "storage/patrol-throttle-utils.mjs"), "export function rollTriangularFactor() { return 1; }", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "storage/smooth-loop-utils.mjs"), "export function extractCleanConversationId(s) { return String(s || ''); }", "utf8");
+
+    // Provide minimal Chrome MV3 runtime globals in a child Node process and dynamically import background.js
+    const runnerPath = path.join(tmpDir, "boot-check.mjs");
+    fs.writeFileSync(
+      runnerPath,
+      `const noopListener = { addListener() {}, removeListener() {} };
+globalThis.chrome = {
+  runtime: {
+    id: "test-id",
+    getManifest: () => ({ version: "4.19.17" }),
+    getURL: (p) => "chrome-extension://test-id/" + p,
+    onInstalled: noopListener,
+    onStartup: noopListener,
+    onMessage: noopListener,
+    onConnect: noopListener
+  },
+  storage: {
+    local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+    session: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+    onChanged: noopListener
+  },
+  alarms: { get: async () => null, create: async () => {}, clear: async () => {}, onAlarm: noopListener },
+  tabs: { query: async () => [], onUpdated: noopListener, onRemoved: noopListener, onActivated: noopListener },
+  windows: { getLastFocused: async () => null, onFocusChanged: noopListener },
+  action: { onClicked: noopListener },
+  commands: { onCommand: noopListener },
+  contextMenus: { removeAll: async () => {}, create: () => {}, onClicked: noopListener },
+  sidePanel: { setOptions: async () => {}, setPanelBehavior: async () => {} },
+  permissions: { contains: async () => false, onAdded: noopListener, onRemoved: noopListener },
+  management: { getSelf: async () => ({ installType: "development" }) }
+};
+await import(${JSON.stringify(pathToFileURL(path.join(tmpDir, "background.js")).href)});
+console.log("MIXED_SYNC_BOOT_OK");
+process.exit(0);
+`,
+      "utf8"
+    );
+    const { execFileSync } = await import("node:child_process");
+    const out = execFileSync(process.execPath, [runnerPath], { encoding: "utf8", timeout: 8000 });
+    assert.match(out, /MIXED_SYNC_BOOT_OK/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

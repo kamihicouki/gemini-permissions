@@ -1,15 +1,16 @@
 {
-  "version": "4.19.16",
+  "version": "4.19.17",
+  "bundleComplete": true,
   "files": {
-    "manifest.json": "afc835af10d4be1ccb9cb6bce6253d8244a108e494081dd5b20e36a21a657644",
-    "background.js": "ea9ef0df92a99e3e660f26c8e6d4d12e50e0a2a63c886ea0503c3d14f82101b5",
+    "manifest.json": "cf768886a92afb14e850b8650ed1e0991f32ea4c1639281c7a4afb82671a5dcf",
+    "background.js": "bfa1df04d9c8e585673bdf2bf514db15d67576b5ad1fb35cf46276d25493c151",
     "page-bridge.js": "5fa65791dbefb3f55141aba216c4e32baefb36c21ac8dde64351c470611062ea",
-    "content.js": "f40dccca41881681c9ef14827a07f46e4271bd576cd3f95681d2762a48bb9e0f",
-    "popup.html": "c19fa8bd2533abc082bffa584f0c57061f2a813843c5adb96e6f42b53f410062",
+    "content.js": "88dc3f89eb4f3ada5f287faa67fa5f8f5f5f4c4b465f3485e101661c83ed0613",
+    "popup.html": "ef21e690f79b9120f67e09aa7b65eac33c3f09c7540481d2f65d86754cd9a86b",
     "popup.css": "b498ca5b95fb90c99c2d5bc9801b8be9a225e20cc3f4b1d78ee76933110fc226",
-    "popup.js": "75ba68492b211a95f4b658269bc1f0f2b9b270dd2d432bc720ed92ee6ae447f7",
+    "popup.js": "d72e0e6c04efa83859713513dc57f7a85f8eec8c8b32fc94c9a245c7ee6e8caf",
     "storage/text-search-utils.mjs": "fb8e55d9a3fc5a1093aeafe0dff41213dd772fcb76a9cc5212bf76eec5a3b024",
-    "storage/project-utils.mjs": "1d7b781672112569918760c9e8c347329c504c36514095a8fed081b34dd8b6e6",
+    "storage/project-utils.mjs": "0037ec4ddfd9ed1cb01114576f063038a9c43f0da09656bfd012c6ad4af41abb",
     "storage/usage-meter-utils.mjs": "0a0bf2c090831ea2821b6d7a4f5c61f088a3d1d863c3771b72aa58fd75746a28",
     "storage/patrol-throttle-utils.mjs": "f129175887646b40e47c7026c292dfd47034b11358547c43a9ae06cc2bd022bd",
     "storage/smooth-loop-utils.mjs": "3fadad0cdd5b0b1ad8df2c3cc30fd9a6d8965da08170c641fd84c89d68aaa907",
@@ -33,6 +34,10 @@
     "vendor/readability.js": "34dcab3d0832d0019f02990eed6b6124e029e8c32b9f0c6f2550544ff8dff174",
     "vendor/turndown.js": "f46330e27d6009ecc3b001237e735cf58293772d2a465436a61de6f536b59a81",
     "vendor/sqlite/sqlite3.mjs": "95029f9310456109eb7bc51e62ff1321ec712b35cd992b5322d0f543e978edd9",
-    "vendor/sqlite/sqlite3.wasm": "179b9ead9276152427a51ff88a9e670fb35a13ff432713f9fdf0a4788ecdb3b5"
+    "vendor/sqlite/sqlite3.wasm": "179b9ead9276152427a51ff88a9e670fb35a13ff432713f9fdf0a4788ecdb3b5",
+    "vendor/README.md": "90efa09af9aa29fa014a2d02e7d90e3233bab957d8ab63b8b472598bf1405226",
+    "vendor/readability.LICENSE.md": "a5b1e8181751ce05b85b7bfaa832b785e87086250a5148e679d17ca9bdcfa958",
+    "vendor/turndown.LICENSE": "a055e3a15db4b4cbb5af381230eba085603126d7d5d8c4dae45ee85b877a9729",
+    "vendor/sqlite/LICENSE.md": "0e477752267338eb6349017ec47b3caaad78323df6a31f165b46a95d20b9811e"
   }
 }
