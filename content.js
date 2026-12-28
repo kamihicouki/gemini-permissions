@@ -4403,11 +4403,12 @@
     return true;
   }
 
-  // v4.19.8: Event-driven Navigation API (currententrychange) waiter eliminates polling lag and premature Lane 2 duplicate clicks
+  // v4.19.16: Event-driven Navigation API (navigate + currententrychange) + foreground rAF + fine-grained fallback timers
   function waitForConversationUrlMatch(cid, maxWaitMs = 180) {
     if (extractConversationId(location.href) === cid) return Promise.resolve(true);
     return new Promise((resolve) => {
       let settled = false;
+      let rafId = 0;
       const timers = [];
       const navApi = typeof window.navigation === "object" && window.navigation && typeof window.navigation.addEventListener === "function"
         ? window.navigation
@@ -4416,8 +4417,13 @@
         if (settled) return;
         settled = true;
         for (const tid of timers) clearTimeout(tid);
+        if (rafId && typeof cancelAnimationFrame === "function") {
+          try { cancelAnimationFrame(rafId); } catch {}
+          rafId = 0;
+        }
         if (navApi) {
           try { navApi.removeEventListener("currententrychange", onNavChange); } catch {}
+          try { navApi.removeEventListener("navigate", onNavigate); } catch {}
         }
         resolve(matched);
       };
@@ -4425,11 +4431,28 @@
         if (extractConversationId(location.href) === cid) done(true);
       };
       const onNavChange = () => check();
+      const onNavigate = (ev) => {
+        if (ev?.destination?.url && extractConversationId(ev.destination.url) === cid) {
+          queueMicrotask(check);
+        }
+        check();
+      };
       if (navApi) {
         try { navApi.addEventListener("currententrychange", onNavChange); } catch {}
+        try { navApi.addEventListener("navigate", onNavigate); } catch {}
       }
+      const tickRaf = () => {
+        if (settled) return;
+        check();
+        if (!settled && document.visibilityState === "visible" && typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(tickRaf);
+        }
+      };
       queueMicrotask(check);
-      for (const stepMs of [4, 14, 32, 65, 110, 190]) {
+      if (document.visibilityState === "visible" && typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(tickRaf);
+      }
+      for (const stepMs of [4, 12, 22, 36, 54, 76, 100, 128, 160, 200]) {
         if (stepMs < maxWaitMs) timers.push(setTimeout(check, stepMs));
       }
       timers.push(setTimeout(() => done(extractConversationId(location.href) === cid), Math.max(20, maxWaitMs)));
@@ -4474,7 +4497,7 @@
           setTimeout(() => {
             inFlightSpaNavUntil = 0;
             onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: true });
-          }, 0);
+          }, 32);
           return {
             ok: true,
             method: "spa-link",

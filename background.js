@@ -2342,23 +2342,31 @@ function scheduleGuardedAutoLoopCheck(delayMs = 2400, triggerSource = "auto") {
   }, Math.max(400, delayMs));
 }
 
+let guardedAutoPreCheckInFlight = false;
+
 async function maybeRunGuardedAutoSmoothDispatch({ triggerSource = "auto" } = {}) {
-  if (guardedAutoDispatchInFlight) return;
-  await ensureSmoothLoopHydrated();
-  if (smoothLoopConfig.mode !== "auto" || !smoothLoopConfig.targetConvId) return;
-  const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion, smoothLoopConfig);
-  const preGate = evaluateGuardedAutoGate({
-    config: smoothLoopConfig,
-    summary,
-    runtimeState: smoothLoopRuntime,
-    activeStreamingOnTarget: false,
-    now: Date.now()
-  });
-  if (!preGate.allowed) return;
-  await dispatchSmoothLoopReport({
-    autoSend: smoothLoopConfig.autoSendEnabled !== false,
-    triggerSource
-  });
+  if (guardedAutoDispatchInFlight || guardedAutoPreCheckInFlight) return;
+  guardedAutoPreCheckInFlight = true;
+  try {
+    await ensureSmoothLoopHydrated();
+    if (guardedAutoDispatchInFlight) return;
+    if (smoothLoopConfig.mode !== "auto" || !smoothLoopConfig.targetConvId) return;
+    const summary = summarizeSmoothTelemetry(smoothTelemetrySamples, installedVersion, smoothLoopConfig);
+    const preGate = evaluateGuardedAutoGate({
+      config: smoothLoopConfig,
+      summary,
+      runtimeState: smoothLoopRuntime,
+      activeStreamingOnTarget: false,
+      now: Date.now()
+    });
+    if (!preGate.allowed) return;
+    await dispatchSmoothLoopReport({
+      autoSend: smoothLoopConfig.autoSendEnabled !== false,
+      triggerSource
+    });
+  } finally {
+    guardedAutoPreCheckInFlight = false;
+  }
 }
 
 async function waitForTabLoadComplete(tabId, timeoutMs = 6000) {

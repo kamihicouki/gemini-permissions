@@ -460,10 +460,11 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "", config = 
     ) {
       triggers.push("off_dom_router_fallback");
     }
-    // v4.19.13: With <10 samples, p95 equals p100 (single cold click max); require >=10 samples for standard p95 threshold or >2x extreme outlier
+    // v4.19.13/v4.19.16: With <10 samples, add a +15ms P50 small-sample variance guard and 2x P95 cold-click guard
+    const effectiveP50Limit = evalMetrics.sampleCount >= 10 ? targetP50Ms : (targetP50Ms + 15);
     const effectiveP95Limit = evalMetrics.sampleCount >= 10 ? targetP95Ms : (targetP95Ms * 2);
     if (
-      (evalMetrics.p50SwitchMs !== null && evalMetrics.p50SwitchMs > targetP50Ms) ||
+      (evalMetrics.p50SwitchMs !== null && evalMetrics.p50SwitchMs > effectiveP50Limit) ||
       (evalMetrics.p95SwitchMs !== null && evalMetrics.p95SwitchMs > effectiveP95Limit)
     ) {
       triggers.push("switch_latency_high");
