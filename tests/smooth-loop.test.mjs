@@ -552,8 +552,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.15");
-  assert.equal(pkg.version, "4.19.15");
+  assert.equal(manifest.version, "4.19.16");
+  assert.equal(pkg.version, "4.19.16");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -1483,7 +1483,7 @@ test("v4.19.6: O(1) direct CSS sidebar lookup & deferred onUrlChanged avoid 881-
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.15" }),
+        getManifest: () => ({ version: "4.19.16" }),
         sendMessage: async () => ({ ok: true }),
         onMessage: { addListener: (fn) => { onMessageListener = fn; } }
       },
@@ -1652,7 +1652,7 @@ test("v4.19.7: rescues background-tab content-visibility:auto buttons, skips sid
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.15" }),
+        getManifest: () => ({ version: "4.19.16" }),
         sendMessage: async (msg) => {
           if (msg?.type === "claim") return { granted: true };
           return { ok: true };
@@ -1793,7 +1793,7 @@ test("v4.19.8: waitForConversationUrlMatch resolves immediately on Navigation AP
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.15" }),
+        getManifest: () => ({ version: "4.19.16" }),
         sendMessage: async () => ({ ok: true }),
         onMessage: { addListener: (fn) => { onMessageListener = fn; } }
       },
@@ -1834,7 +1834,7 @@ test("v4.19.8: autonomous loop runs in background tabs (hidden composer/send res
   for (let i = 0; i < 4; i++) {
     patrolSamples = appendTransitionSample(patrolSamples, {
       navId: `bg_patrol_${i}`,
-      version: "4.19.15",
+      version: "4.19.16",
       source: "patrol",
       method: "spa-link",
       inSidebarDom: true,
@@ -1842,9 +1842,9 @@ test("v4.19.8: autonomous loop runs in background tabs (hidden composer/send res
       routerSwitchMs: 185,
       totalSwitchMs: 187,
       domSchema: "a[href*=/app/][jslog*=c_]"
-    }, "4.19.15");
+    }, "4.19.16");
   }
-  const bgSummary = summarizeSmoothTelemetry(patrolSamples, "4.19.15", { stopTargetP50Ms: 120 });
+  const bgSummary = summarizeSmoothTelemetry(patrolSamples, "4.19.16", { stopTargetP50Ms: 120 });
   assert.equal(bgSummary.sampleCount, 0);
   assert.equal(bgSummary.patrolSampleCount, 4);
   assert.equal(bgSummary.patrolFallbackEvaluated, true);
@@ -1977,7 +1977,7 @@ test("v4.19.8: autonomous loop runs in background tabs (hidden composer/send res
     chrome: {
       runtime: {
         id: "test-ext-id",
-        getManifest: () => ({ version: "4.19.15" }),
+        getManifest: () => ({ version: "4.19.16" }),
         onMessage: { addListener: (fn) => { onMessageListener = fn; } },
         sendMessage: async () => ({ ok: true })
       },
@@ -2110,7 +2110,7 @@ test("v4.19.9: patrol & human SPA navigation re-inject content.js on post-reload
     chrome: {
       runtime: {
         id: "test-ext",
-        getManifest: () => ({ version: "4.19.15" }),
+        getManifest: () => ({ version: "4.19.16" }),
         onMessage: { addListener: (fn) => { onMessageListener = fn; } },
         sendMessage: async () => ({ ok: true })
       },
@@ -2145,7 +2145,7 @@ test("v4.19.9: patrol & human SPA navigation re-inject content.js on post-reload
   for (let i = 0; i < 4; i++) {
     samples = appendTransitionSample(samples, {
       navId: `p_${i}`,
-      version: "4.19.15",
+      version: "4.19.16",
       source: "patrol",
       method: i === 0 ? "tabs-update-reload" : "spa-link",
       fullReload: i === 0,
@@ -2154,9 +2154,9 @@ test("v4.19.9: patrol & human SPA navigation re-inject content.js on post-reload
       routerSwitchMs: i === 0 ? 420 : 35,
       totalSwitchMs: i === 0 ? 422 : 37,
       domSchema: "a[href*=/app/][jslog*=c_]"
-    }, "4.19.15");
+    }, "4.19.16");
   }
-  const summary = summarizeSmoothTelemetry(samples, "4.19.15", { stopTargetP50Ms: 120 });
+  const summary = summarizeSmoothTelemetry(samples, "4.19.16", { stopTargetP50Ms: 120 });
   assert.equal(summary.patrolFallbackEvaluated, true);
   assert.equal(summary.patrolFullReloadCount, 1);
   assert.equal(summary.patrolP50SwitchMs, 37);
@@ -2189,7 +2189,7 @@ test("v4.19.10: patrol guards loading tabs, gives post-injection settle, sanitiz
   for (let i = 0; i < 44; i++) {
     samples = appendTransitionSample(samples, {
       navId: `cur_p_${i}`,
-      version: "4.19.15",
+      version: "4.19.16",
       source: "patrol",
       method: i === 0 ? "tabs-update-reload" : "spa-link",
       fullReload: i === 0,
@@ -2197,9 +2197,9 @@ test("v4.19.10: patrol guards loading tabs, gives post-injection settle, sanitiz
       ipcPrepMs: 1,
       routerSwitchMs: 39,
       totalSwitchMs: 40
-    }, "4.19.15", 80);
+    }, "4.19.16", 80);
   }
-  const summary = summarizeSmoothTelemetry(samples, "4.19.15", { stopTargetP50Ms: 120 });
+  const summary = summarizeSmoothTelemetry(samples, "4.19.16", { stopTargetP50Ms: 120 });
   assert.equal(summary.prevComparison.prevVersion, "4.19.9");
   assert.equal(summary.prevComparison.prevP50SwitchMs, 53);
   assert.equal(summary.patrolFullReloadCount, 1);
@@ -2245,16 +2245,16 @@ test("v4.19.12: page-bridge.js uses event-driven Navigation API currententrychan
   for (let i = 0; i < 80; i++) {
     samples = appendTransitionSample(samples, {
       navId: `cur_${i}`,
-      version: "4.19.15",
+      version: "4.19.16",
       source: "patrol",
       method: "spa-link",
       inSidebarDom: true,
       ipcPrepMs: 1,
       routerSwitchMs: 40,
       totalSwitchMs: 41
-    }, "4.19.15");
+    }, "4.19.16");
   }
-  const summary = summarizeSmoothTelemetry(samples, "4.19.15", { stopTargetP50Ms: 120 });
+  const summary = summarizeSmoothTelemetry(samples, "4.19.16", { stopTargetP50Ms: 120 });
   assert.equal(summary.patrolSampleCount, 80);
   assert.equal(summary.prevComparison?.prevVersion, "4.19.11");
 });
@@ -2285,31 +2285,31 @@ test("v4.19.13: suppresses mid-click MutationObserver onUrlChanged hijack, uses 
   for (let i = 0; i < 180; i++) {
     samples = appendTransitionSample(samples, {
       navId: `cur_p_${i}`,
-      version: "4.19.15",
+      version: "4.19.16",
       source: "patrol",
       method: "spa-link",
       inSidebarDom: true,
       ipcPrepMs: 1,
       routerSwitchMs: 44,
       totalSwitchMs: 45
-    }, "4.19.15");
+    }, "4.19.16");
   }
   // Add 5 human samples on v4.19.13 with P50=95ms (<= 120ms) and one cold first click of 389ms (< 2x 320ms)
   const curHumanTimes = [389, 98, 95, 92, 88];
   for (let i = 0; i < curHumanTimes.length; i++) {
     samples = appendTransitionSample(samples, {
       navId: `cur_h_${i}`,
-      version: "4.19.15",
+      version: "4.19.16",
       source: "human",
       method: "spa-link",
       inSidebarDom: true,
       ipcPrepMs: 1,
       routerSwitchMs: curHumanTimes[i] - 1,
       totalSwitchMs: curHumanTimes[i]
-    }, "4.19.15");
+    }, "4.19.16");
   }
 
-  const summary = summarizeSmoothTelemetry(samples, "4.19.15", { stopTargetP50Ms: 120 });
+  const summary = summarizeSmoothTelemetry(samples, "4.19.16", { stopTargetP50Ms: 120 });
   assert.equal(summary.prevComparison?.prevVersion, "4.19.12");
   assert.equal(summary.prevComparison?.prevSource, "human");
   assert.equal(summary.prevComparison?.prevP50SwitchMs, 109);
@@ -2351,4 +2351,38 @@ test("v4.19.15: guards conversationContentObserver & fallbackScanInterval during
     "Fast Lane 1 must allow 260ms human / 320ms patrol before Lane 2 fallback"
   );
   assert.ok(smoothUtils.includes("targetP95SwitchMs: 420"), "targetP95SwitchMs calibrated to 420ms");
+});
+
+
+test("v4.19.16: waitForConversationUrlMatch uses navigate+rAF+fine timers, guardedAutoPreCheckInFlight prevents duplicate dispatches, and <10-sample P50 variance guard works", () => {
+  const contentJs = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const bgJs = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+
+  assert.ok(contentJs.includes('navApi.addEventListener("navigate", onNavigate)'), "waiter must listen to navigation.navigate");
+  assert.ok(contentJs.includes("rafId = requestAnimationFrame(tickRaf)"), "waiter must use rAF on visible foreground tabs");
+  assert.ok(contentJs.includes("[4, 12, 22, 36, 54, 76, 100, 128, 160, 200]"), "waiter must use fine-grained timer steps");
+  assert.ok(bgJs.includes("let guardedAutoPreCheckInFlight = false;"), "background.js must lock pre-check to prevent duplicate dispatches");
+
+  // 9 samples at 129ms (P95 320ms) should not false-trigger switch_latency_high (<10 sample +15ms guard -> 135ms)
+  const samples = Array.from({ length: 9 }, (_, i) => ({
+    ts: Date.now() - (9 - i) * 5000,
+    version: "4.19.16",
+    source: "human",
+    method: "spa-link",
+    inSidebarDom: true,
+    fullReload: false,
+    totalSwitchMs: i === 8 ? 320 : 129,
+    routerSwitchMs: i === 8 ? 319 : 128,
+    ipcPrepMs: 1,
+    hydrationMs: 10,
+    surface: "app",
+    domSchema: "a[href*=/app/][jslog*=c_]"
+  }));
+  const summary9 = summarizeSmoothTelemetry(samples, "4.19.16", { stopTargetP50Ms: 120 });
+  assert.equal(summary9.triggers.includes("switch_latency_high"), false);
+
+  // 10 samples at 129ms DOES trigger switch_latency_high (strict 120ms threshold applies at >=10 samples)
+  const samples10 = [...samples, { ...samples[0], ts: Date.now() }];
+  const summary10 = summarizeSmoothTelemetry(samples10, "4.19.16", { stopTargetP50Ms: 120 });
+  assert.equal(summary10.triggers.includes("switch_latency_high"), true);
 });
