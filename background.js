@@ -1,47 +1,122 @@
-import {
-  initializeAgyOnInstalled,
-  initializeAgyOnStartup,
-  installAgyController
-} from "./agy/controller.mjs";
-import {
-  enqueueIngestEvent,
-  trimIngestQueueOverflow
-} from "./storage/idb-store.mjs";
-import { extractBatchexecuteData } from "./storage/text-search-utils.mjs";
-import {
-  normalizeProjectEntry,
-  normalizeProjectIdRef,
-  normalizeProjectsList
-} from "./storage/project-utils.mjs";
-import {
-  isOfficialUsageUrl,
-  parseOfficialUsageText,
-  normalizeUsageSnapshot,
-  computeUsagePaceMetrics
-} from "./storage/usage-meter-utils.mjs";
-import {
-  PATROL_BASE_TIMINGS,
-  applyTriangularJitter,
-  rollTriangularFactor,
-  computeRequiredPatrolCooldownMs,
-  evaluatePatrolRateBudget,
-  recordPatrolRateConsumption,
-  resolveGeminiProbeUrl,
-  classifyGeminiProbeOutcome
-} from "./storage/patrol-throttle-utils.mjs";
-import {
-  SMOOTH_LOOP_DEFAULTS,
-  SMOOTH_LOOP_MODES,
-  extractCleanConversationId,
-  normalizeSmoothTargetUrl,
-  normalizeSmoothLoopConfig,
-  appendTransitionSample,
-  attachHydrationToSample,
-  summarizeSmoothTelemetry,
-  getLocalDayKey,
-  evaluateGuardedAutoGate,
-  buildSmoothLoopReportPrompt
-} from "./storage/smooth-loop-utils.mjs";
+import * as AgyControllerMod from "./agy/controller.mjs";
+import * as IdbStoreMod from "./storage/idb-store.mjs";
+import * as TextSearchMod from "./storage/text-search-utils.mjs";
+import * as ProjectUtilsMod from "./storage/project-utils.mjs";
+import * as UsageMeterMod from "./storage/usage-meter-utils.mjs";
+import * as PatrolThrottleMod from "./storage/patrol-throttle-utils.mjs";
+import * as SmoothLoopMod from "./storage/smooth-loop-utils.mjs";
+
+const initializeAgyOnInstalled = typeof AgyControllerMod.initializeAgyOnInstalled === "function"
+  ? AgyControllerMod.initializeAgyOnInstalled : async () => {};
+const initializeAgyOnStartup = typeof AgyControllerMod.initializeAgyOnStartup === "function"
+  ? AgyControllerMod.initializeAgyOnStartup : async () => {};
+const installAgyController = typeof AgyControllerMod.installAgyController === "function"
+  ? AgyControllerMod.installAgyController : () => {};
+
+const enqueueIngestEvent = typeof IdbStoreMod.enqueueIngestEvent === "function"
+  ? IdbStoreMod.enqueueIngestEvent : async () => {};
+const trimIngestQueueOverflow = typeof IdbStoreMod.trimIngestQueueOverflow === "function"
+  ? IdbStoreMod.trimIngestQueueOverflow : async () => {};
+
+const extractBatchexecuteData = typeof TextSearchMod.extractBatchexecuteData === "function"
+  ? TextSearchMod.extractBatchexecuteData : () => [];
+
+const normalizeProjectEntry = typeof ProjectUtilsMod.normalizeProjectEntry === "function"
+  ? ProjectUtilsMod.normalizeProjectEntry
+  : (raw, index = 0) => {
+      if (!raw || typeof raw !== "object") return null;
+      const name = String(raw.name || "").trim();
+      if (!name) return null;
+      const clientRequestId = typeof raw.clientRequestId === "string" && raw.clientRequestId.trim()
+        ? raw.clientRequestId.trim().slice(0, 80)
+        : undefined;
+      return {
+        id: String(raw.id || `proj_${index}`),
+        name,
+        color: String(raw.color || "#059669"),
+        rules: Array.isArray(raw.rules) ? raw.rules : [],
+        defaultMode: raw.defaultMode === "turbo" || raw.defaultMode === "review" ? raw.defaultMode : "",
+        ...(clientRequestId ? { clientRequestId } : {})
+      };
+    };
+const normalizeProjectIdRef = typeof ProjectUtilsMod.normalizeProjectIdRef === "function"
+  ? ProjectUtilsMod.normalizeProjectIdRef
+  : (val) => (typeof val === "string" && val.trim() ? val.trim() : null);
+const normalizeProjectsList = typeof ProjectUtilsMod.normalizeProjectsList === "function"
+  ? ProjectUtilsMod.normalizeProjectsList
+  : (list) => (Array.isArray(list) ? list.map((p, i) => normalizeProjectEntry(p, i)).filter(Boolean) : []);
+
+const isOfficialUsageUrl = typeof UsageMeterMod.isOfficialUsageUrl === "function"
+  ? UsageMeterMod.isOfficialUsageUrl : (u) => /gemini\.google\.com\/(?:u\/\d+\/)?usage/i.test(String(u || ""));
+const parseOfficialUsageText = typeof UsageMeterMod.parseOfficialUsageText === "function"
+  ? UsageMeterMod.parseOfficialUsageText : () => null;
+const normalizeUsageSnapshot = typeof UsageMeterMod.normalizeUsageSnapshot === "function"
+  ? UsageMeterMod.normalizeUsageSnapshot : (s) => s || null;
+const computeUsagePaceMetrics = typeof UsageMeterMod.computeUsagePaceMetrics === "function"
+  ? UsageMeterMod.computeUsagePaceMetrics : () => null;
+
+const PATROL_BASE_TIMINGS = PatrolThrottleMod.PATROL_BASE_TIMINGS ?? Object.freeze({
+  dwellMs: 1300,
+  nextCandidateDelayMs: 900,
+  slowStartMultiplier: 1.8
+});
+const applyTriangularJitter = typeof PatrolThrottleMod.applyTriangularJitter === "function"
+  ? PatrolThrottleMod.applyTriangularJitter : (ms) => ms;
+const rollTriangularFactor = typeof PatrolThrottleMod.rollTriangularFactor === "function"
+  ? PatrolThrottleMod.rollTriangularFactor : () => 1;
+const computeRequiredPatrolCooldownMs = typeof PatrolThrottleMod.computeRequiredPatrolCooldownMs === "function"
+  ? PatrolThrottleMod.computeRequiredPatrolCooldownMs : () => 4000;
+const evaluatePatrolRateBudget = typeof PatrolThrottleMod.evaluatePatrolRateBudget === "function"
+  ? PatrolThrottleMod.evaluatePatrolRateBudget : () => ({ allowed: true, waitMs: 0 });
+const recordPatrolRateConsumption = typeof PatrolThrottleMod.recordPatrolRateConsumption === "function"
+  ? PatrolThrottleMod.recordPatrolRateConsumption : () => [];
+const resolveGeminiProbeUrl = typeof PatrolThrottleMod.resolveGeminiProbeUrl === "function"
+  ? PatrolThrottleMod.resolveGeminiProbeUrl : (u) => u || "https://gemini.google.com/app";
+const classifyGeminiProbeOutcome = typeof PatrolThrottleMod.classifyGeminiProbeOutcome === "function"
+  ? PatrolThrottleMod.classifyGeminiProbeOutcome : () => ({ blocked: false });
+
+const SMOOTH_LOOP_DEFAULTS = SmoothLoopMod.SMOOTH_LOOP_DEFAULTS ?? Object.freeze({
+  minSamplesForAuto: 3,
+  cooldownMs: 30 * 60 * 1000,
+  maxSessionAutoDispatches: 3,
+  maxStoredSamples: 160,
+  targetTier1Rate: 0.8,
+  targetP50SwitchMs: 120,
+  targetP95SwitchMs: 420
+});
+const SMOOTH_LOOP_MODES = SmoothLoopMod.SMOOTH_LOOP_MODES instanceof Set
+  ? SmoothLoopMod.SMOOTH_LOOP_MODES
+  : new Set(["off", "observe", "manual-approve", "guarded-auto"]);
+const extractCleanConversationId = typeof SmoothLoopMod.extractCleanConversationId === "function"
+  ? SmoothLoopMod.extractCleanConversationId
+  : (raw) => {
+      const m = String(raw || "").match(/\/app\/([a-zA-Z0-9_-]{8,64})/);
+      return m ? m[1] : "";
+    };
+const normalizeSmoothTargetUrl = typeof SmoothLoopMod.normalizeSmoothTargetUrl === "function"
+  ? SmoothLoopMod.normalizeSmoothTargetUrl
+  : (u, id) => (id ? `https://gemini.google.com/app/${id}` : String(u || ""));
+const normalizeSmoothLoopConfig = typeof SmoothLoopMod.normalizeSmoothLoopConfig === "function"
+  ? SmoothLoopMod.normalizeSmoothLoopConfig
+  : (raw) => ({ mode: "observe", ...(raw && typeof raw === "object" ? raw : {}) });
+const appendTransitionSample = typeof SmoothLoopMod.appendTransitionSample === "function"
+  ? SmoothLoopMod.appendTransitionSample
+  : (samples, sample) => [...(Array.isArray(samples) ? samples : []), sample].slice(-160);
+const attachHydrationToSample = typeof SmoothLoopMod.attachHydrationToSample === "function"
+  ? SmoothLoopMod.attachHydrationToSample
+  : (samples) => ({ samples: Array.isArray(samples) ? samples : [], updated: false });
+const summarizeSmoothTelemetry = typeof SmoothLoopMod.summarizeSmoothTelemetry === "function"
+  ? SmoothLoopMod.summarizeSmoothTelemetry
+  : () => ({ sampleCount: 0, tier1Rate: 1, p50SwitchMs: null, p95SwitchMs: null, regressionDetected: false, reasons: [] });
+const getLocalDayKey = typeof SmoothLoopMod.getLocalDayKey === "function"
+  ? SmoothLoopMod.getLocalDayKey
+  : (ts = Date.now()) => new Date(ts).toISOString().slice(0, 10);
+const evaluateGuardedAutoGate = typeof SmoothLoopMod.evaluateGuardedAutoGate === "function"
+  ? SmoothLoopMod.evaluateGuardedAutoGate
+  : () => ({ eligible: false, reason: "module-sync-pending" });
+const buildSmoothLoopReportPrompt = typeof SmoothLoopMod.buildSmoothLoopReportPrompt === "function"
+  ? SmoothLoopMod.buildSmoothLoopReportPrompt
+  : () => "";
 
 installAgyController();
 
@@ -435,14 +510,15 @@ async function checkLocalBuild({ force = false } = {}) {
     }
 
     const filesToVerify = Object.keys(marker.files ?? {});
-    if (filesToVerify.length === 0) {
+    if (filesToVerify.length === 0 || marker.bundleComplete === false) {
       return { message: "ビルド情報が空のため更新を保留しています。" };
     }
-    const filesMatch = await Promise.all(filesToVerify.map(async (file) =>
-      marker.files[file] === await digestAsset(file)
-    ));
-    const diskManifest = await (await readLocalAsset("manifest.json")).json();
-    if (!filesMatch.every(Boolean) || diskManifest.version !== marker.version) {
+    const filesMatch = await Promise.all(filesToVerify.map(async (file) => {
+      const actual = await digestAsset(file).catch(() => null);
+      return Boolean(actual) && marker.files[file] === actual;
+    }));
+    const diskManifest = await readLocalAsset("manifest.json").then((r) => r.json()).catch(() => null);
+    if (!filesMatch.every(Boolean) || !diskManifest || diskManifest.version !== marker.version) {
       return { message: "ビルドが揃うまで更新を保留しています。" };
     }
     if (addsChromeAccess(diskManifest)) {
@@ -522,6 +598,7 @@ async function activateOpenTabs() {
 }
 
 async function recoverTurboAfterLifecycle({ triggerReason = "installed" } = {}) {
+  await syncProjectDefaultModesInStorage({ notifyEnvironment: false }).catch(() => {});
   const config = await getAutoApprovalConfig();
   await syncWatchedEnvironment(config, { deliveryType: "heartbeat" });
   if (config.masterPaused || patrolRuntime.circuitBreaker.blocked) return;
@@ -958,6 +1035,7 @@ function normalizeAutoApprovalConfig(raw) {
       title: cleanGeminiTitle(item.title) || `会話 ${id.slice(0, 8)}`,
       mode,
       watching: mode !== "review",
+      modeSource: item.modeSource === "project-default" ? "project-default" : "manual",
       addedAt: Number.isFinite(item.addedAt) ? item.addedAt : Date.now()
     });
   }
@@ -1639,12 +1717,13 @@ async function runPatrolTick() {
       now - patrolRuntime.lastActiveSignalAt >= PATROL_HIBERNATE_IDLE_MS &&
       now - patrolRuntime.lastApprovalAt >= PATROL_HIBERNATE_IDLE_MS;
 
-    // Human tabs (active Gemini tabs in a currently focused window) handle their own conversation directly
+    // Human tabs (active Gemini tabs ONLY in a currently focused Chrome window) handle their own conversation directly.
+    // v4.19.17: When Chrome is unfocused (focusedWindowId === null), do NOT exclude active tabs in backgrounded windows from patrol.
     const focusedWin = await chrome.windows.getLastFocused().catch(() => null);
     const focusedWindowId = focusedWin?.focused ? focusedWin.id : null;
     const activeHumanCids = new Set();
     for (const t of allTabs) {
-      if (t.active && (focusedWindowId === null || t.windowId === focusedWindowId) && isGeminiTaskUrl(t.url || t.pendingUrl || "")) {
+      if (t.active && focusedWindowId !== null && t.windowId === focusedWindowId && isGeminiTaskUrl(t.url || t.pendingUrl || "")) {
         const cid = extractConversationId(t.url || t.pendingUrl || "");
         if (cid) activeHumanCids.add(cid);
       }
@@ -1773,6 +1852,51 @@ async function runPatrolTick() {
     const nextTarget = chosen.target;
     if (chosen.tier <= 2) {
       patrolRuntime.lastActiveSignalAt = now;
+    }
+
+    // v4.19.17: If nextTarget is already loaded in an unfocused/background Gemini tab, pulse it directly without extra SPA navigation.
+    // Only commit visit state on confirmed heartbeat delivery; retry quickly on transient miss and fall back to normal patrolTab after consecutive failures.
+    if (!patrolRuntime.unfocusedPulseFailuresByConv) {
+      patrolRuntime.unfocusedPulseFailuresByConv = {};
+    }
+    const priorUnfocusedFails = patrolRuntime.unfocusedPulseFailuresByConv[nextTarget.id] || 0;
+    const existingUnfocusedTab = priorUnfocusedFails < 2
+      ? allTabs.find((t) =>
+          t.id !== undefined &&
+          !t.discarded &&
+          t.id !== patrolTab?.id &&
+          !(t.active && focusedWindowId !== null && t.windowId === focusedWindowId) &&
+          extractConversationId(t.url || t.pendingUrl || "") === nextTarget.id
+        )
+      : null;
+    if (existingUnfocusedTab) {
+      await injectPageBridgeIntoTab(existingUnfocusedTab.id).catch(() => {});
+      const delivered = await deliverAutoApprovalToTab(existingUnfocusedTab, config, "heartbeat");
+      if (delivered) {
+        delete patrolRuntime.unfocusedPulseFailuresByConv[nextTarget.id];
+        patrolRuntime.visitedAtByConv[nextTarget.id] = now;
+        patrolRuntime.emptyVisitsByConv[nextTarget.id] = (patrolRuntime.emptyVisitsByConv[nextTarget.id] || 0) + 1;
+        patrolRuntime.jitterFactorByConv[nextTarget.id] = rollTriangularFactor(0.25);
+        if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
+        if (candidates.length > 1) {
+          schedulePatrolTick(
+            Math.round(PATROL_BASE_TIMINGS.nextCandidateDelayMs * (slowStartActive ? PATROL_BASE_TIMINGS.slowStartMultiplier : 1))
+          );
+        } else if (Number.isFinite(nearestCooldownWaitMs) && nearestCooldownWaitMs > 0) {
+          schedulePatrolTick(Math.min(60_000, Math.max(400, nearestCooldownWaitMs + 250)));
+        }
+        return;
+      }
+      const nextFails = priorUnfocusedFails + 1;
+      patrolRuntime.unfocusedPulseFailuresByConv[nextTarget.id] = nextFails;
+      if (nextFails < 2) {
+        // Preserve priorityQueue & unvisited status and retry shortly
+        schedulePatrolTick(600);
+        return;
+      }
+      // 2+ consecutive delivery failures on existing tab -> fall through to dedicated patrolTab SPA patrol
+    } else if (priorUnfocusedFails >= 2) {
+      delete patrolRuntime.unfocusedPulseFailuresByConv[nextTarget.id];
     }
 
     // Create the single patrol tab if none exists yet
@@ -2959,27 +3083,30 @@ async function reconcileWatchHeartbeatAlarm(configArg) {
 }
 
 async function deliverAutoApprovalToTab(tab, config, type = "config") {
-  if (tab?.id === undefined || tab.discarded) return;
+  if (tab?.id === undefined || tab.discarded) return false;
   const isWatched = isTargetWatching(config, extractConversationId(tab.url || tab.pendingUrl));
   if (isWatched) {
     await injectPageBridgeIntoTab(tab.id);
   }
   try {
-    await chrome.tabs.sendMessage(tab.id, {
+    const ack = await chrome.tabs.sendMessage(tab.id, {
       source: "gemini-auto-approval",
       type,
       config
     });
+    return ack === true;
   } catch {
     try {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
-      await chrome.tabs.sendMessage(tab.id, {
+      const ack2 = await chrome.tabs.sendMessage(tab.id, {
         source: "gemini-auto-approval",
         type,
         config
       });
+      return ack2 === true;
     } catch {
       // 読み込み途中や遷移直後のタブは tabs.onUpdated / heartbeat で再試行
+      return false;
     }
   }
 }
@@ -3058,12 +3185,34 @@ if (chrome.storage?.onChanged?.addListener) {
   });
 }
 
+let autoApprovalConfigMutationQueue = Promise.resolve();
+
+function enqueueAutoApprovalConfigMutation(fn) {
+  const next = autoApprovalConfigMutationQueue.then(fn, fn);
+  autoApprovalConfigMutationQueue = next.catch(() => {});
+  return next;
+}
+
 async function getAutoApprovalConfig() {
   const data = await chrome.storage.local.get(autoApprovalConfigKey);
   const normalized = normalizeAutoApprovalConfig(data[autoApprovalConfigKey]);
   hotAutoApprovalConfigCache = normalized;
   hotAutoApprovalConfigAt = Date.now();
   return normalized;
+}
+
+async function mutateAutoApprovalConfig(mutator) {
+  return enqueueAutoApprovalConfigMutation(async () => {
+    const config = await getAutoApprovalConfig();
+    const outcome = await mutator(config);
+    if (outcome && outcome.persist === false) {
+      return { ...outcome, config, persisted: false };
+    }
+    hotAutoApprovalConfigCache = config;
+    hotAutoApprovalConfigAt = Date.now();
+    await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+    return { ...(outcome && typeof outcome === "object" ? outcome : {}), config, persisted: true };
+  });
 }
 
 async function getFastAutoApprovalConfig() {
@@ -3193,10 +3342,7 @@ async function handleReportDecision(message, senderTab) {
       [autoApprovalHistoryKey]: nextHistory
     };
 
-    if (targetEntry && tabTitle && targetEntry.title !== tabTitle) {
-      targetEntry.title = tabTitle;
-      updates[autoApprovalConfigKey] = config;
-    }
+    const shouldHealTargetTitle = Boolean(targetEntry && tabTitle && targetEntry.title !== tabTitle && conversationId);
 
     if (decision.cardKey) {
       const processed = processedData[autoApprovalProcessedKey] && typeof processedData[autoApprovalProcessedKey] === "object"
@@ -3216,6 +3362,14 @@ async function handleReportDecision(message, senderTab) {
       }
     }
     await chrome.storage.local.set(updates);
+    if (shouldHealTargetTitle) {
+      void mutateAutoApprovalConfig((cfg) => {
+        const entry = cfg.targets.find((t) => t.id === conversationId);
+        if (!entry || entry.title === tabTitle) return { persist: false };
+        entry.title = tabTitle;
+        return { persist: true };
+      }).catch(() => {});
+    }
     if (decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed") {
       patrolRuntime.lastApprovalAt = at;
       if (conversationId) {
@@ -3242,7 +3396,6 @@ async function handleReportDecision(message, senderTab) {
 }
 
 async function applyConversationModeChange(message, stateOpts = {}) {
-  const config = await getAutoApprovalConfig();
   const id = extractConversationId(message.id || message.url);
   if (!id) throw new Error("対象の会話 ID を確認できません。");
 
@@ -3260,27 +3413,30 @@ async function applyConversationModeChange(message, stateOpts = {}) {
   }
 
   const watching = nextMode !== "review";
-  const idx = config.targets.findIndex((t) => t.id === id);
-  if (idx >= 0) {
-    config.targets[idx] = {
-      ...config.targets[idx],
-      mode: nextMode,
-      watching,
-      url: normalizeTargetUrl(message.url || config.targets[idx].url, id),
-      title: cleanGeminiTitle(message.title) || config.targets[idx].title
-    };
-  } else {
-    config.targets.unshift({
-      id,
-      url: normalizeTargetUrl(message.url, id),
-      title: cleanGeminiTitle(message.title) || `会話 ${id.slice(0, 8)}`,
-      mode: nextMode,
-      watching,
-      addedAt: Date.now()
-    });
-  }
-
-  await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+  const { config } = await mutateAutoApprovalConfig((cfg) => {
+    const idx = cfg.targets.findIndex((t) => t.id === id);
+    if (idx >= 0) {
+      cfg.targets[idx] = {
+        ...cfg.targets[idx],
+        mode: nextMode,
+        watching,
+        modeSource: "manual",
+        url: normalizeTargetUrl(message.url || cfg.targets[idx].url, id),
+        title: cleanGeminiTitle(message.title) || cfg.targets[idx].title
+      };
+    } else {
+      cfg.targets.unshift({
+        id,
+        url: normalizeTargetUrl(message.url, id),
+        title: cleanGeminiTitle(message.title) || `会話 ${id.slice(0, 8)}`,
+        mode: nextMode,
+        watching,
+        modeSource: "manual",
+        addedAt: Date.now()
+      });
+    }
+    return { persist: true };
+  });
   await clearDeletedConversationTombstones([id]);
   if (watching) {
     markConversationHotForPatrol(id, true);
@@ -3464,10 +3620,68 @@ async function getProjects() {
   return normalizeProjectsList(data[projectsKey]);
 }
 
+let projectMutationQueue = Promise.resolve();
+
+function enqueueProjectMutation(fn) {
+  const next = projectMutationQueue.then(fn, fn);
+  projectMutationQueue = next.catch(() => {});
+  return next;
+}
+
 async function saveProjects(projects) {
   const normalized = normalizeProjectsList(projects);
   await chrome.storage.local.set({ [projectsKey]: normalized });
   return normalized;
+}
+
+async function syncProjectDefaultModesInStorage({ notifyEnvironment = true } = {}) {
+  if (typeof ProjectUtilsMod.reconcileTargetsWithProjectDefaultModes !== "function") {
+    return { changed: false, newlyEnabledIds: [], disabledIds: [] };
+  }
+  const { reconciled, config } = await enqueueAutoApprovalConfigMutation(async () => {
+    const [freshConfig, projects, taxonomy, resources, deletedConversations, catalogData] = await Promise.all([
+      getAutoApprovalConfig(),
+      getProjects(),
+      getTaskTaxonomy(),
+      getConversationResources(),
+      getDeletedConversations(),
+      chrome.storage.local.get(sidebarCatalogKey)
+    ]);
+    const sidebarCatalog = catalogData?.[sidebarCatalogKey] && typeof catalogData[sidebarCatalogKey] === "object"
+      ? catalogData[sidebarCatalogKey]
+      : {};
+    const res = ProjectUtilsMod.reconcileTargetsWithProjectDefaultModes({
+      targets: freshConfig.targets,
+      projects,
+      taxonomy,
+      sidebarCatalog,
+      conversationResources: resources,
+      deletedConversations,
+      now: Date.now(),
+      normalizeUrl: (url, id) => normalizeTargetUrl(url, id)
+    });
+    if (res.changed) {
+      freshConfig.targets = res.targets;
+      hotAutoApprovalConfigCache = freshConfig;
+      hotAutoApprovalConfigAt = Date.now();
+      await chrome.storage.local.set({ [autoApprovalConfigKey]: freshConfig });
+    }
+    return { reconciled: res, config: freshConfig };
+  });
+  if (!reconciled.changed) return reconciled;
+  for (const cid of reconciled.newlyEnabledIds) {
+    markConversationHotForPatrol(cid, true);
+  }
+  for (const cid of reconciled.disabledIds) {
+    delete patrolRuntime.hotUntilByConv[cid];
+  }
+  if (notifyEnvironment) {
+    if (!config.masterPaused && reconciled.newlyEnabledIds.length > 0 && config.watchStrategy !== "multi-tab") {
+      schedulePatrolTick(300);
+    }
+    await syncWatchedEnvironment(config).catch(() => {});
+  }
+  return reconciled;
 }
 
 async function getTaskTaxonomy() {
@@ -3638,6 +3852,7 @@ async function upsertConversationResources(conversationId, incomingResources) {
   // Keep latest 250 conversations
   const entries = Object.entries(all).sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0)).slice(0, 250);
   await chrome.storage.local.set({ [conversationResourcesKey]: Object.fromEntries(entries) });
+  void syncProjectDefaultModesInStorage().catch(() => {});
   void recordIngestAndNotify("resources_sync", {
     conversationId: cid,
     resources: { ...all[cid], urls: Array.isArray(incomingResources.urls) ? incomingResources.urls : [] }
@@ -3799,14 +4014,6 @@ async function markConversationsDeleted(cids, options = {}) {
       delete patrolRuntime.visitedAtByConv[id];
     }
 
-    const beforeLen = config.targets.length;
-    const removedWatched = config.targets.some((t) => validIds.includes(t.id) && t.watching === true);
-    config.targets = config.targets.filter((t) => !validIds.includes(t.id));
-    if (config.targets.length !== beforeLen) {
-      configChanged = true;
-      watchedChanged = removedWatched;
-    }
-
     const trimmedDeleted = Object.entries(deletedMap)
       .sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0))
       .slice(0, maxDeletedConversations);
@@ -3818,10 +4025,20 @@ async function markConversationsDeleted(cids, options = {}) {
     if (bodiesChanged) updates[conversationBodiesKey] = bodiesMap;
     if (resourcesChanged) updates[conversationResourcesKey] = resourcesMap;
     if (taxonomyChanged) updates[taskTaxonomyKey] = taxonomyMap;
-    if (configChanged) updates[autoApprovalConfigKey] = config;
 
     await chrome.storage.local.set(updates);
-    return { config, configChanged, watchedChanged };
+    const mutated = await mutateAutoApprovalConfig((freshCfg) => {
+      const beforeLen = freshCfg.targets.length;
+      const removedWatched = freshCfg.targets.some((t) => validIds.includes(t.id) && t.watching === true);
+      freshCfg.targets = freshCfg.targets.filter((t) => !validIds.includes(t.id));
+      if (freshCfg.targets.length === beforeLen) {
+        return { persist: false, configChanged: false, watchedChanged: false };
+      }
+      return { persist: true, configChanged: true, watchedChanged: removedWatched };
+    });
+    configChanged = Boolean(mutated.configChanged);
+    watchedChanged = Boolean(mutated.watchedChanged);
+    return { config: mutated.config, configChanged, watchedChanged };
   });
 
   try {
@@ -4083,36 +4300,32 @@ function upsertSidebarCatalog(items, options = {}) {
           updated += 1;
         }
       }
-      if (exhaustiveScan && freshIds.size > 0) {
-        const cfg = normalizeAutoApprovalConfig(data[autoApprovalConfigKey]);
-        const beforeTargets = cfg.targets.length;
-        cfg.targets = cfg.targets.filter((t) =>
-          freshIds.has(t.id) ||
-          t.watching === true ||
-          taxonomyMap[t.id]?.archived === true ||
-          openLiveCids?.has(t.id)
-        );
-        if (cfg.targets.length !== beforeTargets) {
-          await chrome.storage.local.set({ [autoApprovalConfigKey]: cfg });
-        }
-      }
     }
 
-    // Self-heal config.targets and archivedTitle from fresh sidebar titles
+    // Self-heal config.targets (prune + fresh titles) serialized via mutateAutoApprovalConfig
     if (freshIds.size > 0) {
-      const cfg = normalizeAutoApprovalConfig(data[autoApprovalConfigKey]);
-      let targetsHealed = false;
-      for (const target of cfg.targets) {
-        const entry = map[target.id];
-        if (!entry?.title) continue;
-        if (isPlaceholderConversationTitle(target.title) || (!preserveOrder && entry.inLatestScan && target.title !== entry.title)) {
-          target.title = entry.title;
-          targetsHealed = true;
+      await mutateAutoApprovalConfig((cfg) => {
+        let changed = false;
+        if (!preserveOrder && exhaustiveScan) {
+          const beforeTargets = cfg.targets.length;
+          cfg.targets = cfg.targets.filter((t) =>
+            freshIds.has(t.id) ||
+            t.watching === true ||
+            taxonomyMap[t.id]?.archived === true ||
+            openLiveCids?.has(t.id)
+          );
+          if (cfg.targets.length !== beforeTargets) changed = true;
         }
-      }
-      if (targetsHealed) {
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: cfg });
-      }
+        for (const target of cfg.targets) {
+          const entry = map[target.id];
+          if (!entry?.title) continue;
+          if (isPlaceholderConversationTitle(target.title) || (!preserveOrder && entry.inLatestScan && target.title !== entry.title)) {
+            target.title = entry.title;
+            changed = true;
+          }
+        }
+        return { persist: changed };
+      });
       let taxonomyHealed = revivedArchivedIds.size > 0;
       for (const cid of freshIds) {
         const tax = taxonomyMap[cid];
@@ -4137,6 +4350,9 @@ function upsertSidebarCatalog(items, options = {}) {
         { conversationIds: Array.from(revivedDeletedIds) },
         { count: revivedDeletedIds.size, reason: "visible-in-official-sidebar" }
       );
+    }
+    if (updated > 0 || freshIds.size > 0 || revivedDeletedIds.size > 0) {
+      void syncProjectDefaultModesInStorage().catch(() => {});
     }
     if (revivedNotebookIds.size > 0) {
       await chrome.storage.local.set({ [notebookConversationsKey]: notebookMap });
@@ -4804,7 +5020,7 @@ async function autoApprovalPanelState(options = {}) {
     }
   }
 
-  let configChanged = false;
+  const healedTitles = new Map();
   for (const target of config.targets) {
     const cat = sidebarCatalogMap.get(target.id);
     const open = openByConv.get(target.id);
@@ -4814,11 +5030,22 @@ async function autoApprovalPanelState(options = {}) {
       (open && open.reliableTitle && open.title && !isPlaceholderConversationTitle(open.title) ? open.title : "");
     if (bestTitle && (isPlaceholderConversationTitle(target.title) || target.title !== bestTitle)) {
       target.title = bestTitle;
-      configChanged = true;
+      healedTitles.set(target.id, bestTitle);
     }
   }
-  if (configChanged) {
-    await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+  if (healedTitles.size > 0) {
+    const healed = await mutateAutoApprovalConfig((freshCfg) => {
+      let changed = false;
+      for (const t of freshCfg.targets) {
+        const nextTitle = healedTitles.get(t.id);
+        if (nextTitle && (isPlaceholderConversationTitle(t.title) || t.title !== nextTitle)) {
+          t.title = nextTitle;
+          changed = true;
+        }
+      }
+      return { persist: changed };
+    });
+    config.targets = healed.config.targets;
   }
 
   const focused =
@@ -5157,34 +5384,37 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return await applyConversationModeChange(message, stateOpts);
       }
       if (message.type === "add-manual") {
-        const config = await getAutoApprovalConfig();
         const rawInput = typeof message.urlInput === "string" ? message.urlInput.trim() : "";
         const id = extractConversationId(rawInput);
         if (!id) throw new Error("有効な Gemini 会話 URL または会話 ID を入力してください。");
         const titleInput = cleanGeminiTitle(message.title);
-        const idx = config.targets.findIndex((t) => t.id === id);
-        let addedTarget;
-        if (idx >= 0) {
-          config.targets[idx] = {
-            ...config.targets[idx],
-            mode: "turbo",
-            watching: true,
-            url: normalizeTargetUrl(rawInput, id),
-            title: titleInput || config.targets[idx].title
-          };
-          addedTarget = config.targets[idx];
-        } else {
-          addedTarget = {
-            id,
-            url: normalizeTargetUrl(rawInput, id),
-            title: titleInput || `会話 ${id.slice(0, 8)}`,
-            mode: "turbo",
-            watching: true,
-            addedAt: Date.now()
-          };
-          config.targets.unshift(addedTarget);
-        }
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        const { config, addedTarget } = await mutateAutoApprovalConfig((cfg) => {
+          const idx = cfg.targets.findIndex((t) => t.id === id);
+          let target;
+          if (idx >= 0) {
+            cfg.targets[idx] = {
+              ...cfg.targets[idx],
+              mode: "turbo",
+              watching: true,
+              modeSource: "manual",
+              url: normalizeTargetUrl(rawInput, id),
+              title: titleInput || cfg.targets[idx].title
+            };
+            target = cfg.targets[idx];
+          } else {
+            target = {
+              id,
+              url: normalizeTargetUrl(rawInput, id),
+              title: titleInput || `会話 ${id.slice(0, 8)}`,
+              mode: "turbo",
+              watching: true,
+              modeSource: "manual",
+              addedAt: Date.now()
+            };
+            cfg.targets.unshift(target);
+          }
+          return { persist: true, addedTarget: target };
+        });
         await clearDeletedConversationTombstones([addedTarget.id]);
         markConversationHotForPatrol(addedTarget.id, true);
         if (!config.masterPaused && config.autoOpenBackgroundTab) {
@@ -5240,10 +5470,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         };
       }
       if (message.type === "set-watch-strategy") {
-        const config = await getAutoApprovalConfig();
-        config.watchStrategy = validWatchStrategies.has(message.strategy) ? message.strategy : "patrol";
+        const { config } = await mutateAutoApprovalConfig((cfg) => {
+          cfg.watchStrategy = validWatchStrategies.has(message.strategy) ? message.strategy : "patrol";
+          return { persist: true };
+        });
         patrolRuntime.hibernated = false;
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         await reconcileWatchedTabsAndGroups(config);
         if (!config.masterPaused && config.watchStrategy === "patrol") {
           schedulePatrolTick(200);
@@ -5252,33 +5483,37 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-patrol-auto-hibernate") {
-        const config = await getAutoApprovalConfig();
-        config.patrolAutoHibernate = message.enabled === true;
+        const { config } = await mutateAutoApprovalConfig((cfg) => {
+          cfg.patrolAutoHibernate = message.enabled === true;
+          return { persist: true };
+        });
         if (!config.patrolAutoHibernate) {
           patrolRuntime.hibernated = false;
         }
         patrolRuntime.lastActiveSignalAt = Date.now();
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         await reconcileWatchedTabsAndGroups(config);
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-auto-open") {
-        const config = await getAutoApprovalConfig();
-        config.autoOpenBackgroundTab = message.enabled === true;
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        await mutateAutoApprovalConfig((cfg) => {
+          cfg.autoOpenBackgroundTab = message.enabled === true;
+          return { persist: true };
+        });
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-single-tab-focus") {
-        const config = await getAutoApprovalConfig();
-        config.singleTabFocusMode = message.enabled === true;
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        const { config } = await mutateAutoApprovalConfig((cfg) => {
+          cfg.singleTabFocusMode = message.enabled === true;
+          return { persist: true };
+        });
         await reconcileWatchedTabsAndGroups(config);
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-desktop-app-url") {
-        const config = await getAutoApprovalConfig();
-        config.desktopAppUrl = normalizeDesktopAppUrl(message.url);
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        await mutateAutoApprovalConfig((cfg) => {
+          cfg.desktopAppUrl = normalizeDesktopAppUrl(message.url);
+          return { persist: true };
+        });
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "focus-conversation") {
@@ -5306,9 +5541,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         };
       }
       if (message.type === "set-master-paused") {
-        const config = await getAutoApprovalConfig();
-        config.masterPaused = message.paused === true;
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
+        const { config } = await mutateAutoApprovalConfig((cfg) => {
+          cfg.masterPaused = message.paused === true;
+          return { persist: true };
+        });
         if (!config.masterPaused && config.autoOpenBackgroundTab) {
           const watchedList = config.targets.filter((t) => t.watching === true);
           if (config.watchStrategy === "multi-tab") {
@@ -5338,6 +5574,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const patch = message.patch && typeof message.patch === "object" ? message.patch : {};
         taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, ...patch });
         await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        await syncProjectDefaultModesInStorage().catch(() => {});
         void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
         return await autoApprovalPanelState(stateOpts);
       }
@@ -5347,66 +5584,74 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (cids.length === 0) throw new Error("会話 ID が不正です。");
         const desiredArchived = message.archived === true;
         const now = Date.now();
-        const [taxonomy, config, catalogData] = await Promise.all([
-          getTaskTaxonomy(),
-          getAutoApprovalConfig(),
-          chrome.storage.local.get(sidebarCatalogKey)
-        ]);
-        const catalogRaw = catalogData[sidebarCatalogKey] && typeof catalogData[sidebarCatalogKey] === "object"
-          ? catalogData[sidebarCatalogKey]
-          : {};
-        let configChanged = false;
-        let watchedChanged = false;
+        const { taxonomy, config, watchedChanged } = await enqueueAutoApprovalConfigMutation(async () => {
+          const [taxMap, freshConfig, catalogData] = await Promise.all([
+            getTaskTaxonomy(),
+            getAutoApprovalConfig(),
+            chrome.storage.local.get(sidebarCatalogKey)
+          ]);
+          const catalogRaw = catalogData[sidebarCatalogKey] && typeof catalogData[sidebarCatalogKey] === "object"
+            ? catalogData[sidebarCatalogKey]
+            : {};
+          let cfgChanged = false;
+          let wChanged = false;
 
-        for (const cid of cids) {
-          const current = taxonomy[cid] ?? {};
-          const catEntry = catalogRaw[cid];
-          const targetIdx = config.targets.findIndex((t) => t.id === cid);
-          const targetEntry = targetIdx >= 0 ? config.targets[targetIdx] : null;
-          const resolvedTitle = cleanGeminiTitle(
-            (cids.length === 1 ? message.title : "") ||
-            catEntry?.title ||
-            targetEntry?.title ||
-            current.archivedTitle ||
-            ""
-          );
-          const resolvedUrl = normalizeTargetUrl(
-            (cids.length === 1 ? message.url : "") ||
-            catEntry?.url ||
-            targetEntry?.url ||
-            current.archivedUrl ||
-            "",
-            cid
-          );
+          for (const cid of cids) {
+            const current = taxMap[cid] ?? {};
+            const catEntry = catalogRaw[cid];
+            const targetIdx = freshConfig.targets.findIndex((t) => t.id === cid);
+            const targetEntry = targetIdx >= 0 ? freshConfig.targets[targetIdx] : null;
+            const resolvedTitle = cleanGeminiTitle(
+              (cids.length === 1 ? message.title : "") ||
+              catEntry?.title ||
+              targetEntry?.title ||
+              current.archivedTitle ||
+              ""
+            );
+            const resolvedUrl = normalizeTargetUrl(
+              (cids.length === 1 ? message.url : "") ||
+              catEntry?.url ||
+              targetEntry?.url ||
+              current.archivedUrl ||
+              "",
+              cid
+            );
 
-          taxonomy[cid] = normalizeTaskTaxonomyEntry({
-            ...current,
-            archived: desiredArchived,
-            archivedAt: desiredArchived ? now : null,
-            archivedTitle: resolvedTitle || current.archivedTitle || "",
-            archivedUrl: resolvedUrl
-          });
+            taxMap[cid] = normalizeTaskTaxonomyEntry({
+              ...current,
+              archived: desiredArchived,
+              archivedAt: desiredArchived ? now : null,
+              archivedTitle: resolvedTitle || current.archivedTitle || "",
+              archivedUrl: resolvedUrl
+            });
 
-          if (desiredArchived && targetIdx >= 0 && config.targets[targetIdx].watching === true) {
-            config.targets[targetIdx] = {
-              ...config.targets[targetIdx],
-              mode: "review",
-              watching: false
-            };
-            delete patrolRuntime.hotUntilByConv[cid];
-            configChanged = true;
-            watchedChanged = true;
+            if (desiredArchived && targetIdx >= 0 && freshConfig.targets[targetIdx].watching === true) {
+              freshConfig.targets[targetIdx] = {
+                ...freshConfig.targets[targetIdx],
+                mode: "review",
+                watching: false
+              };
+              delete patrolRuntime.hotUntilByConv[cid];
+              cfgChanged = true;
+              wChanged = true;
+            }
           }
-        }
 
-        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
-        if (configChanged) {
-          await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
-          if (watchedChanged) {
-            await syncWatchedEnvironment(config).catch(() => {});
+          await chrome.storage.local.set({ [taskTaxonomyKey]: taxMap });
+          if (cfgChanged) {
+            hotAutoApprovalConfigCache = freshConfig;
+            hotAutoApprovalConfigAt = Date.now();
+            await chrome.storage.local.set({ [autoApprovalConfigKey]: freshConfig });
           }
-        }
+          return { taxonomy: taxMap, config: freshConfig, watchedChanged: wChanged };
+        });
+
         await clearDeletedConversationTombstones(cids);
+        // Re-evaluate project defaultMode immediately (both when unarchiving -> restore Turbo and archiving -> Review)
+        const reconciled = await syncProjectDefaultModesInStorage().catch(() => ({ changed: false }));
+        if (watchedChanged && !reconciled?.changed) {
+          await syncWatchedEnvironment(config).catch(() => {});
+        }
         for (const cid of cids) {
           void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
         }
@@ -5457,6 +5702,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
           void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
         }
+        await syncProjectDefaultModesInStorage().catch(() => {});
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "toggle-conversation-pin") {
@@ -5540,39 +5786,60 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "create-project") {
-        const projects = await getProjects();
-        const created = normalizeProjectEntry(message.project || {}, projects.length);
-        if (!created) throw new Error("プロジェクト名を入力してください。");
-        if (projects.some((p) => p.id === created.id)) {
-          created.id = `${created.id}_${Date.now().toString(36).slice(-4)}`;
+        const reqId = typeof message.clientRequestId === "string" ? message.clientRequestId.trim().slice(0, 80) : "";
+        const { created, deduplicated } = await enqueueProjectMutation(async () => {
+          const projects = await getProjects();
+          if (reqId) {
+            const existing = projects.find((p) => p.clientRequestId === reqId);
+            if (existing) {
+              return { created: existing, deduplicated: true };
+            }
+          }
+          const entry = normalizeProjectEntry(
+            { ...(message.project || {}), ...(reqId ? { clientRequestId: reqId } : {}) },
+            projects.length
+          );
+          if (!entry) throw new Error("プロジェクト名を入力してください。");
+          if (projects.some((p) => p.id === entry.id)) {
+            entry.id = `${entry.id}_${Date.now().toString(36).slice(-4)}`;
+          }
+          await saveProjects([...projects, entry]);
+          return { created: entry, deduplicated: false };
+        });
+        if (!deduplicated) {
+          await syncProjectDefaultModesInStorage().catch(() => {});
         }
-        await saveProjects([...projects, created]);
-        return { ...(await autoApprovalPanelState(stateOpts)), createdProject: created };
+        return { ...(await autoApprovalPanelState(stateOpts)), createdProject: created, ...(deduplicated ? { deduplicated: true } : {}) };
       }
       if (message.type === "update-project") {
         const targetId = typeof message.id === "string" ? message.id.trim() : "";
         if (!targetId) throw new Error("プロジェクト ID が不正です。");
-        const projects = await getProjects();
-        const idx = projects.findIndex((p) => p.id === targetId);
-        if (idx < 0) throw new Error("対象のプロジェクトが見つかりません。");
-        const updated = normalizeProjectEntry({
-          ...projects[idx],
-          ...(message.patch || {}),
-          id: projects[idx].id,
-          createdAt: projects[idx].createdAt,
-          updatedAt: Date.now()
-        }, idx);
-        if (!updated) throw new Error("プロジェクト名を入力してください。");
-        projects[idx] = updated;
-        await saveProjects(projects);
+        await enqueueProjectMutation(async () => {
+          const projects = await getProjects();
+          const idx = projects.findIndex((p) => p.id === targetId);
+          if (idx < 0) throw new Error("対象のプロジェクトが見つかりません。");
+          const updated = normalizeProjectEntry({
+            ...projects[idx],
+            ...(message.patch || {}),
+            id: projects[idx].id,
+            createdAt: projects[idx].createdAt,
+            updatedAt: Date.now()
+          }, idx);
+          if (!updated) throw new Error("プロジェクト名を入力してください。");
+          projects[idx] = updated;
+          await saveProjects(projects);
+        });
+        await syncProjectDefaultModesInStorage().catch(() => {});
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "delete-project") {
         const targetId = typeof message.id === "string" ? message.id.trim() : "";
         if (!targetId) throw new Error("プロジェクト ID が不正です。");
-        const projects = await getProjects();
-        const nextProjects = projects.filter((p) => p.id !== targetId);
-        await saveProjects(nextProjects);
+        await enqueueProjectMutation(async () => {
+          const projects = await getProjects();
+          const nextProjects = projects.filter((p) => p.id !== targetId);
+          await saveProjects(nextProjects);
+        });
         const taxonomy = await getTaskTaxonomy();
         let taxChanged = false;
         for (const [cid, entry] of Object.entries(taxonomy)) {
@@ -5584,6 +5851,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (taxChanged) {
           await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
         }
+        await syncProjectDefaultModesInStorage().catch(() => {});
         const prefs = await getWatchViewPrefs();
         if (prefs.selectedProjectId === targetId) {
           await chrome.storage.local.set({ [watchViewPrefsKey]: { ...prefs, selectedProjectId: "all" } });
@@ -5607,17 +5875,19 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         }
         if (updatedCount > 0) {
           await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+          await syncProjectDefaultModesInStorage().catch(() => {});
           broadcastRealtimeSync("taxonomy_sync", { bulkCount: updatedCount });
         }
         return { ...(await autoApprovalPanelState(stateOpts)), assignedCount: updatedCount };
       }
       if (message.type === "update-delete-assist") {
-        const config = await getAutoApprovalConfig();
-        config.deleteAssist = normalizeDeleteAssistConfig({
-          ...config.deleteAssist,
-          ...(message.deleteAssist || {})
+        const { config } = await mutateAutoApprovalConfig((cfg) => {
+          cfg.deleteAssist = normalizeDeleteAssistConfig({
+            ...cfg.deleteAssist,
+            ...(message.deleteAssist || {})
+          });
+          return { persist: true };
         });
-        await chrome.storage.local.set({ [autoApprovalConfigKey]: config });
         await broadcastAutoApprovalConfig(config);
         return await autoApprovalPanelState(stateOpts);
       }

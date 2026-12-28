@@ -5,12 +5,15 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync
 } from "node:fs";
+const requireFromImportMeta = { readdirSync, statSync };
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,22 +58,64 @@ function resolveDriveRepoDir() {
   return null;
 }
 
-function writeBuildBundle(targetDir, runtimeFiles, extraFiles, buildInfo) {
-  rmSync(targetDir, { recursive: true, force: true });
-  mkdirSync(targetDir, { recursive: true });
-  for (const name of [...runtimeFiles, ...extraFiles]) {
-    const dest = join(targetDir, name);
-    mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(join(baseDir, name), dest);
+function atomicWriteFile(destPath, contentBuffer) {
+  mkdirSync(dirname(destPath), { recursive: true });
+  const tmpPath = `${destPath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  writeFileSync(tmpPath, contentBuffer);
+  renameSync(tmpPath, destPath);
+}
+
+function orderBundleFilesDependencyFirst(fileList) {
+  const rank = (name) => {
+    if (name.startsWith("vendor/")) return 10;
+    if (name.startsWith("storage/")) return 20;
+    if (name.startsWith("agy/")) return 30;
+    if (name.endsWith(".css") || name.endsWith(".html")) return 40;
+    if (name === "page-bridge.js" || name === "content.js" || name === "popup.js") return 50;
+    if (name === "background.js") return 80;
+    if (name === "manifest.json") return 90;
+    return 60;
+  };
+  return [...fileList].sort((a, b) => rank(a) - rank(b));
+}
+
+function pruneStaleBundleFiles(dirPath, allowedRelPaths, rootDir = dirPath) {
+  if (!existsSync(dirPath)) return;
+  const { readdirSync, statSync } = requireFromImportMeta;
+  for (const entry of readdirSync(dirPath)) {
+    if (entry.includes(".tmp.")) continue;
+    const abs = join(dirPath, entry);
+    const rel = abs.slice(rootDir.length + 1).replace(/\\/g, "/");
+    if (rel.startsWith("_locales/") || rel === "_locales" || rel.startsWith("icons/") || rel === "icons") continue;
+    const st = statSync(abs, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (st.isDirectory()) {
+      pruneStaleBundleFiles(abs, allowedRelPaths, rootDir);
+    } else if (!allowedRelPaths.has(rel)) {
+      rmSync(abs, { force: true });
+    }
   }
+}
+
+function writeBuildBundle(targetDir, runtimeFiles, extraFiles, buildInfo) {
+  // v4.19.17: Update files atomically in-place in dependency-first order without wiping targetDir,
+  // so Chrome unpacked MV3 Service Worker wake never hits ERR_FILE_NOT_FOUND during Google Drive sync.
+  mkdirSync(targetDir, { recursive: true });
   for (const dir of ["_locales", "icons"]) {
     const srcDir = join(baseDir, dir);
     if (existsSync(srcDir)) {
       cpSync(srcDir, join(targetDir, dir), { recursive: true });
     }
   }
-  // Write build-info.json LAST so dev auto-reloader never sees partial bundles
-  writeFileSync(join(targetDir, "build-info.json"), buildInfo);
+  const orderedFiles = orderBundleFilesDependencyFirst([...extraFiles, ...runtimeFiles]);
+  for (const name of orderedFiles) {
+    const dest = join(targetDir, name);
+    atomicWriteFile(dest, readFileSync(join(baseDir, name)));
+  }
+  const allowed = new Set([...orderedFiles, "build-info.json"]);
+  pruneStaleBundleFiles(targetDir, allowed, targetDir);
+  // Write build-info.json STRICTLY LAST via atomic rename so dev auto-reloader never sees partial bundles
+  atomicWriteFile(join(targetDir, "build-info.json"), Buffer.from(buildInfo, "utf8"));
 }
 
 const runtimeFiles = [
@@ -117,7 +162,7 @@ const extraVendorFiles = [
 ].filter((name) => existsSync(join(baseDir, name)));
 
 const files = {};
-for (const name of runtimeFiles) {
+for (const name of [...runtimeFiles, ...extraVendorFiles]) {
   const path = fileURLToPath(new URL(name, base));
   if (name.endsWith(".js") || name.endsWith(".mjs")) {
     execFileSync(process.execPath, ["--check", path], { stdio: "inherit" });
@@ -125,7 +170,7 @@ for (const name of runtimeFiles) {
   files[name] = createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-const buildInfo = JSON.stringify({ version: manifest.version, files }, null, 2) + "\n";
+const buildInfo = JSON.stringify({ version: manifest.version, bundleComplete: true, files }, null, 2) + "\n";
 
 const temporary = new URL(`build-info.json.${process.pid}.tmp`, base);
 const marker = new URL("build-info.json", base);

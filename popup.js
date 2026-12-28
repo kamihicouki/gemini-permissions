@@ -826,18 +826,162 @@ const sqliteUiState = {
   seededLegacy: false
 };
 
+const SW_UNRESPONSIVE_ERROR_MSG = "拡張機能のバックグラウンドが応答しません。chrome://extensions/ で再読み込みしてください。";
+
+const SAFE_RETRY_AUTO_APPROVAL_ACTIONS = new Set([
+  "status",
+  "poll-watched",
+  "sync-official-sidebar-now",
+  "set-conversation-mode",
+  "toggle-conversation",
+  "set-master-paused",
+  "set-watch-strategy",
+  "set-patrol-auto-hibernate",
+  "set-auto-open",
+  "set-single-tab-focus",
+  "set-desktop-app-url",
+  "set-sound-enabled",
+  "update-watch-view-prefs",
+  "update-task-taxonomy",
+  "set-conversation-archived",
+  "update-project",
+  "delete-project",
+  "bulk-assign-projects",
+  "update-delete-assist",
+  "update-quota-config"
+]);
+
+function isReceiverNotReadySwError(err) {
+  const msg = String(err?.message || err || "");
+  return /Could not establish connection|Receiving end does not exist/i.test(msg);
+}
+
+function isTransientSwWakeError(err) {
+  const msg = String(err?.message || err || "");
+  return /Could not establish connection|Receiving end does not exist|message port closed|Extension context/i.test(msg);
+}
+
+function canRetryAutoApprovalAction(type, err) {
+  if (!isTransientSwWakeError(err)) return false;
+  // If the receiver didn't exist yet, the action has definitely not started executing
+  if (isReceiverNotReadySwError(err)) return true;
+  // After connection was established (e.g. message port closed), only retry explicitly idempotent / requestId-deduplicated actions
+  return SAFE_RETRY_AUTO_APPROVAL_ACTIONS.has(type);
+}
+
+function generateClientRequestId() {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isCompleteAutoApprovalResponse(type, response) {
+  if (!response || typeof response !== "object" || !response.config) return false;
+  if (type === "create-project") {
+    return typeof response.createdProject?.id === "string" && response.createdProject.id.trim().length > 0;
+  }
+  return true;
+}
+
+async function recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId) {
+  if (type === "status") return null;
+  if (!panelKeepalivePort) connectPanelKeepalive();
+  let statusRes = null;
+  for (const waitMs of [120, 300]) {
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    statusRes = await chrome.runtime.sendMessage({
+      source: "gemini-auto-approval-panel",
+      type: "status",
+      includeLegacyBodies: false,
+      windowId: Number.isInteger(currentWinId) ? currentWinId : undefined
+    }).catch(() => null);
+    if (statusRes && typeof statusRes === "object" && statusRes.config) break;
+  }
+  if (!statusRes || typeof statusRes !== "object" || !statusRes.config) {
+    return null;
+  }
+  // Never treat bare status success as proof of a non-idempotent mutation unless the exact mutation artifact is verified
+  if (type === "create-project") {
+    const reqId = payload?.clientRequestId;
+    const matchedProject = reqId && Array.isArray(statusRes.projects)
+      ? statusRes.projects.find((p) => p?.clientRequestId === reqId)
+      : null;
+    if (matchedProject) {
+      return { ...statusRes, createdProject: matchedProject, recoveredFromStatus: true };
+    }
+    renderAutoApproval(statusRes);
+    return null;
+  }
+  renderAutoApproval(statusRes);
+  return null;
+}
+
 async function autoApprovalAction(type, details = {}) {
   const currentWinId = await windowId.catch(() => null);
-  const response = await chrome.runtime.sendMessage({
+  const clientRequestId = typeof details?.clientRequestId === "string" && details.clientRequestId
+    ? details.clientRequestId
+    : generateClientRequestId();
+  const payload = {
     source: "gemini-auto-approval-panel",
     type,
+    clientRequestId,
     includeLegacyBodies: false,
     windowId: Number.isInteger(currentWinId) ? currentWinId : undefined,
     ...details
-  });
-  if (response?.error) throw new Error(response.error);
-  if (!response || typeof response !== "object" || !response.config) {
-    throw new Error("拡張機能のバックグラウンドが応答しません。chrome://extensions/ で再読み込みしてください。");
+  };
+  const retryDelaysMs = [0, 200, 520];
+  let response = null;
+  let lastTransientErr = null;
+  for (let i = 0; i < retryDelaysMs.length; i++) {
+    if (retryDelaysMs[i] > 0) {
+      if (!panelKeepalivePort) connectPanelKeepalive();
+      await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[i]));
+    }
+    try {
+      response = await chrome.runtime.sendMessage(payload);
+      lastTransientErr = null;
+    } catch (err) {
+      if (canRetryAutoApprovalAction(type, err) && i < retryDelaysMs.length - 1) {
+        lastTransientErr = err;
+        continue;
+      }
+      if (isTransientSwWakeError(err)) {
+        if (!SAFE_RETRY_AUTO_APPROVAL_ACTIONS.has(type) && !isReceiverNotReadySwError(err)) {
+          const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
+          if (verified) {
+            if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
+              showText(autoFeedback, "");
+            }
+            return verified;
+          }
+        }
+        throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
+      }
+      throw err;
+    }
+    if (response?.error) throw new Error(response.error);
+    if (isCompleteAutoApprovalResponse(type, response)) {
+      if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
+        showText(autoFeedback, "");
+      }
+      return response;
+    }
+    // Empty / undefined / incomplete response (e.g. create-project missing createdProject.id): apply retry / clientRequestId verification!
+    if (SAFE_RETRY_AUTO_APPROVAL_ACTIONS.has(type) && i < retryDelaysMs.length - 1) {
+      continue;
+    }
+    const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
+    if (verified) {
+      if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
+        showText(autoFeedback, "");
+      }
+      return verified;
+    }
+    throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
+  }
+  if (lastTransientErr || !isCompleteAutoApprovalResponse(type, response)) {
+    throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
   }
   return response;
 }
@@ -1368,6 +1512,7 @@ const projectModalForm = document.querySelector("#project-modal-form");
 const projectModalName = document.querySelector("#project-modal-name");
 const projectModalColors = document.querySelector("#project-modal-colors");
 const projectModalRules = document.querySelector("#project-modal-rules");
+const projectModalDefaultMode = document.querySelector("#project-modal-default-mode");
 const projectModalDelete = document.querySelector("#project-modal-delete");
 const projectModalCancel = document.querySelector("#project-modal-cancel");
 
@@ -1517,6 +1662,9 @@ function openProjectModal({ project = null, assignConvId = null, prefillName = "
   }
   if (projectModalRules) {
     projectModalRules.value = project && Array.isArray(project.rules) ? project.rules.join(", ") : prefillRules;
+  }
+  if (projectModalDefaultMode) {
+    projectModalDefaultMode.value = project?.defaultMode === "turbo" || project?.defaultMode === "review" ? project.defaultMode : "";
   }
   if (projectModalDelete) {
     projectModalDelete.hidden = !project;
@@ -4141,7 +4289,7 @@ function renderAutoApproval(payload) {
       pBtn.className = "g-proj-pill" + (effectiveProjectId === proj.id ? " is-active" : "");
       pBtn.setAttribute("aria-selected", String(effectiveProjectId === proj.id));
       const lbl = document.createElement("span");
-      lbl.textContent = proj.name;
+      lbl.textContent = proj.defaultMode === "turbo" ? `${proj.name} ⚡` : proj.name;
       const cntEl = document.createElement("span");
       cntEl.className = "g-proj-pill-count";
       cntEl.textContent = String(cnt);
@@ -8272,15 +8420,18 @@ document.querySelector("#dock-p2-inline-proj-form")?.addEventListener("submit", 
   const conv = getSelectedDetailConv(uiState.lastPayload);
   const existingCount = uiState.lastPayload?.projects?.length || 0;
   const color = PROJECT_PALETTE[existingCount % PROJECT_PALETTE.length];
-  if (inp) inp.value = "";
-  projectUiState.p2InlineNewProjOpen = false;
-  projectUiState.p2ProjPopoverOpen = false;
   try {
     let nextPayload = await autoApprovalAction("create-project", {
       project: { name, color, rules: "" }
     });
     const createdId = nextPayload?.createdProject?.id;
-    if (createdId && conv?.id) {
+    if (!createdId) {
+      throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
+    }
+    if (inp) inp.value = "";
+    projectUiState.p2InlineNewProjOpen = false;
+    projectUiState.p2ProjPopoverOpen = false;
+    if (conv?.id) {
       nextPayload = await autoApprovalAction("update-task-taxonomy", {
         id: conv.id,
         patch: { projectId: createdId }
@@ -8421,6 +8572,9 @@ projectModalForm?.addEventListener("submit", async (event) => {
   const name = (projectModalName?.value || "").trim();
   if (!name) return;
   const rules = (projectModalRules?.value || "").trim();
+  const defaultMode = projectModalDefaultMode?.value === "turbo" || projectModalDefaultMode?.value === "review"
+    ? projectModalDefaultMode.value
+    : "";
   const color = projectUiState.selectedModalColor;
   const editId = projectUiState.editingProjectId;
   const assignConvId = projectUiState.assignAfterCreateConvId;
@@ -8429,14 +8583,17 @@ projectModalForm?.addEventListener("submit", async (event) => {
     if (editId) {
       nextPayload = await autoApprovalAction("update-project", {
         id: editId,
-        patch: { name, color, rules }
+        patch: { name, color, rules, defaultMode }
       });
     } else {
       nextPayload = await autoApprovalAction("create-project", {
-        project: { name, color, rules }
+        project: { name, color, rules, defaultMode }
       });
       const createdId = nextPayload?.createdProject?.id;
-      if (createdId && assignConvId) {
+      if (!createdId) {
+        throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
+      }
+      if (assignConvId) {
         nextPayload = await autoApprovalAction("update-task-taxonomy", {
           id: assignConvId,
           patch: { projectId: createdId }

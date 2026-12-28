@@ -29,7 +29,41 @@
   const approvedButtons = new WeakSet();
   const notifiedPendingCards = new WeakSet();
   const unconfirmedAttempts = new WeakMap();
+  const stateUnavailableAttempts = new WeakMap();
   const reportedHeldReasons = new WeakMap();
+  const explicitOnlyFallbackCards = new WeakSet();
+  const cardDiscoveryMeta = new WeakMap();
+
+  async function sendRuntimeMessageWithWakeRetry(payload, retryDelays = [140, 360], options = {}) {
+    const shouldContinueRetry = typeof options?.shouldContinueRetry === "function"
+      ? options.shouldContinueRetry
+      : null;
+    let lastRes = undefined;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      if (attempt > 0 && shouldContinueRetry && !shouldContinueRetry()) {
+        return { granted: false, reason: "changed-before-click", abortedBeforeRetry: true };
+      }
+      try {
+        const res = await chrome.runtime.sendMessage(payload);
+        if (res !== undefined && res !== null) {
+          if (payload?.type === "claim" && res?.reason === "state-unavailable" && attempt < retryDelays.length) {
+            lastRes = res;
+          } else {
+            return res;
+          }
+        }
+      } catch {
+        // MV3 Service Worker waking or reloading; retry after short backoff
+      }
+      if (attempt < retryDelays.length) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+        if (shouldContinueRetry && !shouldContinueRetry()) {
+          return { granted: false, reason: "changed-before-click", abortedBeforeRetry: true };
+        }
+      }
+    }
+    return lastRes;
+  }
   const inFlightKeys = new Set();
   const instanceId = crypto.randomUUID();
   const observedAttributes = [
@@ -478,21 +512,8 @@
 
   function isAvailable(button) {
     if (!button || button.isConnected === false) return false;
-    if (button.closest("[hidden], [inert], [aria-disabled='true']")) return false;
-    if (button.matches(":disabled")) return false;
-    if (typeof button.checkVisibility === "function" && button.checkVisibility({ visibilityProperty: true })) {
-      return true;
-    }
-    // v4.19.7: 裏タブ / パトロールタブでは content-visibility: auto 等により checkVisibility() が false を返す場合があるため、computedStyle で明示的非表示のみ除外して救済
-    if ((document.visibilityState !== "visible" || isPatrolWorkerTab || smoothLoopBackgroundBridgeHold) && typeof getComputedStyle === "function") {
-      try {
-        const cs = getComputedStyle(button);
-        if (cs && cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse" && cs.opacity !== "0") {
-          return true;
-        }
-      } catch {}
-    }
-    return false;
+    if (button.matches?.(":disabled")) return false;
+    return isElementVisibleOrBackgroundLive(button);
   }
 
   const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
@@ -501,9 +522,10 @@
     "bard-sidenav",
     "side-navigation-content",
     "[role='navigation']",
+    "[role='banner']",
+    "#gb",
     ".conversations-container",
     ".conversation-items-container",
-    "header",
     "input-area-v2",
     ".input-area-container",
     "rich-textarea",
@@ -517,9 +539,18 @@
     "[role='dialog']",
     "[role='alertdialog']",
     ".mdc-dialog",
-    ".cdk-overlay-pane",
     "[role='menu']",
+    "[role='listbox']",
+    "[role='menuitem']",
+    "[role='menuitemradio']",
+    "[role='menuitemcheckbox']",
+    "[role='tooltip']",
+    "[role='status']",
     ".mat-mdc-menu-panel",
+    "mat-tooltip-component",
+    ".mdc-tooltip",
+    "snack-bar-container",
+    "mat-snack-bar-container",
     ".response-footer",
     "message-actions",
     "code-block",
@@ -528,9 +559,15 @@
     "code",
     "[data-gemini-permissions-delete-bar]"
   ].join(", ");
+  const overlayOrHeaderSurfaceSelector = ".cdk-overlay-pane, header";
+  const chatWorkspaceRootSelector = "main, [role='main'], chat-window";
   const conversationMessageSelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container";
+  const proseOrMessageHistorySelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, user-query, .user-query-container, .query-text, .markdown, p, li, blockquote, pre, code";
   const activeChatThreadRootSelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, chat-window, infinite-scroller, #chat-history, main, [role='main']";
-  const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, infinite-scroller, #chat-history, main, [role='main'], chat-window";
+  const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, infinite-scroller, #chat-history, main, [role='main'], chat-window, .cdk-overlay-container";
+  // Strict active step counter or explicit permission prompt ONLY (never bare nouns like "パソコン", "確認", "ツール")
+  const activeStepProgressRe = /(?:ステップ\s*\d+\s*\/\s*\d+|\bstep\s+\d+\s*(?:\/|of)\s*\d+)/i;
+  const strictStepOrApprovalPromptRe = /(?:allow\s+gemini\s+to\b|allow\s+\S.*\s+to\s+use\b|do\s+you\s+want\s+to\s+(?:allow|proceed|continue)\b|このアプリでの操作を許可|使用を許可しますか|アクセスを許可しますか|実行を許可しますか|許可しますか|続行してもよろしいですか)/i;
 
   function isPlausibleCardHeight(rect, minHeight, maxHeight = 680) {
     const h = Number(rect?.height) || 0;
@@ -540,8 +577,288 @@
     return false;
   }
 
+  const explicitNonInheritingHideStyleRe = /(?:^|;)\s*(?:display\s*:\s*none|opacity\s*:\s*0(?:\.0+)?)\s*(?:;|$)/i;
+  const explicitVisibilityHiddenStyleRe = /(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)\s*(?:;|$)/i;
+  const explicitVisibilityVisibleStyleRe = /(?:^|;)\s*visibility\s*:\s*visible\s*(?:;|$)/i;
+
+  function inspectOwnExplicitHideFlags(node) {
+    if (!node || node.isConnected === false) {
+      return { hardHidden: true, visibilityHidden: true, visibilityVisible: false };
+    }
+    if (node.matches?.("[hidden], [inert], [aria-hidden='true'], [aria-disabled='true']")) {
+      return { hardHidden: true, visibilityHidden: false, visibilityVisible: false };
+    }
+    const inlineStyle = node.getAttribute?.("style") || "";
+    if (inlineStyle && explicitNonInheritingHideStyleRe.test(inlineStyle)) {
+      return { hardHidden: true, visibilityHidden: false, visibilityVisible: false };
+    }
+    let visibilityHidden = Boolean(inlineStyle && explicitVisibilityHiddenStyleRe.test(inlineStyle));
+    let visibilityVisible = Boolean(inlineStyle && explicitVisibilityVisibleStyleRe.test(inlineStyle));
+    if (typeof getComputedStyle === "function") {
+      try {
+        const cs = getComputedStyle(node);
+        if (cs) {
+          if (cs.display === "none" || cs.opacity === "0") {
+            return { hardHidden: true, visibilityHidden: false, visibilityVisible: false };
+          }
+          if (cs.visibility === "hidden" || cs.visibility === "collapse") {
+            visibilityHidden = true;
+            visibilityVisible = false;
+          } else if (cs.visibility === "visible" && !inlineStyle) {
+            // Leave ancestor inline style inheritance decidable when mock getComputedStyle doesn't propagate
+          }
+        }
+      } catch {}
+    }
+    return { hardHidden: false, visibilityHidden, visibilityVisible };
+  }
+
+  function isExplicitlyHiddenDomNode(el, scanCache = null) {
+    if (!el || el.isConnected === false) return true;
+    if (scanCache && scanCache.has(el)) return scanCache.get(el);
+    // Walk self -> ancestors checking non-overrideable hides (display:none, opacity:0, [hidden], [inert], [aria-hidden], [aria-disabled])
+    // and inherited visibility:hidden (unless a nearer child explicitly set visibility:visible).
+    const chain = [];
+    let cur = el;
+    let decided = null;
+    let sawVisibilityOverride = false;
+    while (cur) {
+      if (scanCache && scanCache.has(cur) && scanCache.get(cur) === true && !sawVisibilityOverride) {
+        decided = true;
+        break;
+      }
+      chain.push(cur);
+      const flags = inspectOwnExplicitHideFlags(cur);
+      if (flags.hardHidden) {
+        decided = true;
+        break;
+      }
+      if (flags.visibilityHidden && !sawVisibilityOverride) {
+        decided = true;
+        break;
+      }
+      if (flags.visibilityVisible) {
+        sawVisibilityOverride = true;
+      }
+      cur = cur.parentElement || null;
+    }
+    const result = decided === true;
+    if (scanCache) {
+      scanCache.set(el, result);
+      if (!result && !sawVisibilityOverride) {
+        for (const node of chain) {
+          if (!scanCache.has(node)) scanCache.set(node, false);
+        }
+      }
+    }
+    return result;
+  }
+
+  function isElementVisibleOrBackgroundLive(el, scanCache = null) {
+    if (isExplicitlyHiddenDomNode(el, scanCache)) return false;
+    if (typeof el.checkVisibility === "function") {
+      if (el.checkVisibility({ visibilityProperty: true })) {
+        return true;
+      }
+      // In foreground tabs, trust checkVisibility() === false; in background/patrol tabs, rescue content-visibility: auto skips ONLY when neither self nor any ancestor is explicitly hidden
+      if (document.visibilityState === "visible" && !isPatrolWorkerTab && !smoothLoopBackgroundBridgeHold) {
+        return false;
+      }
+      return true;
+    }
+    return true;
+  }
+
+  function pruneInvisibleOrProseChildrenFromClone(liveNode, cloneNode, scanCache = null) {
+    const liveChildren = liveNode?.children;
+    const cloneChildren = cloneNode?.children;
+    if (!liveChildren || !cloneChildren) return;
+    const len = Math.min(liveChildren.length, cloneChildren.length);
+    for (let i = len - 1; i >= 0; i--) {
+      const liveChild = liveChildren[i];
+      const cloneChild = cloneChildren[i];
+      const excludeChild =
+        !liveChild ||
+        Boolean(liveChild.matches?.(proseOrMessageHistorySelector)) ||
+        Boolean(liveChild.matches?.(approvalExcludedAreaSelector)) ||
+        !isElementVisibleOrBackgroundLive(liveChild, scanCache);
+      if (excludeChild) {
+        if (typeof cloneChild?.remove === "function") {
+          cloneChild.remove();
+        } else if (Array.isArray(cloneNode.children)) {
+          cloneNode.children.splice(i, 1);
+        }
+      } else {
+        pruneInvisibleOrProseChildrenFromClone(liveChild, cloneChild, scanCache);
+      }
+    }
+  }
+
+  function extractNonProseOwnText(el, scanCache = null) {
+    const cache = scanCache || new WeakMap();
+    if (!el || !isElementVisibleOrBackgroundLive(el, cache)) return "";
+    if (typeof el.cloneNode === "function") {
+      try {
+        const clone = el.cloneNode(true);
+        pruneInvisibleOrProseChildrenFromClone(el, clone, cache);
+        if (typeof clone.querySelectorAll === "function") {
+          for (const bad of clone.querySelectorAll(`${proseOrMessageHistorySelector}, ${approvalExcludedAreaSelector}, [hidden], [inert], [aria-hidden='true']`)) {
+            bad.remove?.();
+          }
+        }
+        return (clone.textContent || "").replace(/\s+/g, " ").trim();
+      } catch {}
+    }
+    return (el.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function extractOverlayNonButtonText(paneEl) {
+    if (!paneEl || typeof paneEl.cloneNode !== "function") {
+      return (paneEl?.textContent || "").replace(/\s+/g, " ").trim();
+    }
+    try {
+      const clone = paneEl.cloneNode(true);
+      if (typeof clone.querySelectorAll === "function") {
+        for (const uiNode of clone.querySelectorAll("button, [role='button'], mat-icon, svg")) {
+          uiNode.remove?.();
+        }
+      }
+      return (clone.textContent || "").replace(/\s+/g, " ").trim();
+    } catch {
+      return (paneEl.textContent || "").replace(/\s+/g, " ").trim();
+    }
+  }
+
+  function isAllowedChatStepHeader(headerEl) {
+    if (!headerEl || headerEl.closest?.(approvalExcludedAreaSelector)) return false;
+    // Header inside an actual conversation message card is allowed
+    if (headerEl.closest?.(conversationMessageSelector)) return true;
+    if (headerEl.closest?.(proseOrMessageHistorySelector)) return false;
+    const txt = extractNonProseOwnText(headerEl);
+    if (!txt || txt.length > 260) return false;
+    // Outside message cards, <header> remains excluded by default unless inside the chat area AND showing an active step counter (e.g. ステップ 1/2) or explicit permission prompt outside prose descendants
+    const inChatRoot = Boolean(headerEl.closest?.(chatWorkspaceRootSelector));
+    if (inChatRoot && (activeStepProgressRe.test(txt) || strictStepOrApprovalPromptRe.test(txt))) {
+      return true;
+    }
+    return false;
+  }
+
+  function findLiveChatStepToolbarControls(chatRootEl = null) {
+    const root = chatRootEl || document.querySelector(chatWorkspaceRootSelector);
+    if (!root || root === document.body) return [];
+    const scanCache = new WeakMap();
+    const controls = [];
+    // Never inspect root.textContent or prose/message descendants; only inspect dedicated live UI toolbar / step controls
+    const candidates = root.querySelectorAll("header, [role='toolbar'], [data-test-id*='step'], button, [role='button']");
+    for (const el of candidates) {
+      if (!isElementVisibleOrBackgroundLive(el, scanCache)) continue;
+      if (el.closest?.(approvalExcludedAreaSelector)) continue;
+      if (el.closest?.(proseOrMessageHistorySelector)) continue;
+      const txt = extractNonProseOwnText(el, scanCache);
+      if (txt.length >= 4 && txt.length <= 96 && activeStepProgressRe.test(txt)) {
+        controls.push(el);
+      }
+    }
+    return controls;
+  }
+
+  function isPureExplicitPermissionPillPane(paneEl) {
+    if (!paneEl || paneEl.closest?.(approvalExcludedAreaSelector)) return false;
+    // A standalone connected pill overlay must NOT contain any unrelated descriptive prose (e.g. "通知の設定") outside the button(s)
+    if (extractOverlayNonButtonText(paneEl) !== "") return false;
+    const paneButtons = Array.from(paneEl.querySelectorAll("button, [role='button']"))
+      .filter((b) => isAvailable(b) && !isExcludedApprovalElement(b));
+    if (paneButtons.length < 1 || paneButtons.length > 3) return false;
+    const nonRejectBtns = paneButtons.filter((b) => !matchesButtonPattern(b, rejectLabelPattern));
+    if (nonRejectBtns.length === 0) return false;
+    if (!nonRejectBtns.every((b) => matchesButtonPattern(b, explicitPermissionLabelPattern))) return false;
+    return selectStrictExplicitAllowButton(nonRejectBtns) !== null;
+  }
+
+  function hasSelfContainedOverlayStepContext(paneEl) {
+    if (!paneEl || paneEl.closest?.(approvalExcludedAreaSelector)) return false;
+    const cleanText = extractNonProseOwnText(paneEl);
+    return Boolean(cleanText) && (activeStepProgressRe.test(cleanText) || strictStepOrApprovalPromptRe.test(cleanText));
+  }
+
+  function hasAllowedOverlayStepContext(paneEl, chatRootEl = null) {
+    if (!paneEl || paneEl.closest?.(approvalExcludedAreaSelector)) return false;
+    if (hasSelfContainedOverlayStepContext(paneEl)) {
+      return true;
+    }
+    if (!isPureExplicitPermissionPillPane(paneEl)) {
+      return false;
+    }
+    const stepControls = findLiveChatStepToolbarControls(chatRootEl);
+    if (stepControls.length === 0) return false;
+
+    // 1) Prefer explicit ARIA target linkage (aria-controls / aria-owns).
+    //    Distinguish attribute presence from resolution: if an explicit target ID is declared
+    //    but unresolved (not yet mounted) or resolves ambiguously to 0 / 2+ panes, fail closed!
+    let hasExplicitAriaTargetDeclaration = false;
+    const linkedOverlayPanes = new Set();
+    for (const ctrl of stepControls) {
+      const holders = [ctrl, ctrl.parentElement].filter(Boolean);
+      for (const h of holders) {
+        for (const attr of ["aria-controls", "aria-owns"]) {
+          const rawIds = (h.getAttribute?.(attr) || "").trim();
+          if (!rawIds) continue;
+          const ids = rawIds.split(/\s+/).filter(Boolean);
+          if (ids.length === 0) continue;
+          hasExplicitAriaTargetDeclaration = true;
+          for (const id of ids) {
+            const target = document.getElementById?.(id);
+            const targetPane = target?.matches?.(".cdk-overlay-pane") ? target : target?.closest?.(".cdk-overlay-pane");
+            if (targetPane && isPureExplicitPermissionPillPane(targetPane)) {
+              linkedOverlayPanes.add(targetPane);
+            }
+          }
+        }
+      }
+    }
+    if (hasExplicitAriaTargetDeclaration) {
+      if (linkedOverlayPanes.size !== 1) return false;
+      return linkedOverlayPanes.has(paneEl);
+    }
+
+    // 2) Only when NO explicit ARIA target is declared, require unambiguous 1-to-1 correspondence (fail closed if 2+ pure pill overlays coexist)
+    const allPureConnectedPanes = Array.from(document.querySelectorAll(".cdk-overlay-pane"))
+      .filter((p) => !hasSelfContainedOverlayStepContext(p) && isPureExplicitPermissionPillPane(p));
+    return allPureConnectedPanes.length === 1 && allPureConnectedPanes[0] === paneEl;
+  }
+
   function isExcludedApprovalElement(el) {
-    return Boolean(el?.closest?.(approvalExcludedAreaSelector));
+    if (!el) return true;
+    if (el.closest?.(approvalExcludedAreaSelector)) return true;
+    const headerAncestor = el.matches?.("header") ? el : el.closest?.("header");
+    if (headerAncestor && !isAllowedChatStepHeader(headerAncestor)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isRestrictedExplicitSurface(el) {
+    if (!el) return false;
+    if (explicitOnlyFallbackCards.has(el)) return true;
+    if (el.matches?.(overlayOrHeaderSurfaceSelector)) return !el.closest?.(conversationMessageSelector);
+    if (el.closest?.(overlayOrHeaderSurfaceSelector)) return !el.closest?.(conversationMessageSelector);
+    return false;
+  }
+
+  function selectStrictExplicitAllowButton(explicitAllows) {
+    if (!Array.isArray(explicitAllows) || explicitAllows.length === 0) return null;
+    if (explicitAllows.length === 1) return explicitAllows[0];
+    // Only pick between 2 explicit buttons when they form a distinct Always-Allow vs Once/Primary permission tier pair
+    if (explicitAllows.length === 2) {
+      const alwaysMatches = explicitAllows.filter((b) => matchesButtonPattern(b, alwaysAllowLabelPattern));
+      const nonAlwaysMatches = explicitAllows.filter((b) => !matchesButtonPattern(b, alwaysAllowLabelPattern));
+      if (alwaysMatches.length === 1 && nonAlwaysMatches.length === 1) {
+        return alwaysMatches[0];
+      }
+    }
+    // Ambiguous multiple explicit permission buttons without distinct tier -> fail closed
+    return null;
   }
 
   function isActionableApprovalButton(btn) {
@@ -578,13 +895,40 @@
     const root = document.querySelector("main, [role='main'], chat-window") || document.body;
     if (!root) return result;
 
-    const allButtons = root.querySelectorAll("button, [role='button']");
-    for (const btn of allButtons) {
+    // v4.19.17: Also scan eligible non-menu/non-dialog .cdk-overlay-pane & chat step header surfaces (e.g. [パソコン] [ステップ 1/2] -> [許可する] pill)
+    const buttonSet = new Set(root.querySelectorAll("button, [role='button']"));
+    if (root !== document.body) {
+      for (const surface of document.querySelectorAll(overlayOrHeaderSurfaceSelector)) {
+        if (isExcludedApprovalElement(surface)) continue;
+        if (surface.matches?.(".cdk-overlay-pane") && !hasAllowedOverlayStepContext(surface, root)) continue;
+        for (const b of surface.querySelectorAll("button, [role='button']")) {
+          buttonSet.add(b);
+        }
+      }
+    }
+
+    for (const btn of buttonSet) {
       if (!isActionableApprovalButton(btn)) continue;
       const remyAncestor = btn.closest?.("remy-confirmation-card-v2, remy-confirmation-card");
       if (remyAncestor && !remyAncestor.classList?.contains("draft-approval")) continue;
       if (matchesButtonPattern(btn, rejectLabelPattern)) continue;
       if (!matchesButtonPattern(btn, allowLabelPattern)) continue;
+
+      const inConversationMessage = Boolean(btn.closest?.(conversationMessageSelector));
+      const inActiveChatThread = inConversationMessage || Boolean(btn.closest?.(activeChatThreadRootSelector));
+      const overlayPaneAncestor = !inConversationMessage ? (btn.closest?.(".cdk-overlay-pane") || null) : null;
+      if (overlayPaneAncestor && !hasAllowedOverlayStepContext(overlayPaneAncestor, root)) {
+        continue;
+      }
+      const headerScopeAncestor = !inConversationMessage ? (btn.closest?.("header") || null) : null;
+      // Immutable boundary & restriction carried from origin button through final click
+      const scopeRoot = overlayPaneAncestor || headerScopeAncestor || null;
+      const inOverlayOrHeader = Boolean(scopeRoot);
+      // Outside chat thread messages, step-header/CDK-overlay surfaces strictly require an explicit permission label (e.g. 許可する / Allow)
+      if (inOverlayOrHeader && !matchesButtonPattern(btn, explicitPermissionLabelPattern)) {
+        continue;
+      }
+
       // すでに検出済みのカード内のボタンならスキップ
       let alreadyCovered = false;
       for (const existing of seen) {
@@ -592,32 +936,46 @@
       }
       if (alreadyCovered) continue;
 
-      const inConversationMessage = Boolean(btn.closest?.(conversationMessageSelector));
-      const inActiveChatThread = inConversationMessage || Boolean(btn.closest?.(activeChatThreadRootSelector));
+      let matchedCard = null;
+      let isFallbackSingleMatch = false;
+      const isWithinSameBoundaryScope = (b) => {
+        if (!isActionableApprovalButton(b)) return false;
+        if (scopeRoot) return scopeRoot.contains(b);
+        if (b.closest?.(overlayOrHeaderSurfaceSelector) && !b.closest?.(conversationMessageSelector)) {
+          return false;
+        }
+        return true;
+      };
 
       // 最大 8 階層上へ辿り、ペアとなる Cancel/Deny/許可しない ボタンを含む最小の確認カードコンテナを特定
+      // scopeRoot (.cdk-overlay-pane / header) がある場合はその境界を外へ絶対に越えない（外側のボタンも内側の header/overlay ボタンを借用しない）
       let container = btn.parentElement;
-      let matchedCard = null;
       for (let depth = 0; depth < 8 && container && container !== root && container !== document.body; depth++) {
+        if (scopeRoot && !scopeRoot.contains(container)) break;
         if (container.matches?.(cardBoundarySelector)) break;
         if (container.matches?.(approvalExcludedAreaSelector)) break;
+        if (!scopeRoot && container.matches?.(overlayOrHeaderSurfaceSelector)) break;
         const innerBtns = Array.from(container.querySelectorAll("button, [role='button']"))
-          .filter((b) => isActionableApprovalButton(b));
+          .filter(isWithinSameBoundaryScope);
         const hasReject = innerBtns.some((b) => b !== btn && matchesButtonPattern(b, rejectLabelPattern));
         if (hasReject) {
           if (innerBtns.length >= 2 && innerBtns.length <= 6) {
             const rect = container.getBoundingClientRect();
             const txt = (container.textContent || "").trim();
             if (isPlausibleCardHeight(rect, 36, 680) && txt.length >= 6 && txt.length <= 3500) {
-              // テキストが十分にある親カード層（タイトルや引数を含む層）まで 1〜2 段だけ広げる
+              // テキストが十分にある親カード層（タイトルや引数を含む層）まで 1〜2 段だけ広げる（scopeRoot 境界は厳守）
               let best = container;
               for (let up = 0; up < 2 && ((best.textContent || "").trim().length < 100) && best.parentElement && best.parentElement !== root && best.parentElement !== document.body; up++) {
                 const parent = best.parentElement;
+                if (scopeRoot && !scopeRoot.contains(parent)) break;
                 if (parent.matches?.(cardBoundarySelector)) break;
                 if (parent.matches?.(approvalExcludedAreaSelector)) break;
+                if (!scopeRoot && parent.matches?.(overlayOrHeaderSurfaceSelector)) break;
                 const pRect = parent.getBoundingClientRect();
                 const pBtns = Array.from(parent.querySelectorAll("button, [role='button']"))
-                  .filter((b) => isActionableApprovalButton(b));
+                  .filter(isWithinSameBoundaryScope);
+                // Never merge buttons across a nested header or .cdk-overlay-pane boundary into an outer card
+                if (!scopeRoot && pBtns.some((b) => Boolean(b.closest?.(overlayOrHeaderSurfaceSelector)))) break;
                 if ((Number(pRect?.height) || 0) <= 680 && pBtns.length <= 6) {
                   best = parent;
                 } else {
@@ -630,7 +988,7 @@
                 inActiveChatThread ||
                 genericToolConfirmHintRe.test(bestTxt) ||
                 best.tagName.includes("-") ||
-                isExplicitPermissionBtn
+                (inOverlayOrHeader && isExplicitPermissionBtn)
               ) {
                 matchedCard = best;
               }
@@ -638,32 +996,49 @@
           }
           if (matchedCard) break;
         }
+        if (scopeRoot && container === scopeRoot) break;
         container = container.parentElement;
       }
 
-      // 会話スレッド内（<model-response> 確定前のストリーミング枠を含む）に明確な許可ボタン（「許可する」「一度許可する」「常に許可」「Allow」等）が出現した場合も救済
-      if (!matchedCard && inActiveChatThread && matchesButtonPattern(btn, explicitPermissionLabelPattern)) {
+      // 会話スレッド内（<model-response> 確定前のストリーミング枠）または上部ステップバー / CDKオーバーレイに明確な許可ボタン（「許可する」「一度許可する」「常に許可」「Allow」等）が出現した場合も救済
+      if (!matchedCard && (inActiveChatThread || inOverlayOrHeader) && matchesButtonPattern(btn, explicitPermissionLabelPattern)) {
         let singleContainer = btn.parentElement;
         for (let depth = 0; depth < 6 && singleContainer && singleContainer !== root && singleContainer !== document.body; depth++) {
+          if (scopeRoot && !scopeRoot.contains(singleContainer)) break;
           if (singleContainer.matches?.(cardBoundarySelector)) break;
           if (singleContainer.matches?.(approvalExcludedAreaSelector)) break;
           const innerBtns = Array.from(singleContainer.querySelectorAll("button, [role='button']"))
-            .filter((b) => isActionableApprovalButton(b));
+            .filter(isWithinSameBoundaryScope);
+          if (!scopeRoot && innerBtns.some((b) => Boolean(b.closest?.(overlayOrHeaderSurfaceSelector)))) break;
           if (innerBtns.length >= 1 && innerBtns.length <= 5) {
             const rect = singleContainer.getBoundingClientRect();
             const txt = (singleContainer.textContent || "").trim();
-            if (isPlausibleCardHeight(rect, 28, 680) && txt.length >= 2 && txt.length <= 3500) {
+            if (isPlausibleCardHeight(rect, 24, 680) && txt.length >= 2 && txt.length <= 3500) {
               matchedCard = singleContainer;
-              if (txt.length >= 24) break;
+              if (txt.length >= 24 || (scopeRoot && singleContainer === scopeRoot) || singleContainer.matches?.(overlayOrHeaderSurfaceSelector)) break;
             }
           } else {
             break;
           }
+          if ((scopeRoot && singleContainer === scopeRoot) || singleContainer.matches?.(overlayOrHeaderSurfaceSelector)) break;
           singleContainer = singleContainer.parentElement;
+        }
+        if (!matchedCard && inOverlayOrHeader) {
+          matchedCard = btn;
+        }
+        if (matchedCard) {
+          isFallbackSingleMatch = true;
+          explicitOnlyFallbackCards.add(matchedCard);
         }
       }
 
       if (matchedCard && !seen.has(matchedCard)) {
+        cardDiscoveryMeta.set(matchedCard, {
+          restrictedExplicitOnly: inOverlayOrHeader || isFallbackSingleMatch,
+          scopeRoot,
+          overlayPane: overlayPaneAncestor,
+          headerScope: headerScopeAncestor
+        });
         seen.add(matchedCard);
         result.push(matchedCard);
       }
@@ -672,22 +1047,53 @@
   }
 
   // 会話メッセージ内承認カード・Workspace 権限カード・ローカル/MCP 確認カード・Backup アラートの全パターンで前向きに許可ボタンを解決
-  function resolveCardButtons(section) {
+  function resolveCardButtons(section, discoveryMeta = null) {
+    const scopeRoot = discoveryMeta?.scopeRoot || null;
+    const restrictedExplicitOnly = Boolean(discoveryMeta?.restrictedExplicitOnly) || isRestrictedExplicitSurface(section);
+    const withinScope = (btn) => {
+      if (!isActionableApprovalButton(btn)) return false;
+      if (scopeRoot) return scopeRoot.contains(btn);
+      // When card was NOT discovered inside an overlay/header scope, never pull in buttons from a nested header or overlay pane
+      if (!section.closest?.(overlayOrHeaderSurfaceSelector) && !section.matches?.(overlayOrHeaderSurfaceSelector)) {
+        if (btn.closest?.(overlayOrHeaderSurfaceSelector) && !btn.closest?.(conversationMessageSelector)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    let candidates = [];
     const group = section.querySelector(".button-group") || section;
-    let candidates = Array.from(group.querySelectorAll(":scope > gem-button button, :scope > button, gem-button button, :scope > [role='button']"))
-      .filter((btn, idx, arr) => arr.indexOf(btn) === idx && isActionableApprovalButton(btn));
-    if (candidates.length < 2) {
-      candidates = Array.from(section.querySelectorAll("button, [role='button']"))
-        .filter((btn, idx, arr) => arr.indexOf(btn) === idx && isActionableApprovalButton(btn));
+    if (restrictedExplicitOnly) {
+      // On restricted surfaces (overlay / step header / single-button fallback), NEVER narrow to .button-group first,
+      // so sibling buttons outside .button-group cannot bypass ambiguity detection.
+      const fullScope = scopeRoot || section;
+      candidates = Array.from(fullScope.querySelectorAll("button, [role='button']"))
+        .filter((btn, idx, arr) => arr.indexOf(btn) === idx && withinScope(btn));
+      if (candidates.length === 0 && fullScope.matches?.("button, [role='button']") && withinScope(fullScope)) {
+        candidates = [fullScope];
+      }
+    } else {
+      candidates = Array.from(group.querySelectorAll(":scope > gem-button button, :scope > button, gem-button button, :scope > [role='button']"))
+        .filter((btn, idx, arr) => arr.indexOf(btn) === idx && withinScope(btn));
+      if (candidates.length < 2) {
+        candidates = Array.from(section.querySelectorAll("button, [role='button']"))
+          .filter((btn, idx, arr) => arr.indexOf(btn) === idx && withinScope(btn));
+      }
+      if (candidates.length === 0 && section.matches?.("button, [role='button']") && withinScope(section)) {
+        candidates = [section];
+      }
     }
     if (candidates.length === 0) return null;
-
     const rejectMatches = candidates.filter((btn) => matchesButtonPattern(btn, rejectLabelPattern));
-    const allowMatches = candidates.filter((btn) => matchesButtonPattern(btn, allowLabelPattern));
+    const effectiveAllowPattern = restrictedExplicitOnly ? explicitPermissionLabelPattern : allowLabelPattern;
+    const allowMatches = candidates.filter((btn) => matchesButtonPattern(btn, effectiveAllowPattern));
     const nonRejectAllows = allowMatches.filter((btn) => !rejectMatches.includes(btn));
 
     if (nonRejectAllows.length >= 1 && rejectMatches.length >= 1) {
-      const selectedAllow = selectPreferredAllowButton(nonRejectAllows);
+      const selectedAllow = restrictedExplicitOnly
+        ? selectStrictExplicitAllowButton(nonRejectAllows)
+        : selectPreferredAllowButton(nonRejectAllows);
       if (selectedAllow) {
         return {
           allow: selectedAllow,
@@ -695,9 +1101,12 @@
           knownLabel: true
         };
       }
+      if (restrictedExplicitOnly) {
+        return null;
+      }
     }
 
-    if (candidates.length >= 2 && group.classList?.contains("button-group")) {
+    if (!restrictedExplicitOnly && candidates.length >= 2 && group.classList?.contains("button-group")) {
       const primary = only(group, ":scope > gem-button.primary-button button");
       const secondary = only(group, ":scope > gem-button.secondary-button button");
       if (
@@ -714,10 +1123,10 @@
       }
     }
 
-    // 会話スレッド内の単一明確許可ボタン（または拒否側が非定型ラベルのカード）でも許可側へ倒して解決
-    if (section.closest?.(activeChatThreadRootSelector)) {
+    // 会話スレッド内または上部ステップバー / CDKオーバーレイの単一明確許可ボタン（または拒否側が非定型ラベルのカード）でも許可側へ倒して解決
+    if (section.closest?.(activeChatThreadRootSelector) || section.closest?.(overlayOrHeaderSurfaceSelector) || section.matches?.("button, [role='button']")) {
       const explicitAllows = nonRejectAllows.filter((btn) => matchesButtonPattern(btn, explicitPermissionLabelPattern));
-      const selectedExplicit = selectPreferredAllowButton(explicitAllows);
+      const selectedExplicit = selectStrictExplicitAllowButton(explicitAllows);
       if (selectedExplicit) {
         return {
           allow: selectedExplicit,
@@ -861,12 +1270,27 @@
 
   function inspectCardElement(element) {
     if (isExcludedApprovalElement(element)) return null;
+    const discoveryMeta = cardDiscoveryMeta.get(element) || null;
+    const overlayPane = discoveryMeta?.overlayPane ||
+      (!element.closest?.(conversationMessageSelector)
+        ? (element.matches?.(".cdk-overlay-pane") ? element : element.closest?.(".cdk-overlay-pane"))
+        : null);
+    if (overlayPane && !hasAllowedOverlayStepContext(overlayPane, null)) {
+      return null;
+    }
+    const headerScope = discoveryMeta?.headerScope ||
+      (!element.closest?.(conversationMessageSelector)
+        ? (element.matches?.("header") ? element : element.closest?.("header"))
+        : null);
+    if (headerScope && !isAllowedChatStepHeader(headerScope)) {
+      return null;
+    }
     const section = only(element, "gem-banner > section.gem-banner-container") ||
       element.querySelector("section.gem-banner-container") ||
       element;
     if (!section) return null;
 
-    const resolved = resolveCardButtons(section);
+    const resolved = resolveCardButtons(section, discoveryMeta);
     if (!resolved) return null;
 
     const rawCommand = extractCommandText(section) || buttonLabel(resolved.allow) || "permission-approval";
@@ -992,62 +1416,96 @@
     });
   }
 
-  async function processMatchedCard(element, initialCommand, url, conversationId) {
+  function verifyClaimedCardIdentity(element, { url, conversationId, cardKey, initialCommand, initialAllow }) {
+    const liveUrl = currentUrl();
+    if (!liveUrl || liveUrl !== url) {
+      return { ok: false, liveUrl, recheck: null, detail: "クリック直前の再確認でURLが変化したため保留しました。" };
+    }
+    if (extractConversationId(liveUrl) !== conversationId || !isTargetConversation()) {
+      return { ok: false, liveUrl, recheck: null, detail: "クリック直前の再確認で対象会話が変化したため保留しました。" };
+    }
+    if (!element?.isConnected || (initialAllow && !initialAllow.isConnected)) {
+      return { ok: false, liveUrl, recheck: null, detail: "クリック直前の再確認で対象要素が変化したため保留しました。" };
+    }
+    const recheck = inspectCardElement(element);
+    if (!recheck || !recheck.knownLabel || !canAttemptButton(recheck.allow) || matchesButtonPattern(recheck.allow, rejectLabelPattern)) {
+      return { ok: false, liveUrl, recheck, detail: "クリック直前の再確認でボタン状態が変化したため保留しました。" };
+    }
+    const liveCommand = recheck.command || "command-approval";
+    if (liveCommand !== initialCommand || (initialAllow && recheck.allow !== initialAllow)) {
+      return { ok: false, liveUrl, recheck, detail: "クリック直前の再確認で承認コマンドまたは対象ボタンが変化したため保留しました。" };
+    }
+    const liveRespInfo = extractResponseInfo(element);
+    const liveCardKey = `${conversationId}::${liveRespInfo.responseId}::${liveRespInfo.cardIndex}::${liveCommand}`;
+    if (liveCardKey !== cardKey) {
+      return { ok: false, liveUrl, recheck, detail: "クリック直前の再確認でカード識別子が変化したため保留しました。" };
+    }
+    return { ok: true, liveUrl, recheck, detail: "" };
+  }
+
+  async function processMatchedCard(element, initialCommand, initialAllow, url, conversationId) {
     const responseInfo = extractResponseInfo(element);
     const cardKey = `${conversationId}::${responseInfo.responseId}::${responseInfo.cardIndex}::${initialCommand}`;
     if (inFlightKeys.has(cardKey)) return;
     inFlightKeys.add(cardKey);
+    const identitySpec = { url, conversationId, cardKey, initialCommand, initialAllow };
 
     try {
-      const claimResult = await chrome.runtime.sendMessage({
-        source: "gemini-auto-approval-content",
-        type: "claim",
-        url,
-        conversationId,
-        cardKey,
-        command: initialCommand
-      }).catch(() => ({ granted: false, reason: "state-unavailable" }));
+      const claimResult = (await sendRuntimeMessageWithWakeRetry(
+        {
+          source: "gemini-auto-approval-content",
+          type: "claim",
+          url,
+          conversationId,
+          cardKey,
+          command: initialCommand
+        },
+        [140, 360],
+        {
+          shouldContinueRetry: () => verifyClaimedCardIdentity(element, identitySpec).ok
+        }
+      )) ?? { granted: false, reason: "state-unavailable" };
 
       if (!claimResult?.granted) {
+        if (claimResult?.reason === "changed-before-click") {
+          scheduleDelayedRetry(60);
+          return;
+        }
         if (!claimResult || claimResult.reason === "state-unavailable") {
-          reportHeldOnce(
-            element,
-            "state-unavailable",
-            "処理済み状態を確認できないため、自動承認を保留しました。",
-            url,
-            initialCommand
-          );
+          const prevTries = stateUnavailableAttempts.get(element) || 0;
+          if (prevTries < 3) {
+            stateUnavailableAttempts.set(element, prevTries + 1);
+            scheduleDelayedRetry(retryCooldownMs * (prevTries + 1));
+          } else {
+            reportHeldOnce(
+              element,
+              "state-unavailable",
+              "処理済み状態を確認できないため、自動承認を保留しました。",
+              url,
+              initialCommand
+            );
+          }
         } else if (claimResult.reason === "retry-cooldown" || claimResult.reason === "in-flight") {
           scheduleDelayedRetry(claimResult.retryAfterMs ?? retryCooldownMs);
         }
         return;
       }
+      stateUnavailableAttempts.delete(element);
 
-      const liveUrl = currentUrl();
-      if (!isTargetConversation() || !liveUrl || !element.isConnected) {
+      const verified = verifyClaimedCardIdentity(element, identitySpec);
+      if (!verified.ok) {
         await reportDecision({
           outcome: "held",
           reason: "changed-before-click",
-          detail: "クリック直前の再確認で対象状態が変化したため保留しました。",
-          url: liveUrl || url,
+          detail: verified.detail,
+          url: verified.liveUrl || url,
           command: initialCommand,
           cardKey
         });
+        scheduleDelayedRetry(60);
         return;
       }
-
-      const recheck = inspectCardElement(element);
-      if (!recheck || !recheck.knownLabel || !canAttemptButton(recheck.allow) || matchesButtonPattern(recheck.allow, rejectLabelPattern)) {
-        await reportDecision({
-          outcome: "held",
-          reason: "changed-before-click",
-          detail: "クリック直前の再確認でボタン状態が変化したため保留しました。",
-          url: liveUrl,
-          command: recheck?.command || initialCommand,
-          cardKey
-        });
-        return;
-      }
+      const { liveUrl, recheck } = verified;
 
       const hadDraftApproval = element.matches("remy-confirmation-card-v2, remy-confirmation-card") &&
         element.classList.contains("draft-approval");
@@ -1099,7 +1557,17 @@
     } catch {}
   }
 
+  let lazyConfigFetchInFlight = false;
   async function evaluateAutoApproval() {
+    if (autoApprovalRevision === 0 && !lazyConfigFetchInFlight) {
+      lazyConfigFetchInFlight = true;
+      const cfg = await sendRuntimeMessageWithWakeRetry({ source: "gemini-auto-approval-content", type: "get-config" }, [120, 320]);
+      lazyConfigFetchInFlight = false;
+      if (autoApprovalRevision === 0 && cfg && typeof cfg === "object") {
+        autoApprovalRevision += 1;
+        setAutoApprovalConfig(cfg, false);
+      }
+    }
     if (!isTargetConversation()) return;
     if (evaluating) {
       pendingEvaluate = true;
@@ -1136,7 +1604,7 @@
           );
           continue;
         }
-        await processMatchedCard(element, inspected.command || "command-approval", url, conversationId);
+        await processMatchedCard(element, inspected.command || "command-approval", inspected.allow, url, conversationId);
       }
     } finally {
       evaluating = false;
@@ -5691,8 +6159,13 @@
   globalThis.navigation?.addEventListener("navigatesuccess", onUrlChanged);
   void chrome.runtime.sendMessage({ source: "gemini-dashboard-content", type: "settings" })
     .then((enabled) => { if (monitorRevision === 0) setDashboardMonitoring(enabled === true); }).catch(() => {});
-  void chrome.runtime.sendMessage({ source: "gemini-auto-approval-content", type: "get-config" })
-    .then((config) => { if (autoApprovalRevision === 0 && config) setAutoApprovalConfig(config, true); }).catch(() => {});
+  void sendRuntimeMessageWithWakeRetry({ source: "gemini-auto-approval-content", type: "get-config" })
+    .then((config) => {
+      if (autoApprovalRevision === 0 && config && typeof config === "object") {
+        autoApprovalRevision += 1;
+        setAutoApprovalConfig(config, true);
+      }
+    }).catch(() => {});
   ensureSidebarObserver();
   void loadArchivedConvIdsFromStorage();
   ensureConversationContentObserver();

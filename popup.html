@@ -1261,6 +1261,14 @@
           <span>自動分類ルール（カンマ区切り・リポジトリ名やキーワード）</span>
           <input id="project-modal-rules" type="text" placeholder="例: gemini-permissions, gravity, sidepanel">
         </label>
+        <label class="g-modal-field">
+          <span>既定の自動承認モード（所属タスクへ自動適用）</span>
+          <select id="project-modal-default-mode">
+            <option value="">自動設定なし（個別設定を維持）</option>
+            <option value="turbo">⚡ Turbo（自動承認を既定で ON）</option>
+            <option value="review">Review（手動確認を既定にする）</option>
+          </select>
+        </label>
         <div class="g-project-modal-foot">
           <button id="project-modal-delete" type="button" class="g-danger-text-btn" hidden>削除</button>
           <div class="g-project-modal-foot-right">
