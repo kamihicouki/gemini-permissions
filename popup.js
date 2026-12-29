@@ -1,13 +1,56 @@
 const t = (key, fallback = "") =>
-  (typeof chrome !== "undefined" && chrome.i18n?.getMessage(key)) || fallback;
+  globalThis.GravityI18n?.t
+    ? globalThis.GravityI18n.t(key, fallback)
+    : (typeof chrome !== "undefined" && chrome.i18n?.getMessage(key)) || fallback;
+
+function syncLanguageControls() {
+  const i18n = globalThis.GravityI18n;
+  const activeMode = i18n?.getMode?.() || "auto";
+  const resolvedLang = i18n?.getLanguage?.() || "ja";
+  const pills = document.querySelectorAll?.("[data-ui-lang]") || [];
+  for (const btn of pills) {
+    const mode = btn.getAttribute("data-ui-lang");
+    const isActive = mode === activeMode;
+    btn.classList?.toggle("is-active", isActive);
+    btn.setAttribute?.("aria-checked", isActive ? "true" : "false");
+    if (mode === "auto" && i18n?.getLanguageDisplayName) {
+      const autoLabel = i18n.t("languageAuto", "Auto");
+      btn.textContent = `${autoLabel} (${i18n.getLanguageDisplayName(resolvedLang)})`;
+    }
+  }
+}
+
+function initLanguageControls() {
+  const i18n = globalThis.GravityI18n;
+  const pills = document.querySelectorAll?.("[data-ui-lang]") || [];
+  for (const btn of pills) {
+    if (btn.dataset?.langBound) continue;
+    if (btn.dataset) btn.dataset.langBound = "1";
+    btn.addEventListener?.("click", async () => {
+      const nextMode = btn.getAttribute("data-ui-lang") || "auto";
+      if (i18n?.setMode) {
+        await i18n.setMode(nextMode);
+      }
+      syncLanguageControls();
+    });
+  }
+  syncLanguageControls();
+}
 
 function applyI18n() {
-  for (const el of document.querySelectorAll("[data-i18n]")) {
-    const key = el.getAttribute("data-i18n");
-    if (!key) continue;
-    const translated = t(key);
-    if (translated) el.textContent = translated;
+  const i18n = globalThis.GravityI18n;
+  if (i18n?.applyToDocument) {
+    i18n.applyToDocument(document);
+    i18n.observeDocument?.(document.body);
+  } else {
+    for (const el of document.querySelectorAll("[data-i18n]")) {
+      const key = el.getAttribute("data-i18n");
+      if (!key) continue;
+      const translated = t(key);
+      if (translated) el.textContent = translated;
+    }
   }
+  syncLanguageControls();
 }
 
 const status = document.querySelector("#status");
@@ -5302,6 +5345,22 @@ function connectPanelKeepalive() {
   }
 }
 applyI18n();
+initLanguageControls();
+if (globalThis.GravityI18n?.load) {
+  globalThis.GravityI18n.onChange?.(() => {
+    syncLanguageControls();
+    if (typeof uiState !== "undefined" && uiState?.lastPayload) {
+      try {
+        renderAutoApproval(uiState.lastPayload);
+      } catch {
+        // Ignore transient re-render errors while initializing
+      }
+    }
+  });
+  void globalThis.GravityI18n.load().then(() => {
+    syncLanguageControls();
+  });
+}
 connectPanelKeepalive();
 
 void refreshAutoApproval();

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gemini Gravity in Chrome</title>
   <link rel="stylesheet" href="popup.css">
+  <script src="i18n.js" defer></script>
   <script src="popup.js" defer></script>
 </head>
 <body>
@@ -604,6 +605,19 @@
 
     <!-- ==================== 3. 設定タブ（自動再開・通知音・手動ツール） ==================== -->
     <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="g-tab-panel" hidden>
+      <section id="language-settings-card" class="g-card g-language-card" aria-labelledby="language-settings-title">
+        <div class="g-dev-switch-label">
+          <span id="language-settings-title" class="g-dev-switch-title" data-i18n="languageTitle">表示言語</span>
+          <span id="language-settings-sub" class="g-dev-switch-sub" data-i18n="languageSub">UI の表示言語を英語・中国語・日本語から選択</span>
+        </div>
+        <div id="ui-language-pills" class="g-delete-sec-pills g-lang-pills" role="radiogroup" aria-labelledby="language-settings-title">
+          <button type="button" role="radio" aria-checked="true" data-ui-lang="auto" class="g-chip-btn g-lang-option is-active" data-i18n="languageAuto">自動</button>
+          <button type="button" role="radio" aria-checked="false" data-ui-lang="en" class="g-chip-btn g-lang-option" lang="en">English</button>
+          <button type="button" role="radio" aria-checked="false" data-ui-lang="zh-CN" class="g-chip-btn g-lang-option" lang="zh-CN">简体中文</button>
+          <button type="button" role="radio" aria-checked="false" data-ui-lang="ja" class="g-chip-btn g-lang-option" lang="ja">日本語</button>
+        </div>
+      </section>
+
       <section id="smooth-loop-card" class="g-card g-smooth-loop-card" aria-label="自己改善ループ（遷移モニタ）">
         <div class="g-card-head">
           <div class="g-agy-head-left">

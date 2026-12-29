@@ -35,10 +35,13 @@ async function showDiagnostics() {
   const describe = (frame, label) => {
     const seen = observations[attachmentObservationPrefix + frame];
     const counts = seen?.editorCounts;
-    const hint = counts ? '、編集欄 ' + counts.visible + ' 件、会話入力欄に一致 ' + counts.matched + ' 件' : '';
-    return label + ' — ' + (seen
-      ? (diagnosticLabels[seen.status] ?? '状態不明') + hint + ' (' + new Date(seen.at).toLocaleTimeString('ja-JP') + ')'
-      : 'まだ検出していません');
+    const i18n = globalThis.GravityI18n;
+    const locale = i18n?.getIntlLocale?.() || 'en-US';
+    const tr = (text) => (i18n?.translateText ? i18n.translateText(text) : text);
+    const hint = counts ? tr('、編集欄 ' + counts.visible + ' 件、会話入力欄に一致 ' + counts.matched + ' 件') : '';
+    return tr(label) + ' — ' + (seen
+      ? tr(diagnosticLabels[seen.status] ?? '状態不明') + hint + ' (' + new Date(seen.at).toLocaleTimeString(locale) + ')'
+      : tr('まだ検出していません'));
   };
   const lines = [
     '現在のタブを識別する許可 — ' + (tabs ? 'あり' : '未許可'),
@@ -118,6 +121,9 @@ async function configure() {
     document.getElementById('check-again').addEventListener('click', () => {
       refreshSetup().catch(() => { status.textContent = '接続状態を確認できませんでした。'; });
     });
+    globalThis.GravityI18n?.onChange?.(() => {
+      refreshSetup().catch(() => {});
+    });
   }
 
   button.addEventListener('click', async () => {
@@ -141,4 +147,11 @@ async function configure() {
   });
 }
 
-configure().catch(() => { status.textContent = '設定を読み込めませんでした。'; });
+globalThis.GravityI18n?.load?.()
+  .catch(() => {})
+  .finally(() => {
+    configure().catch(() => { status.textContent = '設定を読み込めませんでした。'; });
+  });
+if (!globalThis.GravityI18n?.load) {
+  configure().catch(() => { status.textContent = '設定を読み込めませんでした。'; });
+}

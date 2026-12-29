@@ -2359,6 +2359,16 @@ dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
   gap: .25rem;
 }
 
+.g-language-card {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+}
+
+.g-lang-pills {
+  flex-wrap: wrap;
+}
+
 /* ==================== v2.10.0: 案C タクソノミー・ソート・グルーピング・タグ編集 ==================== */
 .g-watch-toolbar {
   display: grid;

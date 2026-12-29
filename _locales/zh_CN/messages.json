@@ -1,0 +1,187 @@
+{
+  "extName": {
+    "message": "Gemini Gravity in Chrome — Antigravity Remote Control / AGY RC",
+    "description": "扩展名称"
+  },
+  "extDescription": {
+    "message": "集成 Gemini Web 四档自动批准与 Antigravity (AGY / Anti-Gravity) Remote Control 页面上下文附加功能的 Chrome 侧边栏扩展。",
+    "description": "扩展说明"
+  },
+  "tabWatch": {
+    "message": "任务"
+  },
+  "tabAgy": {
+    "message": "AGY"
+  },
+  "tabLogs": {
+    "message": "历史"
+  },
+  "masterPause": {
+    "message": "暂停"
+  },
+  "masterResume": {
+    "message": "恢复"
+  },
+  "currentConversation": {
+    "message": "当前对话"
+  },
+  "noActiveGeminiTab": {
+    "message": "当前没有活动的 Gemini 对话标签页"
+  },
+  "addManualSummary": {
+    "message": "＋ 通过 URL / 对话 ID 添加"
+  },
+  "addAndTurbo": {
+    "message": "添加并启用 Turbo"
+  },
+  "autoOpenBackground": {
+    "message": "未打开时在后台标签页（监控分组）中自动启动"
+  },
+  "sectionWatching": {
+    "message": "监控中"
+  },
+  "sectionReview": {
+    "message": "手动确认"
+  },
+  "modeReviewDesc": {
+    "message": "每次执行命令都需要手动批准。"
+  },
+  "modeDefaultDesc": {
+    "message": "在敏感操作前进行确认。"
+  },
+  "modeAutoDesc": {
+    "message": "自动判断命令是否允许执行。"
+  },
+  "modeTurboDesc": {
+    "message": "无限制自动执行所有命令。"
+  },
+  "badgeSoon": {
+    "message": "即将推出"
+  },
+  "watchedGroupTitle": {
+    "message": "Gemini 监控中"
+  },
+  "outcomeApproved": {
+    "message": "✓ 已批准"
+  },
+  "outcomeUnconfirmed": {
+    "message": "! 待重试"
+  },
+  "outcomeRecovered": {
+    "message": "已自动恢复"
+  },
+  "outcomeHeld": {
+    "message": "已挂起"
+  },
+  "viewAllConvHistory": {
+    "message": "查看此对话的全部历史 ›"
+  },
+  "usagePanelTitle": {
+    "message": "使用情况与自动恢复"
+  },
+  "openGeminiUsage": {
+    "message": "打开 Gemini 使用情况 ↗"
+  },
+  "usageBtn": {
+    "message": "使用情况"
+  },
+  "usageDetails": {
+    "message": "详情"
+  },
+  "kpiLastHour": {
+    "message": "最近 1 小时"
+  },
+  "kpiToday": {
+    "message": "今日批准"
+  },
+  "kpiPace": {
+    "message": "运行节奏"
+  },
+  "autoResumeTitle": {
+    "message": "配额重置时自动恢复"
+  },
+  "autoResumeSub": {
+    "message": "检测到额度恢复后自动恢复监控中的标签页"
+  },
+  "resumeModeLabel": {
+    "message": "恢复方式"
+  },
+  "resumeSafeTitle": {
+    "message": "① 重试审批卡片 ＋ 发送草稿（安全）"
+  },
+  "resumeSafeDesc": {
+    "message": "仅自动处理残留的“允许”按钮或未发送文本"
+  },
+  "resumePromptTitle": {
+    "message": "② 同时自动发送继续提示词（全自动）"
+  },
+  "resumePromptDesc": {
+    "message": "也会向之前活跃的空闲标签页发送继续消息"
+  },
+  "resumePromptLabel": {
+    "message": "继续提示词内容（选择 ② 时生效）"
+  },
+  "outcomeQuotaResumed": {
+    "message": "↻ 已自动恢复"
+  },
+  "tabSettings": {
+    "message": "设置"
+  },
+  "tabDashboard": {
+    "message": "状态"
+  },
+  "deleteAssistTitle": {
+    "message": "删除弹窗倒计时自动确认"
+  },
+  "deleteAssistSub": {
+    "message": "弹出后自动点击“删除”（按 Esc 取消）"
+  },
+  "deleteShortcutTitle": {
+    "message": "删除键盘快捷键"
+  },
+  "deleteShortcutSub": {
+    "message": "在三点菜单中按 D 选择删除 · Esc 取消 · Enter 确认"
+  },
+  "groupAuto": {
+    "message": "分组: 自动分类"
+  },
+  "groupMode": {
+    "message": "分组: 按模式"
+  },
+  "groupTag": {
+    "message": "分组: 按标签"
+  },
+  "groupStatus": {
+    "message": "分组: 按状态"
+  },
+  "groupNone": {
+    "message": "分组: 无"
+  },
+  "sortSidebar": {
+    "message": "排序: 官方侧边栏顺序"
+  },
+  "sortRecent": {
+    "message": "排序: 最新"
+  },
+  "sortCount": {
+    "message": "排序: 批准次数"
+  },
+  "sortTitle": {
+    "message": "排序: 名称"
+  },
+  "groupRepo": {
+    "message": "分组: 按仓库"
+  },
+  "groupResource": {
+    "message": "分组: 按 Drive / 连接地址"
+  },
+  "badgeActive": {
+    "message": "显示中"
+  },
+  "badgeClosed": {
+    "message": "未打开"
+  },
+  "groupDesktop": {
+    "message": "分组: 按本地设备"
+  }
+}
