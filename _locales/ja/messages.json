@@ -183,5 +183,17 @@
   },
   "groupDesktop": {
     "message": "分類: 接続端末別"
+  },
+  "languageTitle": {
+    "message": "表示言語"
+  },
+  "languageSub": {
+    "message": "UI の表示言語を英語・中国語・日本語から選択"
+  },
+  "languageAuto": {
+    "message": "自動"
+  },
+  "languageAutoNote": {
+    "message": "ブラウザ言語に従う"
   }
 }

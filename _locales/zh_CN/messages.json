@@ -183,5 +183,17 @@
   },
   "groupDesktop": {
     "message": "分组: 按本地设备"
+  },
+  "languageTitle": {
+    "message": "界面语言"
+  },
+  "languageSub": {
+    "message": "选择界面显示为英文、简体中文或日语"
+  },
+  "languageAuto": {
+    "message": "自动"
+  },
+  "languageAutoNote": {
+    "message": "跟随系统语言"
   }
 }

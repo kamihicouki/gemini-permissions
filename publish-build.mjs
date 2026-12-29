@@ -70,7 +70,7 @@ function orderBundleFilesDependencyFirst(fileList) {
     if (name.startsWith("vendor/")) return 10;
     if (name.startsWith("storage/")) return 20;
     if (name.startsWith("agy/")) return 30;
-    if (name === "i18n.js") return 35;
+    if (name.startsWith("i18n/")) return 35;
     if (name.endsWith(".css") || name === "popup.html" || name.endsWith(".html")) return 40;
     if (name === "page-bridge.js" || name === "content.js" || name === "popup.js") return 50;
     if (name === "background.js") return 80;
@@ -122,7 +122,10 @@ function writeBuildBundle(targetDir, runtimeFiles, extraFiles, buildInfo) {
 const runtimeFiles = [
   "manifest.json",
   "background.js",
-  "i18n.js",
+  "i18n/patterns.js",
+  "i18n/runtime.js",
+  "i18n/dicts/en.json",
+  "i18n/dicts/zh-CN.json",
   "page-bridge.js",
   "content.js",
   "popup.html",

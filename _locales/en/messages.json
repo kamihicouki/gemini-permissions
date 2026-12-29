@@ -183,5 +183,17 @@
   },
   "groupDesktop": {
     "message": "Group: Local Device"
+  },
+  "languageTitle": {
+    "message": "Interface language"
+  },
+  "languageSub": {
+    "message": "Choose English, Simplified Chinese, or Japanese for the UI"
+  },
+  "languageAuto": {
+    "message": "Auto"
+  },
+  "languageAutoNote": {
+    "message": "System language"
   }
 }
