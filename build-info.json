@@ -4,7 +4,7 @@
   "files": {
     "manifest.json": "39c6e6af11d86e42a6af861d53a216b4cb2ea54f38248b96fc2b58d42813e72b",
     "background.js": "bfa1df04d9c8e585673bdf2bf514db15d67576b5ad1fb35cf46276d25493c151",
-    "i18n/patterns.js": "b0ac966d49bfe9c17e5d6fa020057f7c38a78e2f5e954abe91adb5be710069f4",
+    "i18n/patterns.js": "5a5b012d909d5e5a845f7205bccf1383527e98884352a4540d87d9d15f941815",
     "i18n/runtime.js": "b209ba35ff8d313c2ee78e6a348c49e5a7cea545a800fffd999aa15d66147886",
     "i18n/dicts/en.json": "b5eb9458f69eb13ae3d76e0170f2ae8ef0ba02a0bce7a93d7655e4700b1c8c1f",
     "i18n/dicts/zh-CN.json": "99a63f38a2dc68252b146a3a777eea114b51688958d94cbb9f8591ee8ea91dcc",

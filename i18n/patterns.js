@@ -100,9 +100,9 @@
     [/^、編集欄 (\d+) 件、会話入力欄に一致 (\d+) 件$/, (m, lang) => (lang === "zh-CN" ? `，可见输入框 ${m[1]} 个，匹配对话输入框 ${m[2]} 个` : `, ${m[1]} editor(s), ${m[2]} matched`)],
     [/^待機中 \(([^)]+)\): (.+)$/, (m, lang, tr) => (lang === "zh-CN" ? `待发送 (${tr(m[1], lang)}): ${m[2]}` : `Staged (${tr(m[1], lang)}): ${m[2]}`)],
     [/^(.+): 未検出（公式サイドパネルを開くと更新）$/, (m, lang, tr) => (lang === "zh-CN" ? `${tr(m[1], lang)}: 未检测到（打开官方面板后更新）` : `${tr(m[1], lang)}: Not detected (open the official side panel to refresh)`)],
-    [/^(.+): (.+?) \(入力欄 (\d+)\/(\d+)\)$/, (m, lang, tr) => (lang === "zh-CN" ? `${tr(m[1], lang)}: ${tr(m[2], lang)} (输入框 ${m[3]}/${m[4]})` : `${tr(m[1], lang)}: ${tr(m[2], lang)} (inputs ${m[3]}/${m[4]})`)],
+    [/^(外側フレーム|入力フレーム): (.+?) \(入力欄 (\d+)\/(\d+)\)$/, (m, lang, tr) => (lang === "zh-CN" ? `${tr(m[1], lang)}: ${tr(m[2], lang)} (输入框 ${m[3]}/${m[4]})` : `${tr(m[1], lang)}: ${tr(m[2], lang)} (inputs ${m[3]}/${m[4]})`)],
     [/^(外側フレーム|入力フレーム): (.+)$/, (m, lang, tr) => `${tr(m[1], lang)}: ${tr(m[2], lang)}`],
-    [/^SQLite Worker 利用不可のため標準検索モードで稼働中 \((.*)\)$/, (m, lang) => (lang === "zh-CN" ? `SQLite Worker 不可用，已切换为标准搜索模式 (${m[1]})` : `SQLite Worker unavailable; using standard search (${m[1]})`)],
+    [/^SQLite Worker 利用不可のため標準検索モードで稼働中 \((.*)\)$/s, (m, lang) => (lang === "zh-CN" ? `SQLite Worker 不可用，已切换为标准搜索模式 (${m[1]})` : `SQLite Worker unavailable; using standard search (${m[1]})`)],
     [/^SQLite (.+) · 会話 (\d+)件（本文済 (\d+)件 \/ (\d+)ターン）· ([\d,]+)文字 · (.+) · 最終同期 (.+)$/, (m, lang, tr) => (lang === "zh-CN" ? `SQLite ${m[1]} · 对话 ${m[2]} 个（已索引正文 ${m[3]} 个 / ${m[4]} 轮）· ${m[5]} 字 · ${m[6]} · 最近同步 ${tr(m[7], lang)}` : `SQLite ${m[1]} · ${m[2]} chats (${m[3]} indexed / ${m[4]} turns) · ${m[5]} chars · ${m[6]} · Last synced ${tr(m[7], lang)}`)]
   ];
 

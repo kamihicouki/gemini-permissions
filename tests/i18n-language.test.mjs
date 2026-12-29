@@ -82,6 +82,7 @@ function createFakeDom(initialTitle = "Gemini Gravity in Chrome") {
       hasAttribute: (k) => attrMap.has(k),
       getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
       setAttribute: (k, v) => attrMap.set(k, String(v)),
+      removeAttribute: (k) => attrMap.delete(k),
       closest: (selector) => {
         const parts = selector.split(",").map((s) => s.trim());
         let cur = el;
@@ -223,8 +224,10 @@ test("i18n resolves modes, translates dynamic patterns, and switches live withou
   assert.equal(i18n.translateText("外側フレーム: 未検出（公式サイドパネルを開くと更新）", "en"), "Outer frame: Not detected (open the official side panel to refresh)");
   assert.equal(i18n.translateText("入力フレーム: 会話の入力欄を検出 (入力欄 1/2)", "zh-CN"), "输入框架: 已检测到对话输入框 (输入框 1/2)");
   assert.equal(i18n.translateText("外側フレーム: 通信を確認", "en"), "Outer frame: Connected");
+  assert.equal(i18n.translateText("タスク名: 会話の入力欄を検出 (入力欄 1/2)", "en"), "タスク名: 会話の入力欄を検出 (入力欄 1/2)");
   assert.equal(i18n.translateText("SQLite Worker 利用不可のため標準検索モードで稼働中 (Worker failed)", "en"), "SQLite Worker unavailable; using standard search (Worker failed)");
   assert.equal(i18n.translateText("SQLite Worker 利用不可のため標準検索モードで稼働中 (Worker failed)", "zh-CN"), "SQLite Worker 不可用，已切换为标准搜索模式 (Worker failed)");
+  assert.equal(i18n.translateText("SQLite Worker 利用不可のため標準検索モードで稼働中 (line 1\nline 2)", "en"), "SQLite Worker unavailable; using standard search (line 1\nline 2)");
   assert.equal(i18n.translateText("SQLite 3.45.0 · 会話 12件（本文済 8件 / 140ターン）· 12,345文字 · 1.2 MB · 最終同期 未同期", "en"), "SQLite 3.45.0 · 12 chats (8 indexed / 140 turns) · 12,345 chars · 1.2 MB · Last synced Not synced");
   assert.equal(i18n.translateText("SQLite 3.45.0 · 会話 12件（本文済 8件 / 140ターン）· 12,345文字 · 1.2 MB · 最終同期 14:20", "zh-CN"), "SQLite 3.45.0 · 对话 12 个（已索引正文 8 个 / 140 轮）· 12,345 字 · 1.2 MB · 最近同步 14:20");
   assert.equal(i18n.translateText("5分前", "ja"), "5分前");
@@ -390,4 +393,270 @@ test("i18n sequence guard drops stale setMode, load, and onChanged updates witho
   assert.equal(i18n.getMode(), "zh-CN");
   assert.equal(i18n.getLanguage(), "zh-CN");
   assert.deepEqual(events, [{ mode: "zh-CN", lang: "zh-CN" }]);
+});
+
+test("observeDocument translates childList/characterData/attributes, respects data-i18n-skip toggle, tracks orig maps, and guards re-entrancy", () => {
+  const observerInstances = [];
+  class FakeMutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.observed = null;
+      this.options = null;
+      this.disconnected = false;
+      observerInstances.push(this);
+    }
+    observe(target, options) {
+      this.observed = target;
+      this.options = options;
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+    trigger(mutations) {
+      this.callback(mutations);
+    }
+  }
+
+  function makeText(value, parent, onWrite) {
+    let cur = value;
+    return {
+      nodeType: 3,
+      parentElement: parent,
+      firstChild: null,
+      nextSibling: null,
+      get nodeValue() {
+        return cur;
+      },
+      set nodeValue(next) {
+        cur = next;
+        onWrite?.(next);
+      }
+    };
+  }
+  function makeEl(tag, attrs = {}, children = []) {
+    const attrMap = new Map(Object.entries(attrs));
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      childNodes: [],
+      firstChild: null,
+      nextSibling: null,
+      parentElement: null,
+      hasAttribute: (k) => attrMap.has(k),
+      getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
+      setAttribute: (k, v) => attrMap.set(k, String(v)),
+      removeAttribute: (k) => attrMap.delete(k),
+      closest: (selector) => {
+        const parts = selector.split(",").map((s) => s.trim());
+        let cur = el;
+        while (cur) {
+          for (const part of parts) {
+            if (part.startsWith(".") && (cur.getAttribute("class") || "").split(/\s+/).includes(part.slice(1))) return cur;
+            if (part.startsWith("#") && cur.getAttribute("id") === part.slice(1)) return cur;
+            if (part.startsWith("[") && part.endsWith("]") && cur.hasAttribute(part.slice(1, -1))) return cur;
+            if (/^[a-z]+$/i.test(part) && cur.tagName === part.toUpperCase()) return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      get textContent() {
+        return el.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join("");
+      },
+      set textContent(v) {
+        const txt = makeText(String(v), el);
+        el.childNodes = [txt];
+        el.firstChild = txt;
+      }
+    };
+    let prev = null;
+    for (const child of children) {
+      const node = typeof child === "string" ? makeText(child, el) : child;
+      node.parentElement = el;
+      if (!el.firstChild) el.firstChild = node;
+      if (prev) prev.nextSibling = node;
+      prev = node;
+      el.childNodes.push(node);
+    }
+    return el;
+  }
+
+  const assetMap = {
+    "i18n/dicts/en.json": readJson("../i18n/dicts/en.json"),
+    "_locales/en/messages.json": readJson("../_locales/en/messages.json")
+  };
+  const ctx = {
+    navigator: { language: "en-US" },
+    MutationObserver: FakeMutationObserver,
+    chrome: { i18n: { getUILanguage: () => "en-US", getMessage: () => "" } }
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(fs.readFileSync(new URL("../i18n/patterns.js", import.meta.url), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(new URL("../i18n/runtime.js", import.meta.url), "utf8"), ctx);
+  const i18n = ctx.GravityI18n;
+  i18n.registerLanguageData("en", { dict: assetMap["i18n/dicts/en.json"], messages: assetMap["_locales/en/messages.json"] });
+
+  const btn = makeEl("button", { title: "今すぐ更新を確認" }, ["保存"]);
+  const projDropdown = makeEl("span", { id: "dock-proj-dropdown-name", class: "g-p2-proj-name" }, ["未分類"]);
+  let nestedCalls = 0;
+  const reentrantText = makeText("保存", makeEl("span"), () => {
+    if (nestedCalls < 2) {
+      nestedCalls += 1;
+      observerInstances[0].trigger([{ type: "characterData", target: reentrantText }]);
+    }
+  });
+  const body = makeEl("body", {}, [btn, projDropdown]);
+  const doc = { nodeType: 9, documentElement: { lang: "ja" }, body, title: "Gemini Gravity in Chrome" };
+
+  i18n.applyToDocument(doc, "en");
+  i18n.observeDocument(body);
+  assert.equal(observerInstances.length, 1);
+  const obs = observerInstances[0];
+  assert.equal(obs.observed, body);
+  assert.equal(btn.textContent, "Save");
+  assert.equal(btn.getAttribute("title"), "Check for updates now");
+  assert.equal(projDropdown.textContent, "Uncategorized");
+
+  // Re-calling observeDocument on same root reuses existing observer
+  i18n.observeDocument(body);
+  assert.equal(observerInstances.length, 1);
+
+  // childList mutation translates newly added subtree
+  const added = makeEl("div", { title: "設定" }, ["保存"]);
+  obs.trigger([{ type: "childList", addedNodes: [added] }]);
+  assert.equal(added.textContent, "Save");
+  assert.equal(added.getAttribute("title"), "Settings");
+
+  // characterData mutation updates textOrigMap when app overwrites an already-translated node
+  btn.firstChild.nodeValue = "設定";
+  obs.trigger([{ type: "characterData", target: btn.firstChild }]);
+  assert.equal(btn.textContent, "Settings");
+
+  // attributes mutation updates attrOrigMap when app overwrites an already-translated attribute
+  btn.setAttribute("title", "設定");
+  obs.trigger([{ type: "attributes", target: btn, attributeName: "title" }]);
+  assert.equal(btn.getAttribute("title"), "Settings");
+
+  // Switching back to ja restores the updated originals (not the initial "保存" / "今すぐ更新を確認")
+  i18n.applyToDocument(doc, "ja");
+  assert.equal(btn.textContent, "設定");
+  assert.equal(btn.getAttribute("title"), "設定");
+  assert.equal(projDropdown.textContent, "未分類");
+
+  // Toggle data-i18n-skip BEFORE replacing textContent (matching popup.js #dock-proj-dropdown-name)
+  i18n.applyToDocument(doc, "en");
+  assert.equal(projDropdown.textContent, "Uncategorized");
+  projDropdown.setAttribute("data-i18n-skip", "1");
+  projDropdown.textContent = "設定";
+  obs.trigger([{ type: "childList", addedNodes: [projDropdown.firstChild] }]);
+  assert.equal(projDropdown.textContent, "設定", "user-defined project name must stay untranslated");
+  projDropdown.removeAttribute("data-i18n-skip");
+  projDropdown.textContent = "未分類";
+  obs.trigger([{ type: "childList", addedNodes: [projDropdown.firstChild] }]);
+  assert.equal(projDropdown.textContent, "Uncategorized", "fallback label must translate once skip attribute is removed");
+
+  // applying re-entrancy guard prevents infinite recursion on synchronous nested mutations
+  obs.trigger([{ type: "characterData", target: reentrantText }]);
+  assert.equal(reentrantText.nodeValue, "Save");
+  assert.equal(nestedCalls, 1, "nested mutation callback must be ignored while applying");
+});
+
+test("ensureLanguageLoaded tolerates non-OK responses and rejected fetches, clearing loadPromises for retries", async () => {
+  const enDict = readJson("../i18n/dicts/en.json");
+  const enMessages = readJson("../_locales/en/messages.json");
+  let phase = "non-ok";
+  const calls = [];
+
+  const ctx = {
+    navigator: { language: "en-US" },
+    fetch: async (url) => {
+      const rel = String(url).replace(/^chrome-extension:\/\/test-id\//, "");
+      calls.push(`${phase}:${rel}`);
+      if (phase === "non-ok") return { ok: false, json: async () => null };
+      if (phase === "reject") throw new Error("network down");
+      const data = rel === "i18n/dicts/en.json" ? enDict : enMessages;
+      return { ok: true, json: async () => data };
+    },
+    chrome: {
+      runtime: { getURL: (p) => `chrome-extension://test-id/${p}` },
+      i18n: { getUILanguage: () => "en-US", getMessage: () => "" }
+    }
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(fs.readFileSync(new URL("../i18n/patterns.js", import.meta.url), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(new URL("../i18n/runtime.js", import.meta.url), "utf8"), ctx);
+  const i18n = ctx.GravityI18n;
+
+  // Attempt 1: non-OK responses do not throw and keep fallback text
+  await i18n.ensureLanguageLoaded("en");
+  assert.equal(i18n.t("tabSettings", "Fallback"), "Fallback");
+  assert.equal(i18n.translateText("保存", "en"), "保存");
+  assert.deepEqual(calls, ["non-ok:i18n/dicts/en.json", "non-ok:_locales/en/messages.json"]);
+
+  // Attempt 2: rejected fetches retry (loadPromises was cleared) and do not throw
+  phase = "reject";
+  await i18n.ensureLanguageLoaded("en");
+  assert.equal(i18n.t("tabSettings", "Fallback"), "Fallback");
+  assert.equal(i18n.translateText("保存", "en"), "保存");
+  assert.equal(calls.filter((c) => c.startsWith("reject:")).length, 2);
+
+  // Attempt 3: subsequent successful retry loads assets properly
+  phase = "ok";
+  await i18n.ensureLanguageLoaded("en");
+  assert.equal(i18n.t("tabSettings", "Fallback"), "Settings");
+  assert.equal(i18n.translateText("保存", "en"), "Save");
+  assert.equal(calls.filter((c) => c.startsWith("ok:")).length, 2);
+});
+
+test("attachment-settings static labels, dynamic templates, and i18n/patterns.js attachment rules are covered", () => {
+  const { i18n, assetMap } = loadI18nInSandbox({ browserLang: "en-US", enableFetch: false });
+  const enDict = assetMap["i18n/dicts/en.json"];
+  const zhDict = assetMap["i18n/dicts/zh-CN.json"];
+  i18n.registerLanguageData("en", { dict: enDict, messages: assetMap["_locales/en/messages.json"] });
+  i18n.registerLanguageData("zh-CN", { dict: zhDict, messages: assetMap["_locales/zh_CN/messages.json"] });
+
+  // Verify attachment-settings rules (i18n/patterns.js:97-100) for both en and zh-CN
+  assert.equal(i18n.translateText("現在のタブを識別する許可 — あり", "en"), "Active tab identification — Granted");
+  assert.equal(i18n.translateText("現在のタブを識別する許可 — 未許可", "zh-CN"), "识别当前标签页权限 — 未授权");
+  assert.equal(i18n.translateText("公式パネルの許可 — あり", "en"), "Official panel permission — Granted");
+  assert.equal(i18n.translateText("公式入力フレームの許可 — 未許可", "zh-CN"), "官方输入框架权限 — 未授权");
+  assert.equal(i18n.translateText("拡張スクリプト登録 — 登録済み", "en"), "Content script registration — Registered");
+  assert.equal(i18n.translateText("拡張スクリプト登録 — 未登録", "zh-CN"), "扩展脚本注册 — 未注册");
+  assert.equal(i18n.translateText("公式パネル — まだ検出していません", "en"), "Official panel — Not detected yet");
+  assert.equal(i18n.translateText("公式入力フレーム — まだ検出していません", "zh-CN"), "官方输入框架 — 尚未检测到");
+  assert.equal(i18n.translateText("資料を選んだときだけ、https://example.com の内容を読み取ります。", "en"), "Only reads https://example.com when you choose to attach context.");
+  assert.equal(i18n.translateText("資料を選んだときだけ、https://example.com の内容を読み取ります。", "zh-CN"), "仅在您选择附加资料时读取 https://example.com 的内容。");
+  assert.equal(i18n.translateText("、編集欄 3 件、会話入力欄に一致 1 件", "en"), ", 3 editor(s), 1 matched");
+  assert.equal(i18n.translateText("、編集欄 3 件、会話入力欄に一致 1 件", "zh-CN"), "，可见输入框 3 个，匹配对话输入框 1 个");
+
+  // Every static Japanese string in agy/attachment-settings.html must exist in both dicts
+  const settingsHtml = fs.readFileSync(new URL("../agy/attachment-settings.html", import.meta.url), "utf8");
+  const jp = /[\u3040-\u30ff\u3400-\u9fff]/;
+  const missingHtml = [];
+  for (const m of settingsHtml.matchAll(/>([^<]+)</g)) {
+    const s = m[1].replace(/\s+/g, " ").trim();
+    if (s && jp.test(s) && (!(s in enDict) || !(s in zhDict))) missingHtml.push(s);
+  }
+  assert.deepEqual(missingHtml, [], "agy/attachment-settings.html contains untranslated Japanese strings");
+
+  // Standalone Japanese strings in agy/attachment-settings.mjs must exist in both dicts;
+  // dynamic prefix/suffix fragments must be covered by i18n/patterns.js
+  const settingsMjs = fs.readFileSync(new URL("../agy/attachment-settings.mjs", import.meta.url), "utf8");
+  const dynamicFragments = new Set([
+    "、編集欄",
+    "件、会話入力欄に一致",
+    "現在のタブを識別する許可 —",
+    "公式パネルの許可 —",
+    "公式入力フレームの許可 —",
+    "拡張スクリプト登録 —",
+    "資料を選んだときだけ、",
+    "の内容を読み取ります。"
+  ]);
+  const missingMjs = [];
+  for (const m of settingsMjs.matchAll(/'([^']*[\u3040-\u30ff\u3400-\u9fff][^']*)'/g)) {
+    const s = m[1].trim();
+    if (!s || dynamicFragments.has(s)) continue;
+    if (!(s in enDict) || !(s in zhDict)) missingMjs.push(s);
+  }
+  assert.deepEqual(missingMjs, [], "agy/attachment-settings.mjs contains untranslated Japanese strings");
 });
