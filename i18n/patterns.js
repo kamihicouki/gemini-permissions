@@ -77,7 +77,8 @@
     [/^Gemini タブ (\d+) 件から最新状態を同期しました。$/, (m, lang) => (lang === "zh-CN" ? `已从 ${m[1]} 个 Gemini 标签页同步最新状态。` : `Synced latest state from ${m[1]} Gemini tab(s).`)],
     [/^公式サイドバー全件同期が完了しました（(\d+) 件取得）。$/, (m, lang) => (lang === "zh-CN" ? `官方侧边栏全量同步完成（共获取 ${m[1]} 项）。` : `Full sidebar sync complete (${m[1]} conversations).`)],
     [/^最新の許可操作 (.+)$/, (m, lang) => (lang === "zh-CN" ? `最近一次批准 ${m[1]}` : `Latest approval ${m[1]}`)],
-    [/^自動再開まで あと ([^\s]+)(.*)$/, (m, lang) => (lang === "zh-CN" ? `距自动恢复还有 ${m[1]}${m[2]}` : `Auto-resume in ${m[1]}${m[2]}`)],
+    [/^自動再開まで あと ([^\s]+)(.*)$/, (m, lang, tr) => (lang === "zh-CN" ? `距自动恢复还有 ${tr(m[1], lang)}${tr(m[2], lang)}` : `Auto-resume in ${tr(m[1], lang)}${tr(m[2], lang)}`)],
+    [/^残り (\d+:\d+:\d+)\s+→\s+(.+) に自動再開$/, (m, lang) => (lang === "zh-CN" ? `剩余 ${m[1]}  →  ${m[2]} 自动恢复` : `${m[1]} remaining  →  auto-resume at ${m[2]}`)],
     [/^サンプル (\d+)件 · Tier1直撃 ([^ ]+) · P95 (.+)$/, (m, lang) => (lang === "zh-CN" ? `样本 ${m[1]} 条 · Tier1 直达 ${m[2]} · P95 ${m[3]}` : `${m[1]} samples · Tier1 ${m[2]} · P95 ${m[3]}`)],
     [/^省メモリ巡回 · (.+)$/, (m, lang, tr) => (lang === "zh-CN" ? `省内存巡检 · ${tr(m[1], lang)}` : `Hybrid patrol · ${tr(m[1], lang)}`)],
     [/^最終: (.+)$/, (m, lang) => (lang === "zh-CN" ? `最近: ${m[1]}` : `Last: ${m[1]}`)],
@@ -96,7 +97,13 @@
     [/^(.+) — (あり|未許可|登録済み|未登録)$/, (m, lang, tr) => `${tr(m[1], lang)} — ${tr(m[2], lang)}`],
     [/^(.+) — まだ検出していません$/, (m, lang, tr) => (lang === "zh-CN" ? `${tr(m[1], lang)} — 尚未检测到` : `${tr(m[1], lang)} — Not detected yet`)],
     [/^資料を選んだときだけ、(.+) の内容を読み取ります。$/, (m, lang) => (lang === "zh-CN" ? `仅在您选择附加资料时读取 ${m[1]} 的内容。` : `Only reads ${m[1]} when you choose to attach context.`)],
-    [/^、編集欄 (\d+) 件、会話入力欄に一致 (\d+) 件$/, (m, lang) => (lang === "zh-CN" ? `，可见输入框 ${m[1]} 个，匹配对话输入框 ${m[2]} 个` : `, ${m[1]} editor(s), ${m[2]} matched`)]
+    [/^、編集欄 (\d+) 件、会話入力欄に一致 (\d+) 件$/, (m, lang) => (lang === "zh-CN" ? `，可见输入框 ${m[1]} 个，匹配对话输入框 ${m[2]} 个` : `, ${m[1]} editor(s), ${m[2]} matched`)],
+    [/^待機中 \(([^)]+)\): (.+)$/, (m, lang, tr) => (lang === "zh-CN" ? `待发送 (${tr(m[1], lang)}): ${m[2]}` : `Staged (${tr(m[1], lang)}): ${m[2]}`)],
+    [/^(.+): 未検出（公式サイドパネルを開くと更新）$/, (m, lang, tr) => (lang === "zh-CN" ? `${tr(m[1], lang)}: 未检测到（打开官方面板后更新）` : `${tr(m[1], lang)}: Not detected (open the official side panel to refresh)`)],
+    [/^(.+): (.+?) \(入力欄 (\d+)\/(\d+)\)$/, (m, lang, tr) => (lang === "zh-CN" ? `${tr(m[1], lang)}: ${tr(m[2], lang)} (输入框 ${m[3]}/${m[4]})` : `${tr(m[1], lang)}: ${tr(m[2], lang)} (inputs ${m[3]}/${m[4]})`)],
+    [/^(外側フレーム|入力フレーム): (.+)$/, (m, lang, tr) => `${tr(m[1], lang)}: ${tr(m[2], lang)}`],
+    [/^SQLite Worker 利用不可のため標準検索モードで稼働中 \((.*)\)$/, (m, lang) => (lang === "zh-CN" ? `SQLite Worker 不可用，已切换为标准搜索模式 (${m[1]})` : `SQLite Worker unavailable; using standard search (${m[1]})`)],
+    [/^SQLite (.+) · 会話 (\d+)件（本文済 (\d+)件 \/ (\d+)ターン）· ([\d,]+)文字 · (.+) · 最終同期 (.+)$/, (m, lang, tr) => (lang === "zh-CN" ? `SQLite ${m[1]} · 对话 ${m[2]} 个（已索引正文 ${m[3]} 个 / ${m[4]} 轮）· ${m[5]} 字 · ${m[6]} · 最近同步 ${tr(m[7], lang)}` : `SQLite ${m[1]} · ${m[2]} chats (${m[3]} indexed / ${m[4]} turns) · ${m[5]} chars · ${m[6]} · Last synced ${tr(m[7], lang)}`)]
   ];
 
   globalThis.GravityI18nPatterns = PATTERN_RULES;

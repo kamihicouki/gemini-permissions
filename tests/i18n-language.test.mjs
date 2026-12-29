@@ -89,6 +89,7 @@ function createFakeDom(initialTitle = "Gemini Gravity in Chrome") {
           for (const part of parts) {
             if (part.startsWith(".") && (cur.getAttribute("class") || "").split(/\s+/).includes(part.slice(1))) return cur;
             if (part.startsWith("#") && cur.getAttribute("id") === part.slice(1)) return cur;
+            if (part.startsWith("[") && part.endsWith("]") && cur.hasAttribute(part.slice(1, -1))) return cur;
             if (/^[a-z]+$/i.test(part) && cur.tagName === part.toUpperCase()) return cur;
           }
           cur = cur.parentElement;
@@ -118,11 +119,14 @@ function createFakeDom(initialTitle = "Gemini Gravity in Chrome") {
   const tabLabel = makeEl("span", { "data-i18n": "tabWatch" }, ["タスク"]);
   const btn = makeEl("button", { title: "今すぐ更新を確認", "data-tip-title": "設定" }, ["保存"]);
   const userTitle = makeEl("span", { class: "g-task-title" }, ["保存"]);
+  const convChip = makeEl("button", { class: "g-tl-conv-chip" }, ["設定"]);
+  const projFallback = makeEl("span", { id: "dock-proj-dropdown-name", class: "g-p2-proj-name" }, ["未分類"]);
+  const projNamed = makeEl("span", { class: "g-p2-proj-name", "data-i18n-skip": "1" }, ["設定"]);
   const langBtn = makeEl("button", { class: "g-lang-option", "data-ui-lang": "zh-CN" }, ["简体中文"]);
-  const body = makeEl("body", {}, [tabLabel, btn, userTitle, langBtn]);
+  const body = makeEl("body", {}, [tabLabel, btn, userTitle, convChip, projFallback, projNamed, langBtn]);
   const docEl = { lang: "ja" };
   const doc = { nodeType: 9, documentElement: docEl, body, title: initialTitle };
-  return { doc, tabLabel, btn, userTitle, langBtn };
+  return { doc, tabLabel, btn, userTitle, convChip, projFallback, projNamed, langBtn };
 }
 
 test("_locales/{en,ja,zh_CN}/messages.json share identical keys as single source of truth", () => {
@@ -210,10 +214,23 @@ test("i18n resolves modes, translates dynamic patterns, and switches live withou
   assert.equal(i18n.translateText("自動承認累計: 本日 4回 / 直近7日 19回", "zh-CN"), "累计自动批准: 今日 4 次 / 近 7 天 19 次");
   assert.equal(i18n.translateText("アーカイブ済み (2)", "en"), "Archived (2)");
   assert.equal(i18n.translateText("公式パネル連携: 有効", "zh-CN"), "官方面板联动: 已启用");
+  assert.equal(i18n.translateText("自動再開まで あと 5分3秒 · 予約済み", "en"), "Auto-resume in 5m 3s · Scheduled");
+  assert.equal(i18n.translateText("自動再開まで あと 1時間5分 · 自動再開オフ", "zh-CN"), "距自动恢复还有 1 小时 5 分 · 自动恢复已关闭");
+  assert.equal(i18n.translateText("残り 00:12:34  →  16:30:00 に自動再開", "en"), "00:12:34 remaining  →  auto-resume at 16:30:00");
+  assert.equal(i18n.translateText("残り 00:12:34  →  16:30:00 に自動再開", "zh-CN"), "剩余 00:12:34  →  16:30:00 自动恢复");
+  assert.equal(i18n.translateText("待機中 (画像): capture.png", "en"), "Staged (Image): capture.png");
+  assert.equal(i18n.translateText("待機中 (本文 Markdown): 設定ガイド", "zh-CN"), "待发送 (正文 Markdown): 設定ガイド");
+  assert.equal(i18n.translateText("外側フレーム: 未検出（公式サイドパネルを開くと更新）", "en"), "Outer frame: Not detected (open the official side panel to refresh)");
+  assert.equal(i18n.translateText("入力フレーム: 会話の入力欄を検出 (入力欄 1/2)", "zh-CN"), "输入框架: 已检测到对话输入框 (输入框 1/2)");
+  assert.equal(i18n.translateText("外側フレーム: 通信を確認", "en"), "Outer frame: Connected");
+  assert.equal(i18n.translateText("SQLite Worker 利用不可のため標準検索モードで稼働中 (Worker failed)", "en"), "SQLite Worker unavailable; using standard search (Worker failed)");
+  assert.equal(i18n.translateText("SQLite Worker 利用不可のため標準検索モードで稼働中 (Worker failed)", "zh-CN"), "SQLite Worker 不可用，已切换为标准搜索模式 (Worker failed)");
+  assert.equal(i18n.translateText("SQLite 3.45.0 · 会話 12件（本文済 8件 / 140ターン）· 12,345文字 · 1.2 MB · 最終同期 未同期", "en"), "SQLite 3.45.0 · 12 chats (8 indexed / 140 turns) · 12,345 chars · 1.2 MB · Last synced Not synced");
+  assert.equal(i18n.translateText("SQLite 3.45.0 · 会話 12件（本文済 8件 / 140ターン）· 12,345文字 · 1.2 MB · 最終同期 14:20", "zh-CN"), "SQLite 3.45.0 · 对话 12 个（已索引正文 8 个 / 140 轮）· 12,345 字 · 1.2 MB · 最近同步 14:20");
   assert.equal(i18n.translateText("5分前", "ja"), "5分前");
 
   // Full live round-trip on fake DOM: en -> zh-CN -> ja -> en
-  const { doc, tabLabel, btn, userTitle, langBtn } = createFakeDom();
+  const { doc, tabLabel, btn, userTitle, convChip, projFallback, projNamed, langBtn } = createFakeDom();
   i18n.applyToDocument(doc, "en");
   assert.equal(doc.documentElement.lang, "en");
   assert.equal(tabLabel.textContent, "Tasks");
@@ -221,6 +238,9 @@ test("i18n resolves modes, translates dynamic patterns, and switches live withou
   assert.equal(btn.getAttribute("title"), "Check for updates now");
   assert.equal(btn.getAttribute("data-tip-title"), "Settings");
   assert.equal(userTitle.textContent, "保存", "must skip user task titles");
+  assert.equal(convChip.textContent, "設定", "must skip user conversation chip titles");
+  assert.equal(projFallback.textContent, "Uncategorized", "must translate fallback label when not skipped");
+  assert.equal(projNamed.textContent, "設定", "must skip user-defined project names marked data-i18n-skip");
   assert.equal(langBtn.textContent, "简体中文", "must keep native language button labels");
 
   i18n.applyToDocument(doc, "zh-CN");
@@ -230,6 +250,9 @@ test("i18n resolves modes, translates dynamic patterns, and switches live withou
   assert.equal(btn.getAttribute("title"), "立即检查更新");
   assert.equal(btn.getAttribute("data-tip-title"), "设置");
   assert.equal(userTitle.textContent, "保存");
+  assert.equal(convChip.textContent, "設定");
+  assert.equal(projFallback.textContent, "未分类");
+  assert.equal(projNamed.textContent, "設定");
 
   i18n.applyToDocument(doc, "ja");
   assert.equal(doc.documentElement.lang, "ja");
@@ -237,10 +260,13 @@ test("i18n resolves modes, translates dynamic patterns, and switches live withou
   assert.equal(btn.textContent, "保存");
   assert.equal(btn.getAttribute("title"), "今すぐ更新を確認");
   assert.equal(btn.getAttribute("data-tip-title"), "設定");
+  assert.equal(projFallback.textContent, "未分類");
+  assert.equal(projNamed.textContent, "設定");
 
   i18n.applyToDocument(doc, "en");
   assert.equal(tabLabel.textContent, "Tasks");
   assert.equal(btn.textContent, "Save");
+  assert.equal(projFallback.textContent, "Uncategorized");
 });
 
 test("popup.html, attachment-settings.html, and publish-build.mjs wire split i18n/ modules cleanly", () => {
@@ -261,8 +287,107 @@ test("popup.html, attachment-settings.html, and publish-build.mjs wire split i18
   for (const file of ["i18n/patterns.js", "i18n/runtime.js", "i18n/dicts/en.json", "i18n/dicts/zh-CN.json"]) {
     assert.ok(pub.includes(`"${file}"`), `publish-build.mjs must bundle ${file}`);
   }
-  assert.equal(manifest.version, "4.19.18");
+  assert.match(manifest.version, /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/);
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
+});
+
+test("i18n sequence guard drops stale setMode, load, and onChanged updates without overwriting storage", async () => {
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((res) => { resolve = res; });
+    return { promise, resolve };
+  };
+
+  const zhDictGate = deferred();
+  const storageGetGate = deferred();
+  const localStore = { gravityUiLanguage: "ja" };
+  const setCalls = [];
+  const storageListeners = [];
+  const assetMap = {
+    "i18n/dicts/en.json": readJson("../i18n/dicts/en.json"),
+    "i18n/dicts/zh-CN.json": readJson("../i18n/dicts/zh-CN.json"),
+    "_locales/en/messages.json": readJson("../_locales/en/messages.json"),
+    "_locales/zh_CN/messages.json": readJson("../_locales/zh_CN/messages.json"),
+    "_locales/ja/messages.json": readJson("../_locales/ja/messages.json")
+  };
+
+  const ctx = {
+    navigator: { language: "en-US" },
+    fetch: async (url) => {
+      const rel = String(url).replace(/^chrome-extension:\/\/test-id\//, "");
+      if (rel === "i18n/dicts/zh-CN.json") {
+        await zhDictGate.promise;
+      }
+      return { ok: true, json: async () => assetMap[rel] };
+    },
+    chrome: {
+      runtime: { getURL: (p) => `chrome-extension://test-id/${p}` },
+      i18n: { getUILanguage: () => "en-US", getMessage: () => "" },
+      storage: {
+        local: {
+          get: async (key) => {
+            await storageGetGate.promise;
+            return { [key]: localStore[key] };
+          },
+          set: async (obj) => {
+            setCalls.push(obj.gravityUiLanguage);
+            Object.assign(localStore, obj);
+            for (const fn of storageListeners) {
+              fn({ gravityUiLanguage: { newValue: obj.gravityUiLanguage } }, "local");
+            }
+          }
+        },
+        onChanged: { addListener: (fn) => storageListeners.push(fn) }
+      }
+    }
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(fs.readFileSync(new URL("../i18n/patterns.js", import.meta.url), "utf8"), ctx);
+  vm.runInNewContext(fs.readFileSync(new URL("../i18n/runtime.js", import.meta.url), "utf8"), ctx);
+  const i18n = ctx.GravityI18n;
+  const events = [];
+  i18n.onChange((ev) => events.push({ mode: ev.mode, lang: ev.lang }));
+
+  // Race 1: startup load() resolves AFTER user explicitly picks en
+  const loadPromise = i18n.load();
+  await i18n.setMode("en");
+  storageGetGate.resolve();
+  await loadPromise;
+  assert.equal(i18n.getMode(), "en");
+  assert.equal(i18n.getLanguage(), "en");
+  assert.equal(localStore.gravityUiLanguage, "en");
+  assert.deepEqual(events, [{ mode: "en", lang: "en" }]);
+
+  // Race 2: slow uncached setMode("zh-CN") finishes AFTER faster cached setMode("en")
+  events.length = 0;
+  setCalls.length = 0;
+  const zhPromise = i18n.setMode("zh-CN");
+  await i18n.setMode("en");
+  zhDictGate.resolve();
+  await zhPromise;
+  assert.equal(i18n.getMode(), "en");
+  assert.equal(i18n.getLanguage(), "en");
+  assert.equal(localStore.gravityUiLanguage, "en");
+  assert.deepEqual(setCalls, ["en"], "stale zh-CN setMode must not persist to storage");
+  assert.deepEqual(events, [{ mode: "en", lang: "en" }], "stale zh-CN setMode must not notify listeners");
+
+  // Race 3: external onChanged overrides initial load before it finishes
+  const storageGetGate2 = deferred();
+  ctx.chrome.storage.local.get = async (key) => {
+    await storageGetGate2.promise;
+    return { [key]: "ja" };
+  };
+  events.length = 0;
+  const loadPromise2 = i18n.load();
+  for (const fn of storageListeners) {
+    fn({ gravityUiLanguage: { newValue: "zh-CN" } }, "local");
+  }
+  storageGetGate2.resolve();
+  await loadPromise2;
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(i18n.getMode(), "zh-CN");
+  assert.equal(i18n.getLanguage(), "zh-CN");
+  assert.deepEqual(events, [{ mode: "zh-CN", lang: "zh-CN" }]);
 });

@@ -10,10 +10,10 @@
   const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "CODE", "PRE", "NOSCRIPT"]);
   const SKIP_TEXT_SELECTORS = [
     ".g-task-title",
+    ".g-tl-conv-chip",
     ".g-latest-cmd",
     ".g-history-cmd",
     ".g-meta-deep-body",
-    ".g-p2-proj-name",
     ".g-project-modal-chip-name",
     ".g-lang-option",
     "[data-i18n-skip]",
@@ -185,6 +185,8 @@
 
   let currentMode = "auto";
   let currentLang = resolveLanguage("auto");
+  let requestSeq = 0;
+  let appliedSeq = 0;
   let applying = false;
   let observer = null;
   let observedRoot = null;
@@ -327,19 +329,25 @@
     }
   }
 
-  async function applyModeInternal(nextMode, shouldApply = true) {
-    currentMode = normalizeLanguageMode(nextMode);
-    currentLang = resolveLanguage(currentMode);
-    await ensureLanguageLoaded(currentLang);
+  async function applyModeInternal(nextMode, shouldApply = true, seq = ++requestSeq) {
+    if (seq !== requestSeq) return { mode: currentMode, lang: currentLang };
+    const targetMode = normalizeLanguageMode(nextMode);
+    const targetLang = resolveLanguage(targetMode);
+    currentMode = targetMode;
+    currentLang = targetLang;
+    await ensureLanguageLoaded(targetLang);
+    if (seq !== requestSeq) return { mode: currentMode, lang: currentLang };
     if (shouldApply && typeof document !== "undefined") {
-      applyToDocument(document, currentLang);
+      applyToDocument(document, targetLang);
       observeDocument(document.body);
     }
+    appliedSeq = seq;
     notifyListeners();
     return { mode: currentMode, lang: currentLang };
   }
 
   async function load() {
+    const seq = ++requestSeq;
     let stored = "auto";
     try {
       if (typeof chrome !== "undefined" && chrome.storage?.local?.get) {
@@ -349,12 +357,15 @@
     } catch {
       stored = "auto";
     }
-    return applyModeInternal(stored, true);
+    if (seq !== requestSeq) return { mode: currentMode, lang: currentLang };
+    return applyModeInternal(stored, true, seq);
   }
 
   async function setMode(mode) {
+    const seq = ++requestSeq;
     const normalized = normalizeLanguageMode(mode);
-    const result = await applyModeInternal(normalized, true);
+    const result = await applyModeInternal(normalized, true, seq);
+    if (seq !== requestSeq) return { mode: currentMode, lang: currentLang };
     try {
       if (typeof chrome !== "undefined" && chrome.storage?.local?.set) {
         await chrome.storage.local.set({ [STORAGE_KEY]: normalized });
@@ -375,8 +386,9 @@
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local" || !(STORAGE_KEY in changes)) return;
       const next = normalizeLanguageMode(changes[STORAGE_KEY]?.newValue);
-      if (next !== currentMode || resolveLanguage(next) !== currentLang) {
-        void applyModeInternal(next, true);
+      if (next !== currentMode || resolveLanguage(next) !== currentLang || appliedSeq === 0) {
+        const seq = ++requestSeq;
+        void applyModeInternal(next, true, seq);
       }
     });
   }

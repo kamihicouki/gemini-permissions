@@ -7677,7 +7677,10 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
     if (dockTagsList) dockTagsList.replaceChildren();
     if (projPopoverEl) projPopoverEl.hidden = true;
     if (catPopoverEl) catPopoverEl.hidden = true;
-    if (projDropdownName) projDropdownName.textContent = "未分類";
+    if (projDropdownName) {
+      projDropdownName.removeAttribute("data-i18n-skip");
+      projDropdownName.textContent = "未分類";
+    }
     if (projCountEl) projCountEl.textContent = "タスク未選択";
     if (projSiblingsEl) {
       projSiblingsEl.innerHTML = '<div class="g-p2-empty-note">上段一覧からタスクを選択してください。</div>';
@@ -7839,7 +7842,13 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
     projDropdownDot.style.background = curProj ? curProj.color : "#8e918f";
   }
   if (projDropdownName) {
-    projDropdownName.textContent = curProj ? curProj.name : "未分類";
+    if (curProj) {
+      projDropdownName.setAttribute("data-i18n-skip", "1");
+      projDropdownName.textContent = curProj.name;
+    } else {
+      projDropdownName.removeAttribute("data-i18n-skip");
+      projDropdownName.textContent = "未分類";
+    }
   }
   if (projCountEl) {
     projCountEl.textContent = curProj ? `同プロジェクト ${sameProjItems.length}件` : "プロジェクト未設定";
