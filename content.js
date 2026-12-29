@@ -510,10 +510,10 @@
     return elements.length === 1 ? elements[0] : null;
   }
 
-  function isAvailable(button) {
+  function isAvailable(button, scanCache = null) {
     if (!button || button.isConnected === false) return false;
     if (button.matches?.(":disabled")) return false;
-    return isElementVisibleOrBackgroundLive(button);
+    return isElementVisibleOrBackgroundLive(button, scanCache);
   }
 
   const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
@@ -828,12 +828,19 @@
     return allPureConnectedPanes.length === 1 && allPureConnectedPanes[0] === paneEl;
   }
 
-  function isExcludedApprovalElement(el) {
+  function isExcludedApprovalElement(el, headerCache = null) {
     if (!el) return true;
     if (el.closest?.(approvalExcludedAreaSelector)) return true;
     const headerAncestor = el.matches?.("header") ? el : el.closest?.("header");
-    if (headerAncestor && !isAllowedChatStepHeader(headerAncestor)) {
-      return true;
+    if (headerAncestor) {
+      let allowed;
+      if (headerCache && headerCache.has(headerAncestor)) {
+        allowed = headerCache.get(headerAncestor);
+      } else {
+        allowed = isAllowedChatStepHeader(headerAncestor);
+        if (headerCache) headerCache.set(headerAncestor, allowed);
+      }
+      if (!allowed) return true;
     }
     return false;
   }
@@ -861,8 +868,8 @@
     return null;
   }
 
-  function isActionableApprovalButton(btn) {
-    return !isExcludedApprovalElement(btn) && isAvailable(btn);
+  function isActionableApprovalButton(btn, scanCache = null, headerCache = null) {
+    return !isExcludedApprovalElement(btn, headerCache) && isAvailable(btn, scanCache);
   }
 
   function selectPreferredAllowButton(nonRejectAllows) {
@@ -880,10 +887,19 @@
   function collectPendingConfirmationCards() {
     const result = [];
     const seen = new Set();
+    const scanCache = new WeakMap();
+    const headerCache = new WeakMap();
+    const overlayCache = new WeakMap();
+    const isOverlayStepAllowed = (paneEl) => {
+      if (overlayCache.has(paneEl)) return overlayCache.get(paneEl);
+      const ok = hasAllowedOverlayStepContext(paneEl, root);
+      overlayCache.set(paneEl, ok);
+      return ok;
+    };
 
     // 1. 公式ドラフト承認カード（remy-confirmation-card*.draft-approval を最優先）
     for (const el of document.querySelectorAll("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval")) {
-      if (isExcludedApprovalElement(el)) continue;
+      if (isExcludedApprovalElement(el, headerCache)) continue;
       if (!seen.has(el)) {
         seen.add(el);
         result.push(el);
@@ -895,29 +911,40 @@
     const root = document.querySelector("main, [role='main'], chat-window") || document.body;
     if (!root) return result;
 
-    // v4.19.17: Also scan eligible non-menu/non-dialog .cdk-overlay-pane & chat step header surfaces (e.g. [パソコン] [ステップ 1/2] -> [許可する] pill)
+    // v4.19.18: Pre-filter overlay/header surfaces by cheap explicit-permission label match before running cloneNode/getComputedStyle
     const buttonSet = new Set(root.querySelectorAll("button, [role='button']"));
     if (root !== document.body) {
       for (const surface of document.querySelectorAll(overlayOrHeaderSurfaceSelector)) {
-        if (isExcludedApprovalElement(surface)) continue;
-        if (surface.matches?.(".cdk-overlay-pane") && !hasAllowedOverlayStepContext(surface, root)) continue;
-        for (const b of surface.querySelectorAll("button, [role='button']")) {
+        const surfaceBtns = surface.querySelectorAll("button, [role='button']");
+        if (surfaceBtns.length === 0) continue;
+        let hasExplicitCandidate = false;
+        for (const b of surfaceBtns) {
+          if (matchesButtonPattern(b, explicitPermissionLabelPattern) && !matchesButtonPattern(b, rejectLabelPattern)) {
+            hasExplicitCandidate = true;
+            break;
+          }
+        }
+        if (!hasExplicitCandidate) continue;
+        if (isExcludedApprovalElement(surface, headerCache)) continue;
+        if (surface.matches?.(".cdk-overlay-pane") && !isOverlayStepAllowed(surface)) continue;
+        for (const b of surfaceBtns) {
           buttonSet.add(b);
         }
       }
     }
 
     for (const btn of buttonSet) {
-      if (!isActionableApprovalButton(btn)) continue;
+      // v4.19.18: Cheap label regex checks FIRST before getComputedStyle / cloneNode ancestor walks
+      if (!matchesButtonPattern(btn, allowLabelPattern)) continue;
+      if (matchesButtonPattern(btn, rejectLabelPattern)) continue;
+      if (!isActionableApprovalButton(btn, scanCache, headerCache)) continue;
       const remyAncestor = btn.closest?.("remy-confirmation-card-v2, remy-confirmation-card");
       if (remyAncestor && !remyAncestor.classList?.contains("draft-approval")) continue;
-      if (matchesButtonPattern(btn, rejectLabelPattern)) continue;
-      if (!matchesButtonPattern(btn, allowLabelPattern)) continue;
 
       const inConversationMessage = Boolean(btn.closest?.(conversationMessageSelector));
       const inActiveChatThread = inConversationMessage || Boolean(btn.closest?.(activeChatThreadRootSelector));
       const overlayPaneAncestor = !inConversationMessage ? (btn.closest?.(".cdk-overlay-pane") || null) : null;
-      if (overlayPaneAncestor && !hasAllowedOverlayStepContext(overlayPaneAncestor, root)) {
+      if (overlayPaneAncestor && !isOverlayStepAllowed(overlayPaneAncestor)) {
         continue;
       }
       const headerScopeAncestor = !inConversationMessage ? (btn.closest?.("header") || null) : null;
@@ -939,7 +966,7 @@
       let matchedCard = null;
       let isFallbackSingleMatch = false;
       const isWithinSameBoundaryScope = (b) => {
-        if (!isActionableApprovalButton(b)) return false;
+        if (!isActionableApprovalButton(b, scanCache, headerCache)) return false;
         if (scopeRoot) return scopeRoot.contains(b);
         if (b.closest?.(overlayOrHeaderSurfaceSelector) && !b.closest?.(conversationMessageSelector)) {
           return false;
@@ -5011,7 +5038,7 @@
         }
         const syntheticMatched = extractConversationId(location.href) === cid
           ? true
-          : await waitForConversationUrlMatch(cid, replaceHistory ? 180 : 120);
+          : await waitForConversationUrlMatch(cid, replaceHistory ? 260 : 220);
         if (syntheticMatched) {
           const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
           const structureSnap = probeContentLiveStructure(null);

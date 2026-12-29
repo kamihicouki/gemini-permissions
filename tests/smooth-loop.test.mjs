@@ -552,8 +552,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.17");
-  assert.equal(pkg.version, "4.19.17");
+  assert.equal(manifest.version, "4.19.18");
+  assert.equal(pkg.version, "4.19.18");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -2385,4 +2385,26 @@ test("v4.19.16: waitForConversationUrlMatch uses navigate+rAF+fine timers, guard
   const samples10 = [...samples, { ...samples[0], ts: Date.now() }];
   const summary10 = summarizeSmoothTelemetry(samples10, "4.19.16", { stopTargetP50Ms: 120 });
   assert.equal(summary10.triggers.includes("switch_latency_high"), true);
+});
+
+
+test("v4.19.18: collectPendingConfirmationCards runs cheap regex checks before getComputedStyle/cloneNode and caches per-scan style/header/overlay lookups", () => {
+  const contentJs = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const idx = contentJs.indexOf("function collectPendingConfirmationCards()");
+  assert.ok(idx > 0, "collectPendingConfirmationCards must exist");
+  const block = contentJs.slice(idx, idx + 2800);
+
+  // Regex allow/reject checks run BEFORE isActionableApprovalButton in buttonSet loop
+  const loopIdx = block.indexOf("for (const btn of buttonSet)");
+  assert.ok(loopIdx > 0, "buttonSet loop must exist");
+  const loopHead = block.slice(loopIdx, loopIdx + 420);
+  const allowIdx = loopHead.indexOf("matchesButtonPattern(btn, allowLabelPattern)");
+  const actionableIdx = loopHead.indexOf("isActionableApprovalButton(btn, scanCache, headerCache)");
+  assert.ok(allowIdx > 0 && actionableIdx > allowIdx, "allowLabelPattern regex must short-circuit before isActionableApprovalButton");
+
+  // Overlay/header surfaces pre-filter by explicitPermissionLabelPattern before cloneNode/getComputedStyle
+  assert.ok(block.includes("let hasExplicitCandidate = false;"), "surface scan must pre-filter by explicit permission label");
+  assert.ok(block.includes("const scanCache = new WeakMap();"), "per-scan WeakMap cache must exist");
+  assert.ok(block.includes("const headerCache = new WeakMap();"), "per-scan header cache must exist");
+  assert.ok(block.includes("const overlayCache = new WeakMap();"), "per-scan overlay cache must exist");
 });

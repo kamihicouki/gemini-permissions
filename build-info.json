@@ -1,11 +1,11 @@
 {
-  "version": "4.19.17",
+  "version": "4.19.18",
   "bundleComplete": true,
   "files": {
-    "manifest.json": "cf768886a92afb14e850b8650ed1e0991f32ea4c1639281c7a4afb82671a5dcf",
+    "manifest.json": "39c6e6af11d86e42a6af861d53a216b4cb2ea54f38248b96fc2b58d42813e72b",
     "background.js": "bfa1df04d9c8e585673bdf2bf514db15d67576b5ad1fb35cf46276d25493c151",
-    "page-bridge.js": "5fa65791dbefb3f55141aba216c4e32baefb36c21ac8dde64351c470611062ea",
-    "content.js": "88dc3f89eb4f3ada5f287faa67fa5f8f5f5f4c4b465f3485e101661c83ed0613",
+    "page-bridge.js": "7a9bd0fdd934ba5332138defb3c0aa91c6829a85e3644d95877f7fd306dba8ef",
+    "content.js": "0d5cb08fbc8317d34a825e6c3b7e05a742018ec9d6a48a053af998db6b8e5d3c",
     "popup.html": "ef21e690f79b9120f67e09aa7b65eac33c3f09c7540481d2f65d86754cd9a86b",
     "popup.css": "b498ca5b95fb90c99c2d5bc9801b8be9a225e20cc3f4b1d78ee76933110fc226",
     "popup.js": "d72e0e6c04efa83859713513dc57f7a85f8eec8c8b32fc94c9a245c7ee6e8caf",
