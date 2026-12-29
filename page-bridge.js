@@ -576,8 +576,8 @@
         });
       }
 
-      // v4.19.11: Give patrol one more sidebar / synthetic delegated click attempt before returning router-unresponsive
-      if (replaceHistory) {
+      // v4.19.11/v4.19.18: Give both human & patrol one more sidebar / synthetic delegated click rescue before falling back to full reload
+      {
         const { clicked } = await trySidebarAnchorSpaClick(cid);
         if (clicked) {
           return withTelemetry({ ok: true, method: "spa-link", href: location.href });

@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, "4.19.17");
+  assert.equal(manifest.version, "4.19.18");
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.17");
-  assert.equal(pkg.version, "4.19.17");
+  assert.equal(manifest.version, "4.19.18");
+  assert.equal(pkg.version, "4.19.18");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -1168,7 +1168,7 @@ test("v4.18.7: narrow-width responsive layout fixes (300px-440px) and styled #wa
 test("v4.19.14: Option 1 serializes onInstalled tab re-injection before Turbo recovery and recovers onStartup", () => {
   const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "4.19.17");
+  assert.equal(manifest.version, "4.19.18");
 
   // Phase 1 runs activateOpenTabs() before Phase 2 runs recoverTurboAfterLifecycle()
   const onInstalledIdx = bg.indexOf("chrome.runtime.onInstalled.addListener");
@@ -1337,6 +1337,7 @@ test("v4.19.17 P2-4: publish-build prunes stale files strictly before writing bu
   try {
     fs.mkdirSync(path.join(tmpDir, "storage"), { recursive: true });
     fs.mkdirSync(path.join(tmpDir, "agy"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ type: "module" }), "utf8");
     fs.writeFileSync(path.join(tmpDir, "background.js"), bg, "utf8");
     // Write stripped legacy modules missing new exports (e.g. no reconcileTargetsWithProjectDefaultModes, no SMOOTH_LOOP_DEFAULTS)
     fs.writeFileSync(path.join(tmpDir, "agy/controller.mjs"), "export function installAgyController() {}", "utf8");
@@ -1355,7 +1356,7 @@ test("v4.19.17 P2-4: publish-build prunes stale files strictly before writing bu
 globalThis.chrome = {
   runtime: {
     id: "test-id",
-    getManifest: () => ({ version: "4.19.17" }),
+    getManifest: () => ({ version: "4.19.18" }),
     getURL: (p) => "chrome-extension://test-id/" + p,
     onInstalled: noopListener,
     onStartup: noopListener,
