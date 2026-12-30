@@ -1306,6 +1306,40 @@ test('turbo: auto-approves Simplified & Traditional Chinese confirmation cards (
     }
   });
   assert.deepEqual(overlayZhRes.clickedLabels, ['overlay-允许']);
+
+  // 7. strictStepOrApprovalPromptRe end-to-end: active prompt approves, negated/past-state/bare Gemini headers & overlays do NOT
+  const strictOverlayAllowRes = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const allowBtn = makeElement('button', '允许');
+      allowBtn.click = () => clickedLabels.push('strict-允许');
+      const pane = makeElement('div', '允许 Gemini 使用工具', [allowBtn], { classes: ['cdk-overlay-pane'] });
+      return makeElement('body', '', [makeElement('main', ''), pane]);
+    }
+  });
+  assert.deepEqual(strictOverlayAllowRes.clickedLabels, ['strict-允许']);
+
+  for (const negatedText of [
+    '不允许 Gemini 使用工具',
+    '不允許 Gemini 使用工具',
+    '已允许 Gemini 访问',
+    '不允许此应用使用麦克风',
+    '已允许此应用使用麦克风',
+    '不再允许 Gemini 使用工具',
+    '允许 Gemini'
+  ]) {
+    const negOverlayRes = await runContentApprovalTest({
+      buildBody: ({ makeElement, clickedLabels }) => {
+        const allowBtn = makeElement('button', '允许');
+        allowBtn.click = () => clickedLabels.push(`overlay-${negatedText}`);
+        const headerBtn = makeElement('button', '同意');
+        headerBtn.click = () => clickedLabels.push(`header-${negatedText}`);
+        const pane = makeElement('div', negatedText, [allowBtn], { classes: ['cdk-overlay-pane'] });
+        const header = makeElement('header', negatedText, [headerBtn]);
+        return makeElement('body', '', [makeElement('main', '', [header]), pane]);
+      }
+    });
+    assert.deepEqual(negOverlayRes.clickedLabels, [], `must NOT click overlay/header for: ${negatedText}`);
+  }
 });
 
 test('content.js matches Chinese approval labels, confirmation hints, step guards, and delete-confirm modals', () => {
@@ -1374,7 +1408,32 @@ test('content.js matches Chinese approval labels, confirmation hints, step guard
   assert.match('步驟 2/3', stepProgress);
   assert.match('请审核你认为可能敏感的操作和信息', strictPrompt);
   assert.match('允许 Gemini 使用工具', strictPrompt);
+  assert.match('允許 Gemini 存取檔案', strictPrompt);
+  assert.match('允许使用', strictPrompt);
   assert.match('是否继续？', strictPrompt);
+  for (const negated of [
+    '不允许 Gemini 使用工具',
+    '不允許 Gemini 使用工具',
+    '已允许 Gemini 访问',
+    '不允许此应用使用麦克风',
+    '已允许此应用使用麦克风',
+    '不再允许 Gemini 使用工具',
+    '禁止允许 Gemini 使用工具',
+    '允许 Gemini',
+    '允许。请勿在生产环境使用',
+    `允许 ${'x'.repeat(45)} 使用`
+  ]) {
+    assert.doesNotMatch(negated, strictPrompt, `strictStepOrApprovalPromptRe must NOT match: ${negated}`);
+  }
+  for (const negatedHint of [
+    '不允许 Gemini 使用工具',
+    '不允許 Gemini 使用工具',
+    '已允许此应用使用麦克风',
+    '不再允许此应用使用摄像头',
+    '允许。请勿在生产环境使用'
+  ]) {
+    assert.doesNotMatch(negatedHint, hint, `genericToolConfirmHintRe must NOT match: ${negatedHint}`);
+  }
 
   for (const title of ['删除对话', '删除聊天', '删除此对话', '删除任务', '刪除對話', '刪除此對話']) {
     assert.match(title, deleteTitle, `deleteModalTitlePattern should match: ${title}`);

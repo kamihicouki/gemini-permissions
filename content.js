@@ -516,7 +516,7 @@
     return isElementVisibleOrBackgroundLive(button, scanCache);
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|运行命令|执行命令|请审核你认为可能敏感的操作和信息|了解相关风险|权限|是否继续|允许.*使用|是否允许|不再询问|授权|上传到共享|運行命令|執行命令|請審核你認為可能敏感的操作和資訊|了解相關風險|權限|是否繼續|允許.*使用|是否允許|不再詢問|授權|上傳到共享|确认|確認|\{"[a-z0-9_.-]+":)/i;
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|运行命令|执行命令|请审核你认为可能敏感的操作和信息|了解相关风险|权限|是否继续|(?<![不未已]|不再|禁止|无法|不能|无权)允许[^。！？；\n]{0,40}使用|是否允许|不再询问|授权|上传到共享|運行命令|執行命令|請審核你認為可能敏感的操作和資訊|了解相關風險|權限|是否繼續|(?<![不未已]|不再|禁止|無法|不能|無權)允許[^。！？；\n]{0,40}使用|是否允許|不再詢問|授權|上傳到共享|确认|確認|\{"[a-z0-9_.-]+":)/i;
   const approvalExcludedAreaSelector = [
     "nav",
     "bard-sidenav",
@@ -567,7 +567,7 @@
   const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, infinite-scroller, #chat-history, main, [role='main'], chat-window, .cdk-overlay-container";
   // Strict active step counter or explicit permission prompt ONLY (never bare nouns like "パソコン", "確認", "ツール")
   const activeStepProgressRe = /(?:ステップ\s*\d+\s*\/\s*\d+|步骤\s*\d+\s*\/\s*\d+|步驟\s*\d+\s*\/\s*\d+|\bstep\s+\d+\s*(?:\/|of)\s*\d+)/i;
-  const strictStepOrApprovalPromptRe = /(?:allow\s+gemini\s+to\b|allow\s+\S.*\s+to\s+use\b|do\s+you\s+want\s+to\s+(?:allow|proceed|continue)\b|このアプリでの操作を許可|使用を許可しますか|アクセスを許可しますか|実行を許可しますか|許可しますか|続行してもよろしいですか|允许\s*gemini\s*|允許\s*gemini\s*|允许\S.*\s*使用|允許\S.*\s*使用|是否允许|是否允許|是否继续|是否繼續|请审核你认为可能敏感的操作和信息|請審核你認為可能敏感的操作和資訊)/i;
+  const strictStepOrApprovalPromptRe = /(?:allow\s+gemini\s+to\b|allow\s+\S.*\s+to\s+use\b|do\s+you\s+want\s+to\s+(?:allow|proceed|continue)\b|このアプリでの操作を許可|使用を許可しますか|アクセスを許可しますか|実行を許可しますか|許可しますか|続行してもよろしいですか|(?<![不未已]|不再|禁止|无法|不能|无权)允许\s*gemini\s*(?:使用|访问|执行|调用|操作|读取|写入)|(?<![不未已]|不再|禁止|無法|不能|無權)允許\s*gemini\s*(?:使用|存取|訪問|執行|調用|操作|讀取|寫入)|(?<![不未已]|不再|禁止|无法|不能|无权)允许[^。！？；\n]{0,40}使用|(?<![不未已]|不再|禁止|無法|不能|無權)允許[^。！？；\n]{0,40}使用|是否允许|是否允許|是否继续|是否繼續|请审核你认为可能敏感的操作和信息|請審核你認為可能敏感的操作和資訊)/i;
 
   function isPlausibleCardHeight(rect, minHeight, maxHeight = 680) {
     const h = Number(rect?.height) || 0;
