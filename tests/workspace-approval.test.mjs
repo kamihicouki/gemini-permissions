@@ -1213,3 +1213,177 @@ test('v4.19.17 P1-3b: aborts SW wake retry and refuses to click when SPA navigat
   assert.deepEqual(navSwapRes.clickedLabels, []);
   assert.equal(claimCount, 1, 'must abort retry once conversationId changes');
 });
+
+test('turbo: auto-approves Simplified & Traditional Chinese confirmation cards (运行命令 / 始终允许 / 仅允许这一次 / 继续) and never clicks reject buttons', async () => {
+  // 1. Exact reported card: 运行命令 + 拒绝 / 允许 + risk hint
+  const runCmdRes = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const rejectBtn = makeElement('button', '拒绝');
+      rejectBtn.click = () => clickedLabels.push('拒绝');
+      const allowBtn = makeElement('button', '允许');
+      allowBtn.click = () => clickedLabels.push('允许');
+      const hint = makeElement('div', '请审核你认为可能敏感的操作和信息。了解相关风险');
+      const code = makeElement('code', 'ls -la');
+      const card = makeElement('div', '运行命令', [code, hint, rejectBtn, allowBtn]);
+      const msg = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'r_zh_1' } });
+      return makeElement('body', '', [makeElement('main', '', [msg])]);
+    }
+  });
+  assert.deepEqual(runCmdRes.clickedLabels, ['允许']);
+  assert.ok(runCmdRes.messages.some((m) => m?.type === 'claim' && /ls -la/.test(m.command)));
+
+  // 2. 3-button Simplified Chinese Workspace card prefers 始终允许 over 仅允许这一次 and never clicks 不允许
+  const alwaysScRes = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const denyBtn = makeElement('button', '不允许');
+      denyBtn.click = () => clickedLabels.push('不允许');
+      const onceBtn = makeElement('button', '仅允许这一次');
+      onceBtn.click = () => clickedLabels.push('仅允许这一次');
+      const alwaysBtn = makeElement('button', '始终允许');
+      alwaysBtn.click = () => clickedLabels.push('始终允许');
+      const card = makeElement('div', '允许 Gemini 使用 Google 云端硬盘吗？', [denyBtn, onceBtn, alwaysBtn]);
+      const msg = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'r_zh_2' } });
+      return makeElement('body', '', [makeElement('main', '', [msg])]);
+    }
+  });
+  assert.deepEqual(alwaysScRes.clickedLabels, ['始终允许']);
+
+  // 3. Traditional Chinese variant prefers 始終允許 over 允許一次 and never clicks 拒絕
+  const alwaysTcRes = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const denyBtn = makeElement('button', '拒絕');
+      denyBtn.click = () => clickedLabels.push('拒絕');
+      const onceBtn = makeElement('button', '允許一次');
+      onceBtn.click = () => clickedLabels.push('允許一次');
+      const alwaysBtn = makeElement('button', '始終允許');
+      alwaysBtn.click = () => clickedLabels.push('始終允許');
+      const card = makeElement('div', '允許 Gemini 使用工具執行命令', [denyBtn, onceBtn, alwaysBtn]);
+      const msg = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'r_zh_3' } });
+      return makeElement('body', '', [makeElement('main', '', [msg])]);
+    }
+  });
+  assert.deepEqual(alwaysTcRes.clickedLabels, ['始終允許']);
+
+  // 4. Proceed-style confirmation card (是，继续 / 暂不)
+  const proceedRes = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const skipBtn = makeElement('button', '暂不');
+      skipBtn.click = () => clickedLabels.push('暂不');
+      const contBtn = makeElement('button', '是，继续');
+      contBtn.click = () => clickedLabels.push('是，继续');
+      const card = makeElement('div', '需要权限确认，是否继续？', [skipBtn, contBtn]);
+      const msg = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'r_zh_4' } });
+      return makeElement('body', '', [makeElement('main', '', [msg])]);
+    }
+  });
+  assert.deepEqual(proceedRes.clickedLabels, ['是，继续']);
+
+  // 5. Negative: reject-only Chinese buttons (不同意 / 拒绝 / 不允许 / 取消) are NEVER clicked
+  const rejectOnlyRes = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const btns = ['拒绝', '不允许', '不同意', '取消', '跳过', '停止', '中止', '关闭', '否', '暂不', '拒絕', '不允許'].map((label) => {
+        const b = makeElement('button', label);
+        b.click = () => clickedLabels.push(label);
+        return b;
+      });
+      const card = makeElement('div', '运行命令 请审核你认为可能敏感的操作和信息', btns);
+      const msg = makeElement('model-response', '', [card], { attrs: { 'data-response-id': 'r_zh_neg' } });
+      return makeElement('body', '', [makeElement('main', '', [msg])]);
+    }
+  });
+  assert.deepEqual(rejectOnlyRes.clickedLabels, []);
+
+  // 6. Chinese step-header / overlay approval requires active Chinese step counter or strict permission prompt
+  const overlayZhRes = await runContentApprovalTest({
+    buildBody: ({ makeElement, clickedLabels }) => {
+      const allowBtn = makeElement('button', '允许');
+      allowBtn.click = () => clickedLabels.push('overlay-允许');
+      const rejectBtn = makeElement('button', '拒绝');
+      rejectBtn.click = () => clickedLabels.push('overlay-拒绝');
+      const pane = makeElement('div', '步骤 1/2', [rejectBtn, allowBtn], { classes: ['cdk-overlay-pane'] });
+      const chatMain = makeElement('main', '');
+      return makeElement('body', '', [chatMain, pane]);
+    }
+  });
+  assert.deepEqual(overlayZhRes.clickedLabels, ['overlay-允许']);
+});
+
+test('content.js matches Chinese approval labels, confirmation hints, step guards, and delete-confirm modals', () => {
+  const source = fs.readFileSync(new URL('../content.js', import.meta.url), 'utf8');
+  const extractRegex = (name) => {
+    const m = source.match(new RegExp(`const ${name} = (\\/.*?\\/[a-z]*);`));
+    assert.ok(m, `missing regex declaration for ${name}`);
+    return vm.runInNewContext(m[1]);
+  };
+
+  const alwaysAllow = extractRegex('alwaysAllowLabelPattern');
+  const primaryAllow = extractRegex('primaryAllowLabelPattern');
+  const onceAllow = extractRegex('onceAllowLabelPattern');
+  const proceedAllow = extractRegex('proceedAllowLabelPattern');
+  const explicitAllow = extractRegex('explicitPermissionLabelPattern');
+  const allow = extractRegex('allowLabelPattern');
+  const reject = extractRegex('rejectLabelPattern');
+  const hint = extractRegex('genericToolConfirmHintRe');
+  const stepProgress = extractRegex('activeStepProgressRe');
+  const strictPrompt = extractRegex('strictStepOrApprovalPromptRe');
+  const deleteTitle = extractRegex('deleteModalTitlePattern');
+  const deleteBtn = extractRegex('deleteBtnLabelPattern');
+  const cancelBtn = extractRegex('cancelBtnLabelPattern');
+
+  for (const label of ['始终允许', '总是允许', '全部允许', '在此会话中始终允许', '在此对话中始终允许', '始終允許', '總是允許']) {
+    assert.match(label, alwaysAllow, `alwaysAllow should match ${label}`);
+    assert.match(label, explicitAllow, `explicitAllow should match ${label}`);
+    assert.match(label, allow, `allow should match ${label}`);
+    assert.doesNotMatch(label, reject, `reject must not match ${label}`);
+  }
+  for (const label of ['允许', '批准', '同意', '接受', '是，允许', '允許']) {
+    assert.match(label, primaryAllow, `primaryAllow should match ${label}`);
+    assert.match(label, allow, `allow should match ${label}`);
+    assert.doesNotMatch(label, reject, `reject must not match ${label}`);
+  }
+  for (const label of ['仅允许这一次', '仅本次允许', '允许一次', '仅此一次', '仅这一次', '僅允許這一次', '允許一次']) {
+    assert.match(label, onceAllow, `onceAllow should match ${label}`);
+    assert.match(label, allow, `allow should match ${label}`);
+    assert.doesNotMatch(label, reject, `reject must not match ${label}`);
+  }
+  for (const label of ['确认', '确定', '继续', '运行', '运行命令', '执行', '执行命令', '是，继续', '確認', '繼續', '運行', '執行']) {
+    assert.match(label, proceedAllow, `proceedAllow should match ${label}`);
+    assert.match(label, allow, `allow should match ${label}`);
+    assert.doesNotMatch(label, reject, `reject must not match ${label}`);
+  }
+  for (const label of ['拒绝', '不允许', '不同意', '取消', '跳过', '停止', '中止', '关闭', '否', '暂不', '拒絕', '不允許']) {
+    assert.match(label, reject, `reject should match ${label}`);
+    assert.doesNotMatch(label, allow, `allow must not match ${label}`);
+    assert.doesNotMatch(label, explicitAllow, `explicitAllow must not match ${label}`);
+  }
+
+  for (const text of [
+    '运行命令',
+    '执行命令',
+    '请审核你认为可能敏感的操作和信息。了解相关风险',
+    '需要权限才能继续',
+    '是否继续？',
+    '允许 Gemini 使用 Google 云端硬盘',
+    '運行命令',
+    '請審核你認為可能敏感的操作和資訊'
+  ]) {
+    assert.match(text, hint, `genericToolConfirmHintRe should match: ${text}`);
+  }
+
+  assert.match('步骤 1/2', stepProgress);
+  assert.match('步驟 2/3', stepProgress);
+  assert.match('请审核你认为可能敏感的操作和信息', strictPrompt);
+  assert.match('允许 Gemini 使用工具', strictPrompt);
+  assert.match('是否继续？', strictPrompt);
+
+  for (const title of ['删除对话', '删除聊天', '删除此对话', '删除任务', '刪除對話', '刪除此對話']) {
+    assert.match(title, deleteTitle, `deleteModalTitlePattern should match: ${title}`);
+  }
+  for (const btn of ['删除', '刪除', '削除', 'Delete']) {
+    assert.match(btn, deleteBtn, `deleteBtnLabelPattern should match: ${btn}`);
+  }
+  for (const btn of ['取消', 'キャンセル', 'Cancel']) {
+    assert.match(btn, cancelBtn, `cancelBtnLabelPattern should match: ${btn}`);
+  }
+  assert.match(source, /testId\.includes\("delete"\)\s*&&\s*\/\(削除\|删除\|刪除\|delete\)\/i/);
+});

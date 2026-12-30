@@ -15,13 +15,13 @@
   const gravityActiveAttr = "data-gemini-gravity-active";
   const wakeupEventName = "gemini-permissions:wakeup";
   const gravityWakeupEventName = "gemini-gravity:wakeup";
-  const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?)$/i;
-  const primaryAllowLabelPattern = /^(?:allow|approve|permit|accept|yes,?\s*allow|許可|許可する|承認|承認する|承諾|承諾する|はい、?\s*許可(?:する)?)$/i;
-  const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ)$/i;
-  const proceedAllowLabelPattern = /^(?:confirm|continue|proceed|run|run\s+command|execute|yes,?\s*(?:continue|proceed)|確認|確認する|実行|実行する|続行|続行する|続ける|はい、?\s*続行(?:する)?)$/i;
-  const explicitPermissionLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|permit|yes,?\s*allow|許可|許可する|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|はい、?\s*許可(?:する)?)$/i;
-  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|permit|accept|confirm|continue|proceed|run|run\s+command|execute|yes,?\s*(?:allow|continue|proceed)|許可|許可する|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|承諾|承諾する|確認|確認する|実行|実行する|続行|続行する|続ける|はい、?\s*(?:許可|続行)(?:する)?)$/i;
-  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|stop|abort|dismiss|don['’]t\s+allow|do\s+not\s+allow|not\s+now|no|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|停止|停止する|中止|中止する|スキップ|スキップする|キャンセル|却下|いいえ|今はしない)$/i;
+  const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許)$/i;
+  const primaryAllowLabelPattern = /^(?:allow|approve|permit|accept|yes,?\s*allow|許可|許可する|承認|承認する|承諾|承諾する|はい、?\s*許可(?:する)?|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許)$/i;
+  const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|仅允许这一次|仅允许一次|仅本次允许|允许一次|仅此一次|仅这一次|僅允許這一次|僅允許一次|僅本次允許|允許一次|僅此一次|僅這一次)$/i;
+  const proceedAllowLabelPattern = /^(?:confirm|continue|proceed|run|run\s+command|execute|yes,?\s*(?:continue|proceed)|確認|確認する|実行|実行する|続行|続行する|続ける|はい、?\s*続行(?:する)?|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
+  const explicitPermissionLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|permit|yes,?\s*allow|許可|許可する|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|はい、?\s*許可(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|僅允許這一次|僅允許一次|僅本次允許|允許一次)$/i;
+  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|permit|accept|confirm|continue|proceed|run|run\s+command|execute|yes,?\s*(?:allow|continue|proceed)|許可|許可する|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|承諾|承諾する|確認|確認する|実行|実行する|続行|続行する|続ける|はい、?\s*(?:許可|続行)(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|仅此一次|仅这一次|僅允許這一次|僅允許一次|僅本次允許|允許一次|僅此一次|僅這一次|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
+  const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|stop|abort|dismiss|don['’]t\s+allow|do\s+not\s+allow|not\s+now|no|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|停止|停止する|中止|中止する|スキップ|スキップする|キャンセル|却下|いいえ|今はしない|拒绝|不允许|不同意|取消|跳过|停止|中止|关闭|否|暂不|不批准|不执行|不继续|拒絕|不允許|跳過|關閉|暫不|不執行|不繼續)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
 
@@ -516,7 +516,7 @@
     return isElementVisibleOrBackgroundLive(button, scanCache);
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|\{"[a-z0-9_.-]+":)/i;
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|运行命令|执行命令|请审核你认为可能敏感的操作和信息|了解相关风险|权限|是否继续|允许.*使用|是否允许|不再询问|授权|上传到共享|運行命令|執行命令|請審核你認為可能敏感的操作和資訊|了解相關風險|權限|是否繼續|允許.*使用|是否允許|不再詢問|授權|上傳到共享|确认|確認|\{"[a-z0-9_.-]+":)/i;
   const approvalExcludedAreaSelector = [
     "nav",
     "bard-sidenav",
@@ -566,8 +566,8 @@
   const activeChatThreadRootSelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, chat-window, infinite-scroller, #chat-history, main, [role='main']";
   const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, infinite-scroller, #chat-history, main, [role='main'], chat-window, .cdk-overlay-container";
   // Strict active step counter or explicit permission prompt ONLY (never bare nouns like "パソコン", "確認", "ツール")
-  const activeStepProgressRe = /(?:ステップ\s*\d+\s*\/\s*\d+|\bstep\s+\d+\s*(?:\/|of)\s*\d+)/i;
-  const strictStepOrApprovalPromptRe = /(?:allow\s+gemini\s+to\b|allow\s+\S.*\s+to\s+use\b|do\s+you\s+want\s+to\s+(?:allow|proceed|continue)\b|このアプリでの操作を許可|使用を許可しますか|アクセスを許可しますか|実行を許可しますか|許可しますか|続行してもよろしいですか)/i;
+  const activeStepProgressRe = /(?:ステップ\s*\d+\s*\/\s*\d+|步骤\s*\d+\s*\/\s*\d+|步驟\s*\d+\s*\/\s*\d+|\bstep\s+\d+\s*(?:\/|of)\s*\d+)/i;
+  const strictStepOrApprovalPromptRe = /(?:allow\s+gemini\s+to\b|allow\s+\S.*\s+to\s+use\b|do\s+you\s+want\s+to\s+(?:allow|proceed|continue)\b|このアプリでの操作を許可|使用を許可しますか|アクセスを許可しますか|実行を許可しますか|許可しますか|続行してもよろしいですか|允许\s*gemini\s*|允許\s*gemini\s*|允许\S.*\s*使用|允許\S.*\s*使用|是否允许|是否允許|是否继续|是否繼續|请审核你认为可能敏感的操作和信息|請審核你認為可能敏感的操作和資訊)/i;
 
   function isPlausibleCardHeight(rect, minHeight, maxHeight = 680) {
     const h = Number(rect?.height) || 0;
@@ -1645,9 +1645,9 @@
 
 
   // ==================== 会話削除モーダル カウントダウン自動確定 & ショートカット & 削除同期 (v4.11.0) ====================
-  const deleteModalTitlePattern = /(チャットを削除|会話を削除|タスクを削除|このチャットを削除|アクティビティ.*削除|delete\s+(?:this\s+)?(?:chat|conversation|activity)|chat\s+will\s+be\s+deleted)/i;
-  const deleteBtnLabelPattern = /^(?:削除|削除する|delete)$/i;
-  const cancelBtnLabelPattern = /^(?:キャンセル|cancel)$/i;
+  const deleteModalTitlePattern = /(チャットを削除|会話を削除|タスクを削除|このチャットを削除|アクティビティ.*削除|删除(?:此|该|这个)?(?:对话|聊天|任务)|删除.*活动|对话将被删除|聊天将被删除|刪除(?:此|該|這個)?(?:對話|聊天|任務)|刪除.*活動|對話將被刪除|聊天將被刪除|delete\s+(?:this\s+)?(?:chat|conversation|activity)|chat\s+will\s+be\s+deleted)/i;
+  const deleteBtnLabelPattern = /^(?:削除|削除する|删除|刪除|delete)$/i;
+  const cancelBtnLabelPattern = /^(?:キャンセル|取消|cancel)$/i;
   const notFoundBannerPattern = /(このチャットは削除されました|この会話は削除されました|会話が見つかりません|conversation\s+not\s+found|(?:this\s+)?(?:chat|conversation)\s+(?:was|has\s+been)\s+deleted)/i;
   const newChatActionPattern = /(?:新しいチャット|チャットを新規作成|新規チャット|new\s+chat)/i;
   const moveToNotebookPattern = /(?:ノートブックに移動|ノートブックに追加|move\s+to\s+notebook|add\s+to\s+notebook)/i;
@@ -2107,7 +2107,7 @@
         const cleanLabel = visibleActionText(item);
         if (deleteBtnLabelPattern.test(cleanLabel)) return true;
         const testId = (item.getAttribute("data-test-id") || "").toLowerCase();
-        if (testId.includes("delete") && /(削除|delete)/i.test(cleanLabel)) return true;
+        if (testId.includes("delete") && /(削除|删除|刪除|delete)/i.test(cleanLabel)) return true;
         return false;
       });
       if (match) return match;
