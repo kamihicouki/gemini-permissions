@@ -3496,6 +3496,7 @@ const validGroupByModes = new Set(["category", "repo", "desktop", "resource", "m
 const validSortByModes = new Set(["sidebar", "recent", "created-desc", "created-asc", "count", "title"]);
 const watchViewPrefsSchemaVersion = 5;
 const validFontScales = new Set(["compact", "normal", "large"]);
+const validUiThemes = new Set(["system", "gemini", "antigravity", "sage", "warm", "paper", "dark"]);
 
 const validAttributeFilterTypes = new Set(["desktop", "repo", "drive", "host", "tag", "category"]);
 
@@ -3529,6 +3530,7 @@ function defaultWatchViewPrefs() {
     compactDensity: false,
     fontScale: "normal",
     wrapTitles: false,
+    theme: "system",
     turboOnly: false,
     showArchived: false,
     activeFilters: [],
@@ -3553,6 +3555,8 @@ function normalizeWatchViewPrefs(raw) {
     ? "normal"
     : (validFontScales.has(raw.fontScale) ? raw.fontScale : (raw.compactDensity === true ? "compact" : "normal"));
   const migratedCompact = migratedFontScale === "compact";
+  const rawTheme = typeof raw.theme === "string" ? raw.theme.trim().toLowerCase() : "";
+  const migratedTheme = validUiThemes.has(rawTheme) ? rawTheme : base.theme;
   return {
     prefsVersion: watchViewPrefsSchemaVersion,
     groupBy: migratedGroupBy,
@@ -3563,6 +3567,7 @@ function normalizeWatchViewPrefs(raw) {
     compactDensity: migratedCompact,
     fontScale: migratedFontScale,
     wrapTitles: ver < 5 ? false : raw.wrapTitles === true,
+    theme: migratedTheme,
     turboOnly: raw.turboOnly === true,
     showArchived: raw.showArchived === true,
     activeFilters: normalizeActiveFilters(raw.activeFilters),

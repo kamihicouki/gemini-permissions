@@ -12,7 +12,7 @@ test('manifest.json and _locales match Gemini Gravity in Chrome v4.0.0 requireme
   const en = JSON.parse(fs.readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
   const ja = JSON.parse(fs.readFileSync(new URL('../_locales/ja/messages.json', import.meta.url), 'utf8'));
 
-  assert.equal(manifest.version, "4.19.18");
+  assert.equal(manifest.version, "4.20.0");
   assert.ok(manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"), 'missing wasm-unsafe-eval CSP for SQLite WASM');
   assert.equal(manifest.minimum_chrome_version, '130');
   assert.equal(manifest.background.type, 'module');
@@ -432,8 +432,8 @@ test("v4.11.0: conversation delete sync, tombstone guard, and conversation archi
   const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.19.18");
-  assert.equal(pkg.version, "4.19.18");
+  assert.equal(manifest.version, "4.20.0");
+  assert.equal(pkg.version, "4.20.0");
 
   // 1) content.js detects Gemini delete confirmation modal + redirect/not-found bounce
   assert.ok(content.includes("armPendingConversationDeletion"), "content.js must arm deletion verification on modal confirm");
@@ -1168,7 +1168,7 @@ test("v4.18.7: narrow-width responsive layout fixes (300px-440px) and styled #wa
 test("v4.19.14: Option 1 serializes onInstalled tab re-injection before Turbo recovery and recovers onStartup", () => {
   const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.version, "4.19.18");
+  assert.equal(manifest.version, "4.20.0");
 
   // Phase 1 runs activateOpenTabs() before Phase 2 runs recoverTurboAfterLifecycle()
   const onInstalledIdx = bg.indexOf("chrome.runtime.onInstalled.addListener");
@@ -1356,7 +1356,7 @@ test("v4.19.17 P2-4: publish-build prunes stale files strictly before writing bu
 globalThis.chrome = {
   runtime: {
     id: "test-id",
-    getManifest: () => ({ version: "4.19.18" }),
+    getManifest: () => ({ version: "4.20.0" }),
     getURL: (p) => "chrome-extension://test-id/" + p,
     onInstalled: noopListener,
     onStartup: noopListener,
@@ -1389,5 +1389,198 @@ process.exit(0);
     assert.match(out, /MIXED_SYNC_BOOT_OK/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("v4.20.0: Flat Blank-Sheet unified layout (Global ① + Upper ④ + Lower ①) and Multi-Theme color switcher", async () => {
+  const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../popup.css", import.meta.url), "utf8");
+  const bg = fs.readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const popupCode = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+
+  // 1) Multi-Theme support across background.js, popup.html, popup.css, and popup.js
+  assert.match(bg, /validUiThemes\s*=\s*new Set\(\["system",\s*"gemini",\s*"antigravity",\s*"sage",\s*"warm",\s*"paper",\s*"dark"\]\)/);
+  assert.match(bg, /theme:\s*"system"/);
+  for (const themeId of ["system", "gemini", "antigravity", "sage", "warm", "paper", "dark"]) {
+    assert.ok(css.includes(`html[data-gg-theme="${themeId}"]`), `popup.css must define palette for data-gg-theme="${themeId}"`);
+  }
+  for (const id of [
+    "theme-switcher-btn",
+    "theme-switcher-dot",
+    "theme-popover",
+    "theme-swatch-grid",
+    "watch-view-theme-chips",
+    "watch-row2-meta",
+    "watch-row2-count",
+    "dock-p2-proj-group-body",
+    "dock-p2-tag-bar"
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `popup.html missing v4.20.0 element #${id}`);
+  }
+
+  // 2) Upper ④: #watch-active-filters is docked inline inside .g-watch-search-bar.is-inline
+  const searchBarIdx = html.indexOf('class="g-watch-search-bar is-inline"');
+  const activeFiltersIdx = html.indexOf('id="watch-active-filters"');
+  const projectsBtnIdx = html.indexOf('id="watch-projects-modal-btn"');
+  assert.ok(
+    searchBarIdx > 0 && activeFiltersIdx > searchBarIdx && activeFiltersIdx < projectsBtnIdx,
+    "#watch-active-filters must sit inline inside .g-watch-search-bar.is-inline before the Row-2 icon orbs"
+  );
+
+  // 3) Lower ①: #dock-new-tag-btn sits inside .g-p2-proj-meta-pills on the unified 1-line attribute bar
+  const metaPillsIdx = html.indexOf('class="g-p2-proj-meta-pills"');
+  const newTagBtnIdx = html.indexOf('id="dock-new-tag-btn"');
+  const projToolsIdx = html.indexOf('class="g-p2-proj-tools"');
+  assert.ok(
+    metaPillsIdx > 0 && newTagBtnIdx > metaPillsIdx && newTagBtnIdx < projToolsIdx,
+    "#dock-new-tag-btn must sit inline inside .g-p2-proj-meta-pills on the 1-line attribute bar"
+  );
+
+  // 4) Pure flat blank-sheet rules: 1:1 square panels with border-radius: 0, 1px divider, 2.5px left color lines, non-wrapping headers
+  assert.match(css, /\.g-square-panel\.is-lower\s*\{[\s\S]*?aspect-ratio:\s*1\s*\/\s*1\s*!important;[\s\S]*?border-radius:\s*0\s*!important;/);
+  assert.match(css, /\.g-p2-leftline-group\.is-proj-group\s*\{[\s\S]*?border-left:\s*2\.5px\s+solid\s+var\(--proj-accent/);
+  assert.match(css, /#dock-p2-lens-stage\.g-p2-lens-stage\s*\{[\s\S]*?border-left:\s*2\.5px\s+solid\s+var\(--stage-accent/);
+
+  // 5) Runtime verification in VM sandbox: theme attribute sync + multi-filter +N summary chip + Row-2 count/sort readout
+  const now = Date.now();
+  const mockState = {
+    config: { enabled: true, paused: false, targets: [{ id: "c1", url: "https://gemini.google.com/app/c1", title: "SDW Portal", mode: "turbo", watching: true }], watchStrategy: "patrol", patrolAutoHibernate: false },
+    patrolStatus: { strategy: "patrol", autoHibernate: false, patrolTabId: null, patrolTabOpen: false, hibernated: false, currentConvId: "", attentionCount: 0, hotCount: 0 },
+    history: [],
+    openTabs: [],
+    activeTab: { id: "c1", title: "SDW Portal", url: "https://gemini.google.com/app/c1" },
+    quotaConfig: {},
+    quotaState: {},
+    usageStats: { total: 0, today: 0, last7Days: 0, byAction: {} },
+    soundEnabled: false,
+    taskTaxonomy: {
+      c1: { projectId: "proj_sdw", archived: false, tags: ["ui"] },
+      c2: { projectId: "proj_sdw", archived: false, tags: ["api"] }
+    },
+    watchViewPrefs: {
+      selectedProjectId: "proj_sdw",
+      turboOnly: true,
+      sortBy: "recent",
+      theme: "antigravity",
+      showArchived: false
+    },
+    conversationResources: {},
+    conversationBodies: {},
+    sidebarCatalog: [
+      { id: "c1", title: "SDW Portal", url: "https://gemini.google.com/app/c1", updatedAt: now },
+      { id: "c2", title: "SDW API", url: "https://gemini.google.com/app/c2", updatedAt: now - 2000 }
+    ],
+    projects: [{ id: "proj_sdw", name: "sdw", color: "#06b6d4", rules: ["sdw"] }],
+    deletedConversations: {}
+  };
+
+  const elMap = new Map();
+  const makeEl = (id = "") => ({
+    id, tagName: "DIV", className: "", textContent: "", innerHTML: "", value: "",
+    checked: false, disabled: false, hidden: false, open: false, dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    classList: {
+      _set: new Set(),
+      add(...c) { c.forEach((x) => this._set.add(x)); },
+      remove(...c) { c.forEach((x) => this._set.delete(x)); },
+      toggle(c, f) { if (f === undefined) { if (this._set.has(c)) this._set.delete(c); else this._set.add(c); } else if (f) this._set.add(c); else this._set.delete(c); },
+      contains(c) { return this._set.has(c); }
+    },
+    children: [],
+    get childElementCount() { return this.children.length; },
+    appendChild(c) { this.children.push(c); return c; },
+    append(...cs) { cs.forEach((c) => this.children.push(c)); },
+    replaceChildren(...cs) { this.children = cs; },
+    remove() {}, addEventListener() {}, removeEventListener() {},
+    setAttribute(k, v) { this["attr:" + k] = String(v); },
+    getAttribute(k) { return this["attr:" + k] ?? null; },
+    removeAttribute(k) { delete this["attr:" + k]; },
+    querySelector(sel) { return sel && sel.startsWith("#") ? getEl(sel.slice(1)) : makeEl("qs:" + sel); },
+    querySelectorAll() { return []; }, closest() { return null; },
+    getBoundingClientRect() { return { top: 0, left: 0, bottom: 100, right: 100, width: 100, height: 100 }; },
+    focus() {}, scrollIntoView() {}, showModal() {}, close() {},
+  });
+  const getEl = (id) => { if (!elMap.has(id)) elMap.set(id, makeEl(id)); return elMap.get(id); };
+  const docEl = makeEl("html");
+  const document = {
+    getElementById: getEl,
+    querySelector(sel) { return sel && sel.startsWith("#") ? getEl(sel.slice(1)) : makeEl("qs:" + sel); },
+    querySelectorAll() { return []; },
+    createElement(tag) { const e = makeEl(tag); e.tagName = tag.toUpperCase(); return e; },
+    createElementNS(_ns, tag) { const e = makeEl(tag); e.tagName = tag.toUpperCase(); return e; },
+    createTextNode(t) { return { textContent: String(t) }; },
+    addEventListener() {}, body: makeEl("body"), documentElement: docEl, visibilityState: "visible", hidden: false,
+  };
+  const noopEvent = { addListener() {}, removeListener() {} };
+  const timers = new Set();
+  const trackedSetTimeout = (fn, ms, ...args) => {
+    const id = setTimeout(() => { timers.delete(id); fn(...args); }, ms);
+    if (typeof id?.unref === "function") id.unref();
+    timers.add(id);
+    return id;
+  };
+  const trackedClearTimeout = (id) => { timers.delete(id); clearTimeout(id); };
+  const localStore = new Map();
+  const windowObj = {
+    document,
+    chrome: {
+      runtime: {
+        id: "test-ext-id",
+        getManifest: () => ({ version: "4.20.0", permissions: [] }),
+        onMessage: noopEvent,
+        getURL: (p) => `chrome-extension://test/${p}`,
+        lastError: null,
+        sendMessage: (msg, cb) => {
+          const res = msg?.source === "gemini-auto-approval-panel" && msg?.type === "status" ? mockState : { ok: true };
+          const p = Promise.resolve(res);
+          if (cb) p.then(cb);
+          return p;
+        }
+      },
+      windows: { getCurrent: async () => ({ id: 1 }) },
+      storage: { local: { get: async () => ({}), set: async () => {}, onChanged: noopEvent }, onChanged: noopEvent },
+      tabs: { query: async () => [], onActivated: noopEvent, onUpdated: noopEvent, onRemoved: noopEvent },
+      sidePanel: { setPanelBehavior: async () => {} },
+      commands: { getAll: async () => [] },
+    },
+    location: { search: "", href: "chrome-extension://test/popup.html" },
+    addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+    requestAnimationFrame: (fn) => trackedSetTimeout(fn, 0), cancelAnimationFrame: trackedClearTimeout,
+    setTimeout: trackedSetTimeout, clearTimeout: trackedClearTimeout, setInterval: () => 0, clearInterval: () => {},
+    navigator: { clipboard: { writeText: async () => {} } },
+    localStorage: {
+      getItem: (k) => localStore.get(k) ?? null,
+      setItem: (k, v) => localStore.set(k, String(v)),
+      removeItem: (k) => localStore.delete(k)
+    },
+    URL, URLSearchParams, Intl, Date, Math, JSON, Array, Object, Map, Set, Promise, Error, RegExp, Number, String, Boolean, console,
+    Option: class { constructor(t = "", v = "") { this.textContent = t; this.value = v; } },
+    CSS: { escape: (s) => String(s) }, Worker: class { postMessage() {} addEventListener() {} },
+    indexedDB: { open: () => ({}) }, fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+  };
+  windowObj.window = windowObj;
+  windowObj.self = windowObj;
+  windowObj.globalThis = windowObj;
+
+  try {
+    vm.runInNewContext(popupCode, windowObj, { filename: "popup.js" });
+    await new Promise((r) => setTimeout(r, 150));
+
+    assert.equal(docEl.dataset.ggTheme, "antigravity", "watchViewPrefs.theme must apply data-gg-theme onto <html>");
+    assert.equal(localStore.get("gg_ui_theme_v1"), "antigravity", "theme must cache to localStorage for zero-FOUC startup");
+    assert.equal(elMap.get("theme-swatch-grid")?.children?.length, 7, "header theme popover must render all 7 theme swatches");
+    assert.equal(elMap.get("watch-view-theme-chips")?.children?.length, 7, "view modal must render all 7 theme chips");
+
+    const dumpText = (el) => {
+      if (!el) return "";
+      if (!el.children || el.children.length === 0) return el.textContent || "";
+      return [el.textContent, ...el.children.map(dumpText)].filter(Boolean).join(" ");
+    };
+    const inlineChipsText = dumpText(elMap.get("watch-active-filters"));
+    assert.ok(inlineChipsText.includes("sdw") && inlineChipsText.includes("+1 ×"), `expected primary chip + '+1 ×' summary pill in search bar, got: ${inlineChipsText}`);
+    assert.equal(elMap.get("watch-row2-count")?.textContent, "1/2件 · 最新順", "Row 2 right readout must display filtered/total count and active sort label");
+  } finally {
+    for (const id of timers) clearTimeout(id);
+    timers.clear();
   }
 });

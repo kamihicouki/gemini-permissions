@@ -660,3 +660,23 @@ test("attachment-settings static labels, dynamic templates, and i18n/patterns.js
   }
   assert.deepEqual(missingMjs, [], "agy/attachment-settings.mjs contains untranslated Japanese strings");
 });
+
+test("v4.20.0 theme switcher, row2 count/sort, and filter summary patterns translate cleanly", () => {
+  const { i18n, assetMap } = loadI18nInSandbox({ browserLang: "en-US", enableFetch: false });
+  i18n.registerLanguageData("en", { dict: assetMap["i18n/dicts/en.json"], messages: assetMap["_locales/en/messages.json"] });
+  i18n.registerLanguageData("zh-CN", { dict: assetMap["i18n/dicts/zh-CN.json"], messages: assetMap["_locales/zh_CN/messages.json"] });
+
+  assert.equal(i18n.translateText("1/2件 · 最新順", "en"), "1/2 · Recent");
+  assert.equal(i18n.translateText("1/2件 · 最新順", "zh-CN"), "1/2 项 · 最新");
+  assert.equal(i18n.translateText("2件 · 標準順", "en"), "2 · Default");
+  assert.equal(i18n.translateText("2件 · 標準順", "zh-CN"), "2 项 · 默认");
+  assert.equal(i18n.translateText("アーカイブ 3件", "en"), "Archive 3");
+  assert.equal(i18n.translateText("アーカイブ 3件", "zh-CN"), "归档 3 项");
+  assert.equal(i18n.translateText("カラーテーマ: OS自動", "en"), "Color theme: System");
+  assert.equal(i18n.translateText("カラーテーマ: OS自動", "zh-CN"), "配色主题: 跟随系统");
+  assert.equal(i18n.translateText("カラーテーマ: Gemini Light", "en"), "Color theme: Gemini Light");
+  assert.equal(i18n.translateText("タグ一覧 (#bug で絞込中)", "en"), "Tags (filtering #bug)");
+  assert.equal(i18n.translateText("タグ一覧 (#bug で絞込中)", "zh-CN"), "标签列表（正在筛选 #bug）");
+  assert.equal(i18n.translateText("他2件のフィルタを含む全条件を解除", "en"), "Clear all filters (including 2 more)");
+  assert.equal(i18n.translateText("他2件のフィルタを含む全条件を解除", "zh-CN"), "清除全部筛选条件（含另外 2 项）");
+});
