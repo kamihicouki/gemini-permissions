@@ -47,6 +47,122 @@ const usagePopWkPacePill = document.querySelector("#usage-pop-wk-pace-pill");
 const usagePopTotalLine = document.querySelector("#usage-pop-total-line");
 const usagePopActionsLine = document.querySelector("#usage-pop-actions-line");
 const usageMeterUiState = { popoverOpen: false, syncing: false };
+const themeSwitcherBtn = document.querySelector("#theme-switcher-btn");
+const themeSwitcherDot = document.querySelector("#theme-switcher-dot");
+const themePopover = document.querySelector("#theme-popover");
+const themeSwatchGrid = document.querySelector("#theme-swatch-grid");
+const watchViewThemeChips = document.querySelector("#watch-view-theme-chips");
+const watchRow2MetaBtn = document.querySelector("#watch-row2-meta");
+const watchRow2CountEl = document.querySelector("#watch-row2-count");
+const UI_THEME_STORAGE_KEY = "gg_ui_theme_v1";
+const UI_THEME_OPTIONS = [
+  { id: "system", label: "OS自動", swatchBg: "linear-gradient(135deg, #ffffff 50%, #131314 50%)", accent: "#0b57d0" },
+  { id: "gemini", label: "Gemini Light", swatchBg: "#ffffff", accent: "#0b57d0" },
+  { id: "antigravity", label: "Antigravity", swatchBg: "#fafbfd", accent: "#4f46e5" },
+  { id: "sage", label: "Material Sage", swatchBg: "#fcfdfc", accent: "#0f766e" },
+  { id: "warm", label: "Warm Sand", swatchBg: "#fffdfb", accent: "#c2410c" },
+  { id: "paper", label: "Paper Note", swatchBg: "#faf9f5", accent: "#0e7490" },
+  { id: "dark", label: "Gemini Dark", swatchBg: "#131314", accent: "#a8c7fa" }
+];
+const VALID_UI_THEME_IDS = new Set(UI_THEME_OPTIONS.map((o) => o.id));
+const themeUiState = { popoverOpen: false, activeTheme: "system" };
+
+function normalizeUiTheme(raw) {
+  const key = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return VALID_UI_THEME_IDS.has(key) ? key : "system";
+}
+
+function buildThemeSwatchButtons(activeTheme, closeOnPick = false) {
+  return UI_THEME_OPTIONS.map((opt) => {
+    const isSel = opt.id === activeTheme;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", String(isSel));
+    btn.dataset.ggThemeOption = opt.id;
+    btn.className = "g-theme-swatch-btn" + (isSel ? " is-active" : "");
+
+    const left = document.createElement("span");
+    left.className = "g-theme-swatch-left";
+
+    const dot = document.createElement("span");
+    dot.className = "g-theme-swatch-dot";
+    dot.style.background = opt.id === "system"
+      ? opt.swatchBg
+      : `radial-gradient(circle at 66% 66%, ${opt.accent} 0 38%, ${opt.swatchBg} 41% 100%)`;
+
+    const nm = document.createElement("span");
+    nm.className = "g-theme-swatch-name";
+    nm.textContent = opt.label;
+    left.append(dot, nm);
+
+    const chk = document.createElement("span");
+    chk.className = "g-theme-swatch-check";
+    chk.textContent = isSel ? "✓" : "";
+    btn.append(left, chk);
+
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (closeOnPick) setThemePopoverOpen(false);
+      void selectAndPersistUiTheme(opt.id);
+    });
+    return btn;
+  });
+}
+
+function renderThemeSwitchers() {
+  const current = themeUiState.activeTheme;
+  if (themeSwatchGrid) {
+    themeSwatchGrid.replaceChildren(...buildThemeSwatchButtons(current, true));
+  }
+  if (watchViewThemeChips) {
+    watchViewThemeChips.replaceChildren(...buildThemeSwatchButtons(current, false));
+  }
+  const activeOpt = UI_THEME_OPTIONS.find((o) => o.id === current) || UI_THEME_OPTIONS[0];
+  if (themeSwitcherDot) {
+    themeSwitcherDot.style.background = activeOpt.accent;
+  }
+  if (themeSwitcherBtn) {
+    themeSwitcherBtn.dataset.tipTitle = `カラーテーマ: ${activeOpt.label}`;
+  }
+}
+
+function applyUiTheme(rawTheme, { persistLocal = true } = {}) {
+  const nextTheme = normalizeUiTheme(rawTheme);
+  themeUiState.activeTheme = nextTheme;
+  if (document.documentElement) {
+    if (document.documentElement.dataset) {
+      document.documentElement.dataset.ggTheme = nextTheme;
+    }
+    document.documentElement.setAttribute?.("data-gg-theme", nextTheme);
+  }
+  if (persistLocal) {
+    try {
+      localStorage.setItem(UI_THEME_STORAGE_KEY, nextTheme);
+    } catch {}
+  }
+  renderThemeSwitchers();
+  return nextTheme;
+}
+
+async function selectAndPersistUiTheme(rawTheme) {
+  const nextTheme = applyUiTheme(rawTheme, { persistLocal: true });
+  try {
+    const nextPayload = await autoApprovalAction("update-watch-view-prefs", {
+      prefs: { theme: nextTheme }
+    });
+    renderAutoApproval(nextPayload);
+  } catch (error) {
+    showText(autoFeedback, error?.message || "テーマの保存に失敗しました。");
+  }
+}
+
+try {
+  const cachedTheme = localStorage.getItem(UI_THEME_STORAGE_KEY);
+  applyUiTheme(cachedTheme || "system", { persistLocal: false });
+} catch {
+  applyUiTheme("system", { persistLocal: false });
+}
 const devPopVersion = document.querySelector("#dev-pop-version");
 const autoReload = document.querySelector("#auto-reload");
 const checkBuild = document.querySelector("#check-build");
@@ -331,11 +447,25 @@ function isWarnBuildMessage(text) {
   return typeof text === "string" && /権限が増える|保留|更新待機中|エラー|できません/.test(text);
 }
 
+function setThemePopoverOpen(open) {
+  if (!themePopover || !themeSwitcherBtn) return;
+  if (open) {
+    closeModeMenu();
+    if (devUiState.popoverOpen) setDevPopoverOpen(false);
+    if (usageMeterUiState.popoverOpen) setUsageMeterPopoverOpen(false);
+    renderThemeSwitchers();
+  }
+  themeUiState.popoverOpen = Boolean(open);
+  themePopover.hidden = !themeUiState.popoverOpen;
+  themeSwitcherBtn.setAttribute("aria-expanded", String(themeUiState.popoverOpen));
+}
+
 function setUsageMeterPopoverOpen(open) {
   if (!usageMeterPopover || !usageMeterBtn) return;
   if (open) {
     closeModeMenu();
     if (devUiState.popoverOpen) setDevPopoverOpen(false);
+    if (themeUiState.popoverOpen) setThemePopoverOpen(false);
   }
   usageMeterUiState.popoverOpen = Boolean(open);
   usageMeterPopover.hidden = !usageMeterUiState.popoverOpen;
@@ -346,6 +476,7 @@ function setDevPopoverOpen(open) {
   if (open) {
     closeModeMenu();
     if (usageMeterUiState.popoverOpen) setUsageMeterPopoverOpen(false);
+    if (themeUiState.popoverOpen) setThemePopoverOpen(false);
   }
   devUiState.popoverOpen = Boolean(open && devUiState.available);
   devPopover.hidden = !devUiState.popoverOpen;
@@ -1373,9 +1504,23 @@ for (const item of modeMenuItems) {
   });
 }
 
+themeSwitcherBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  setThemePopoverOpen(!themeUiState.popoverOpen);
+});
+
+themePopover?.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+
+watchRow2MetaBtn?.addEventListener("click", () => {
+  openWatchViewModal();
+});
+
 document.addEventListener("click", () => {
   if (devUiState.popoverOpen) setDevPopoverOpen(false);
   if (usageMeterUiState.popoverOpen) setUsageMeterPopoverOpen(false);
+  if (themeUiState.popoverOpen) setThemePopoverOpen(false);
   if (modeMenuState.open) closeModeMenu();
 });
 
@@ -1385,6 +1530,9 @@ document.addEventListener("keydown", (event) => {
       const anchor = modeMenuState.anchorEl;
       closeModeMenu();
       anchor?.focus();
+    } else if (themeUiState.popoverOpen) {
+      setThemePopoverOpen(false);
+      themeSwitcherBtn?.focus();
     } else if (usageMeterUiState.popoverOpen) {
       setUsageMeterPopoverOpen(false);
       usageMeterBtn?.focus();
@@ -4150,6 +4298,7 @@ function renderAutoApproval(payload) {
     compactDensity: false,
     fontScale: "normal",
     wrapTitles: false,
+    theme: "system",
     turboOnly: false,
     showArchived: false,
     collapsedGroups: []
@@ -4190,6 +4339,7 @@ function renderAutoApproval(payload) {
   if (watchSortBySelect && watchSortBySelect.value !== prefs.sortBy) {
     watchSortBySelect.value = prefs.sortBy;
   }
+  applyUiTheme(prefs.theme || "system", { persistLocal: true });
   renderWatchViewControls(prefs);
 
   const activeFontScale = ["compact", "normal", "large"].includes(prefs.fontScale)
@@ -4348,7 +4498,9 @@ function renderAutoApproval(payload) {
     if (suggestionResult.totalCount > 0 && sugSig !== projectUiState.dismissedAutoAssignSig) {
       watchAutoassignBarEl.hidden = false;
       if (watchAutoassignTextEl) {
-        watchAutoassignTextEl.textContent = `✨ ${suggestionResult.totalCount}件の未分類タスクにプロジェクト候補が見つかりました`;
+        const autoMsg = `✨ ${suggestionResult.totalCount}件の未分類タスクにプロジェクト候補が見つかりました`;
+        watchAutoassignTextEl.textContent = autoMsg;
+        watchAutoassignTextEl.title = autoMsg;
       }
     } else {
       watchAutoassignBarEl.hidden = true;
@@ -4384,7 +4536,12 @@ function renderAutoApproval(payload) {
     watchTagFilterToggle.setAttribute("aria-expanded", String(taskMetaState.tagBarOpen));
   }
   if (watchTagFilterLabel) {
-    watchTagFilterLabel.textContent = activeFilterTag === "all" ? "#" : `#${activeFilterTag}`;
+    watchTagFilterLabel.textContent = "#";
+  }
+  if (watchTagsModalBtn) {
+    watchTagsModalBtn.dataset.tipTitle = activeFilterTag === "all"
+      ? "タグ一覧"
+      : `タグ一覧 (#${activeFilterTag} で絞込中)`;
   }
   if (watchTagBarEl) {
     watchTagBarEl.hidden = !taskMetaState.tagBarOpen;
@@ -4627,8 +4784,8 @@ function renderAutoApproval(payload) {
     }
   }
 
-  // v4.4.0 / v4.11.0: オブジェクトアイコン状態・アクティブフィルタチップ・モーダル・ホバーカード同期
-  renderObjectBarAndFilters(scopedConvs, projects, effectiveProjectId, activeFilterTag, prefs, archivedMerged.length, effectiveShowArchived);
+  // v4.4.0 / v4.11.0 / v4.20.0: オブジェクトアイコン状態・検索内アクティブチップ・2行目件数・モーダル同期
+  renderObjectBarAndFilters(scopedConvs, projects, effectiveProjectId, activeFilterTag, prefs, archivedMerged.length, effectiveShowArchived, filteredConvs.length);
   syncOpenObjectModalsAndHoverCard(scopedConvs, merged, projects, effectiveProjectId, activeFilterTag, masterPaused);
 
   // v4.12.0: 下部パネルは常に現在表示中のタスク・会話（activeTab）とデータ同期する
@@ -7803,12 +7960,12 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
     if (!curProj) {
       const note = document.createElement("div");
       note.className = "g-p2-empty-note";
-      note.textContent = "上のドロップダウンからプロジェクトを割り当てると、同じプロジェクトのタスクがこのカード内に直結して並びます。";
+      note.textContent = "プロジェクトを選択すると同プロジェクトのタスクが並びます";
       projSiblingsEl.replaceChildren(note);
     } else if (sameProjItems.length === 0) {
       const note = document.createElement("div");
       note.className = "g-p2-empty-note";
-      note.textContent = "このプロジェクトに属する他のタスクはまだありません。";
+      note.textContent = "他の同プロジェクトタスクはまだありません";
       projSiblingsEl.replaceChildren(note);
     } else {
       const maxInitial = 3;
@@ -7990,6 +8147,11 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
     dockTagsList.replaceChildren(...pillNodes);
   }
 
+  const dockP2TagBar = document.querySelector("#dock-p2-tag-bar");
+  if (dockP2TagBar) {
+    dockP2TagBar.classList.toggle("is-empty", orderedTags.length === 0);
+  }
+
   const dockFilterTagBtn = document.querySelector("#dock-filter-tag-btn");
   if (dockFilterTagBtn) {
     dockFilterTagBtn.hidden = orderedTags.length === 0;
@@ -8007,10 +8169,11 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
   }
 
   if (lensStageEl) {
+    lensStageEl.classList.toggle("is-quiet-empty", orderedTags.length === 0 && allTagRelated.length === 0);
     if (orderedTags.length === 0) {
       lensStageEl.style.removeProperty("--stage-bg");
       lensStageEl.style.setProperty("--stage-border", "var(--g-border)");
-      lensStageEl.style.setProperty("--stage-accent", "var(--g-border)");
+      lensStageEl.style.setProperty("--stage-accent", allTagRelated.length > 0 ? "#34d399" : "var(--g-border)");
       lensStageEl.style.removeProperty("--stage-ink");
       if (allTagRelated.length > 0) {
         const repoShort = targetConv.resources?.primaryRepo?.shortName || "同一リポジトリ";
@@ -8022,7 +8185,7 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
       } else {
         const note = document.createElement("div");
         note.className = "g-p2-empty-note";
-        note.textContent = "「＋ タグ」からタグを追加すると、同じタグを持つ関連タスクがここに色連動で表示されます。";
+        note.textContent = "＋タグから関連タスクを色連動表示";
         lensStageEl.replaceChildren(note);
       }
     } else if (activeLens === "all") {
@@ -8683,7 +8846,7 @@ const hoverCardState = {
   pointerInside: false
 };
 
-function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeFilterTag, prefs, archivedCount = 0, effectiveShowArchived = false) {
+function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeFilterTag, prefs, archivedCount = 0, effectiveShowArchived = false, visibleCount = null) {
   const projectMap = new Map(projects.map((p) => [p.id, p]));
   const selectedProj = effectiveProjectId !== "all" && effectiveProjectId !== "inbox"
     ? projectMap.get(effectiveProjectId) || null
@@ -8826,22 +8989,48 @@ function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeF
     chips.push(chip);
   }
 
-  if (chips.length >= 2) {
-    const clearBtn = document.createElement("button");
-    clearBtn.type = "button";
-    clearBtn.className = "g-filter-reset-btn";
-    clearBtn.textContent = "クリア";
-    clearBtn.addEventListener("click", () => {
+  const conditionCount = chips.length;
+  const shownCount = Number.isInteger(visibleCount) ? visibleCount : merged.length;
+  const shortSortLabels = {
+    sidebar: "標準順",
+    recent: "最新順",
+    "created-desc": "作成順",
+    "created-asc": "古い順",
+    count: "回数順",
+    title: "名前順"
+  };
+  const shortSort = shortSortLabels[prefs?.sortBy] || "標準順";
+  if (watchRow2CountEl) {
+    if (effectiveShowArchived) {
+      watchRow2CountEl.textContent = `アーカイブ ${shownCount}件`;
+    } else if (shownCount !== merged.length || conditionCount > 0) {
+      watchRow2CountEl.textContent = `${shownCount}/${merged.length}件 · ${shortSort}`;
+    } else {
+      watchRow2CountEl.textContent = `${merged.length}件 · ${shortSort}`;
+    }
+  }
+
+  let inlineChips = chips;
+  if (conditionCount >= 2) {
+    const extraCount = conditionCount - 1;
+    const summaryBtn = document.createElement("button");
+    summaryBtn.type = "button";
+    summaryBtn.className = "g-active-filter-chip is-summary-chip g-filter-reset-btn";
+    summaryBtn.textContent = `+${extraCount} ×`;
+    summaryBtn.title = "すべての絞り込み条件をクリア";
+    summaryBtn.setAttribute("aria-label", `他${extraCount}件のフィルタを含む全条件を解除`);
+    summaryBtn.addEventListener("click", () => {
       projectUiState.selectedDetailConvId = "";
       void autoApprovalAction("update-watch-view-prefs", {
         prefs: { selectedProjectId: "all", filterTag: "all", turboOnly: false, showArchived: false, activeFilters: [] }
       }).then(renderAutoApproval);
     });
-    chips.push(clearBtn);
+    inlineChips = [chips[0], summaryBtn];
   }
+
   watchActiveFiltersEl.hidden = false;
-  watchActiveFiltersEl.classList.toggle("is-empty", chips.length === 0);
-  if (chips.length === 0) {
+  watchActiveFiltersEl.classList.toggle("is-empty", conditionCount === 0);
+  if (conditionCount === 0) {
     const wrap = document.createElement("div");
     wrap.className = "g-filter-shelf-quiet-wrap";
     const quiet = document.createElement("span");
@@ -8864,7 +9053,7 @@ function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeF
     }
     watchActiveFiltersEl.replaceChildren(wrap);
   } else {
-    watchActiveFiltersEl.replaceChildren(...chips);
+    watchActiveFiltersEl.replaceChildren(...inlineChips);
   }
 }
 

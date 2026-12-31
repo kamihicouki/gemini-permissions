@@ -16,7 +16,7 @@
             <path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z"/>
           </svg>
           <span id="dev-version-dot" class="g-ver-dot" hidden aria-hidden="true"></span>
-          <span id="dev-version-label" class="g-sr-only">v4.19.2</span>
+          <span id="dev-version-label" class="g-sr-only">v4.20.0</span>
           <svg id="dev-version-chev" class="g-ver-chev" viewBox="0 0 20 20" fill="currentColor" hidden aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
           </svg>
@@ -73,6 +73,15 @@
             <path d="M2 20h20"/>
           </svg>
         </a>
+        <button id="theme-switcher-btn" type="button" class="g-icon-action-btn g-theme-btn" aria-expanded="false" aria-controls="theme-popover" aria-label="カラーテーマ切替" data-tip-title="カラーテーマ切替" data-tip-sub="フラット白紙レイアウトのまま配色テーマを切替">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.46-.18-.88-.47-1.2-.29-.33-.46-.75-.46-1.2a1.8 1.8 0 0 1 1.8-1.8H17a5 5 0 0 0 5-5c0-4.97-4.48-9-10-9z"/>
+            <circle cx="7.5" cy="10.5" r="1" fill="currentColor"/>
+            <circle cx="12" cy="7.5" r="1" fill="currentColor"/>
+            <circle cx="16.5" cy="10.5" r="1" fill="currentColor"/>
+          </svg>
+          <span id="theme-switcher-dot" class="g-theme-active-dot" aria-hidden="true"></span>
+        </button>
         <button id="auto-approval-master" type="button" class="g-icon-action-btn" aria-label="一時停止" data-tip-title="すべての自動承認を一時停止" data-tip-sub="全タブの Turbo 自動承認を一括で停止 / 再開">
           <svg id="auto-approval-master-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <rect x="6" y="4" width="4" height="16" rx="1"/>
@@ -90,7 +99,7 @@
 
       <div id="dev-popover" class="g-dev-popover" role="region" aria-label="開発版の更新設定" hidden>
         <div class="g-dev-pop-head">
-          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.19.2</span></span>
+          <span class="g-dev-pop-ver">Gemini Gravity in Chrome <span id="dev-pop-version">v4.20.0</span></span>
           <span class="g-dev-tag">開発ビルド</span>
         </div>
 
@@ -166,6 +175,14 @@
           <div id="usage-pop-actions-line" class="g-usage-total-sub">自動承認累計: 本日 0回 / 直近7日 0回</div>
         </div>
       </div>
+
+      <div id="theme-popover" class="g-dev-popover g-theme-popover" role="region" aria-label="カラーテーマ選択" hidden>
+        <div class="g-dev-pop-head">
+          <span class="g-dev-pop-ver">カラーテーマ</span>
+          <span class="g-dev-tag">フラット共通</span>
+        </div>
+        <div id="theme-swatch-grid" class="g-theme-swatch-grid" role="radiogroup" aria-label="カラーテーマを選択"></div>
+      </div>
     </div>
   </header>
 
@@ -210,7 +227,7 @@
 
       <p id="auto-approval-feedback" class="g-feedback" role="status"></p>
 
-      <!-- 上段正方形パネル: 検索バー(1行目)＋フィルタ棚(2行目固定高)＋高密度タスク一覧 -->
+      <!-- 上段正方形パネル: 検索ピル内チップ(1行目)＋6アイコン&件数(2行目固定高)＋高密度フラットタスク一覧 -->
       <section id="watch-upper-square" class="g-square-panel is-upper" aria-label="タスク一覧パネル">
         <div class="g-upper-header">
           <div class="g-watch-top-bar" role="toolbar" aria-label="検索とオブジェクト切替">
@@ -220,6 +237,7 @@
                 <line x1="13.2" y1="13.2" x2="17" y2="17"/>
               </svg>
               <input id="watch-filter-query" type="search" autocomplete="off" spellcheck="false" placeholder="タスクを検索…" aria-label="タスクを検索">
+              <div id="watch-active-filters" class="g-active-filters is-fixed-shelf is-in-search is-empty" aria-label="有効なフィルタ条件"></div>
               <span id="watch-filter-count" class="g-search-count" hidden></span>
               <button id="watch-filter-clear" type="button" class="g-search-clear" aria-label="検索をクリア" title="検索をクリア" hidden>×</button>
             </div>
@@ -258,16 +276,17 @@
               <span id="watch-archive-btn-dot" class="g-obj-active-dot" hidden></span>
             </button>
 
-            <button id="watch-view-pill" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="watch-view-popover" data-tip-title="表示・並び替え・同期" data-tip-sub="文字サイズ・並び順・グルーピング・同期を開きます">
+            <button id="watch-view-pill" type="button" class="g-obj-icon-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="watch-view-popover" data-tip-title="表示・並び替え・同期" data-tip-sub="文字サイズ・並び順・グルーピング・テーマを開きます">
               <span id="watch-view-pill-label" hidden></span>
               <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
                 <line x1="3" y1="5" x2="17" y2="5"/><line x1="3" y1="10" x2="17" y2="10"/><line x1="3" y1="15" x2="17" y2="15"/>
               </svg>
             </button>
-          </div>
 
-          <!-- 2行目: 固定高フィルタ棚（検索入力幅を100%確保しつつ一覧の高さ不変・ピン留め/未分類は固定表示しない） -->
-          <div id="watch-active-filters" class="g-active-filters is-fixed-shelf" aria-label="有効なフィルタ条件"></div>
+            <button id="watch-row2-meta" type="button" class="g-upper-row2-meta" aria-label="表示件数と並び替え" data-tip-title="表示・並び替えを開く" data-tip-sub="クリックして文字サイズ・並び順・カラーテーマを設定">
+              <span id="watch-row2-count">0件</span>
+            </button>
+          </div>
         </div>
 
         <!-- 検索演算子ショートカット（検索欄フォーカス時のみ） -->
@@ -386,9 +405,9 @@
               <div id="dock-related-list" class="g-related-list"></div>
             </div>
 
-            <!-- Pattern 2 統合メインペイン: プロジェクト直結カード ＋ タグ・レンズ切替 -->
+            <!-- Pattern 2 フラット統合メインペイン: 1行属性バー ＋ 左色線連動リスト -->
             <div id="dock-pane-meta" class="g-dock-pane is-p2-pane">
-              <!-- 1. プロジェクト直結カード -->
+              <!-- 1. 1行属性ピルバー ＋ 左色線プロジェクト直結グループ -->
               <div id="dock-p2-project-card" class="g-p2-proj-card">
                 <div class="g-p2-proj-head">
                   <div class="g-p2-proj-meta-pills">
@@ -401,26 +420,28 @@
                       <span id="dock-cat-dropdown-label">その他</span>
                       <span class="g-p2-caret" aria-hidden="true">▾</span>
                     </button>
+                    <button id="dock-new-tag-btn" type="button" class="g-p2-tag-add-pill" aria-expanded="false" aria-label="新規タグを追加" data-tip-title="新規タグを追加" data-tip-sub="このタスクに新しいタグを追加します">＋ タグ</button>
+                    <form id="dock-tag-form" class="g-p2-inline-tag-form" hidden>
+                      <input id="dock-tag-input" type="text" placeholder="タグ名 Enter" maxlength="24" autocomplete="off">
+                    </form>
                   </div>
                   <div class="g-p2-proj-tools">
                     <button id="dock-filter-project-btn" type="button" class="g-p2-filter-pill" aria-pressed="false" aria-label="このプロジェクトで上段を絞り込み" data-tip-title="このプロジェクトで上段を絞り込み" data-tip-sub="選択中タスクのプロジェクトで上段一覧を絞り込み・解除します">↑ 上段を絞る</button>
                   </div>
                 </div>
-                <div class="g-p2-proj-subbar">
-                  <span id="dock-p2-proj-count" class="g-p2-count-label">プロジェクト未設定</span>
+                <div id="dock-p2-proj-group-body" class="g-p2-leftline-group is-proj-group">
+                  <div class="g-p2-proj-subbar">
+                    <span id="dock-p2-proj-count" class="g-p2-count-label">プロジェクト未設定</span>
+                  </div>
+                  <div id="dock-p2-proj-siblings" class="g-p2-proj-siblings"></div>
                 </div>
-                <div id="dock-p2-proj-siblings" class="g-p2-proj-siblings"></div>
               </div>
 
-              <!-- 2. タグ・レンズ切替 ＋ カラー連動ステージ -->
+              <!-- 2. タグ・レンズ切替 ＋ 左色線カラー連動ステージ -->
               <div id="dock-p2-tag-section" class="g-p2-tag-section">
-                <div class="g-p2-tag-bar">
+                <div id="dock-p2-tag-bar" class="g-p2-tag-bar is-empty">
                   <div class="g-p2-tag-rail-wrap">
                     <div id="dock-tags-list" class="g-p2-tag-rail"></div>
-                    <button id="dock-new-tag-btn" type="button" class="g-p2-tag-add-pill" aria-expanded="false" aria-label="新規タグを追加" data-tip-title="新規タグを追加" data-tip-sub="このタスクに新しいタグを追加します">＋ タグ</button>
-                    <form id="dock-tag-form" class="g-p2-inline-tag-form" hidden>
-                      <input id="dock-tag-input" type="text" placeholder="タグ名 Enter" maxlength="24" autocomplete="off">
-                    </form>
                   </div>
                   <button id="dock-filter-tag-btn" type="button" class="g-p2-filter-pill" aria-pressed="false" aria-label="選択中のタグで上段を絞り込み" data-tip-title="タグで上段を絞り込み" data-tip-sub="選択中のタグレンズで上段一覧を絞り込み・解除します">↑ 上段を絞る</button>
                 </div>
@@ -1165,6 +1186,10 @@
         <button id="watch-view-modal-close" type="button" class="g-modal-x-btn" aria-label="閉じる">×</button>
       </div>
       <div class="g-view-modal-body">
+        <div class="g-meta-section">
+          <div class="g-usage-box-title">カラーテーマ（フラット白紙共通）</div>
+          <div id="watch-view-theme-chips" class="g-theme-chip-grid" role="radiogroup" aria-label="カラーテーマ"></div>
+        </div>
         <div class="g-meta-section">
           <div class="g-usage-box-title">文字サイズ・折り返し</div>
           <div class="g-meta-cat-grid">
