@@ -4136,6 +4136,10 @@
       if (node.tagName === "A" || !sidebarLinkElementCache.has(id)) {
         sidebarLinkElementCache.set(id, node);
       }
+      if (items.length >= 500) {
+        seen.add(id);
+        continue;
+      }
       const row = getSidebarRowContainer(node, id);
       const rawTitle = extractCleanTextFromSidebarLink(node, row);
       if (!rawTitle) continue;
@@ -4151,16 +4155,17 @@
         /\bselected\b|\bactive\b/.test(aCls) ||
         /\bselected\b|\bactive\b/.test(rowCls) ||
         (Boolean(currentCid) && id === currentCid);
-      items.push({
-        id,
-        url: absUrl,
-        title: rawTitle.slice(0, 140),
-        sidebarIndex: items.length,
-        nativePinned,
-        nativeStatus,
-        isActiveDom
-      });
-      if (items.length >= 500) break;
+      if (items.length < 500) {
+        items.push({
+          id,
+          url: absUrl,
+          title: rawTitle.slice(0, 140),
+          sidebarIndex: items.length,
+          nativePinned,
+          nativeStatus,
+          isActiveDom
+        });
+      }
     }
     return items;
   }
@@ -5975,7 +5980,6 @@
       isPatrolWorkerTab = true;
       patrolHibernating = false;
       const patrolTargetCid = normalizeConversationId(message.id || message.url || "");
-      syncPageBridgeState(true);
       void performInPageSpaNavigation({
         targetId: message.id || "",
         targetUrl: message.url || "",
