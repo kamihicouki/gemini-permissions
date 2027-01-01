@@ -1789,9 +1789,14 @@ async function runPatrolTick() {
         } else {
           nearestCooldownWaitMs = Math.min(nearestCooldownWaitMs, reqAttentionMs - elapsed);
         }
-      } else if (nativeStatus === "running" || isHot) {
+      } else if (nativeStatus === "running" || nativeStatus === "unread" || isHot) {
         if (elapsed >= reqHotMs) {
-          candidates.push({ target, tier: 2, reason: nativeStatus === "running" ? "running" : "hot", elapsed });
+          candidates.push({
+            target,
+            tier: 2,
+            reason: nativeStatus === "running" ? "running" : (nativeStatus === "unread" ? "unread" : "hot"),
+            elapsed
+          });
         } else {
           nearestCooldownWaitMs = Math.min(nearestCooldownWaitMs, reqHotMs - elapsed);
         }
@@ -1801,17 +1806,20 @@ async function runPatrolTick() {
         } else {
           nearestCooldownWaitMs = Math.min(nearestCooldownWaitMs, reqManualMs - elapsed);
         }
-      } else if (!config.patrolAutoHibernate && (isTopRecentSidebarTask || (!cat?.inLatestScan && !isGloballyIdle))) {
-        // Safety sweep also covers recent watched tasks in sidebar whose MCP/tool block doesn't emit a 🚩 badge
+      } else if (!config.patrolAutoHibernate) {
+        // v4.20.2: When auto-hibernate is OFF (default), sweep ALL watched background tasks round-robin
+        // without starving tasks at sidebarIndex >= 20 or after 3 minutes of global idle.
         if (elapsed >= reqSweepMs) {
           candidates.push({
             target,
             tier: 4,
-            reason: isTopRecentSidebarTask ? "recent-watched-sweep" : "off-sidebar-sweep",
+            reason: isTopRecentSidebarTask
+              ? "recent-watched-sweep"
+              : (cat?.inLatestScan ? "sidebar-watched-sweep" : "off-sidebar-sweep"),
             elapsed,
-            sidebarIndex: isTopRecentSidebarTask ? cat.sidebarIndex : 9999
+            sidebarIndex: Number.isInteger(cat?.sidebarIndex) ? cat.sidebarIndex : 9999
           });
-        } else if (isTopRecentSidebarTask) {
+        } else {
           nearestCooldownWaitMs = Math.min(nearestCooldownWaitMs, reqSweepMs - elapsed);
         }
       }
@@ -2023,12 +2031,15 @@ async function runPatrolTick() {
       prevTitle: patrolTab.title || "",
       expectedTitle: nextTarget.title || ""
     });
-    let spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
+    const patrolNavPayload = {
       source: "gemini-auto-approval",
       type: "patrol-navigate",
       id: nextTarget.id,
-      url: nextTarget.url
-    }).catch(() => null);
+      url: nextTarget.url,
+      config,
+      isPatrolWorker: true
+    };
+    let spaRes = await chrome.tabs.sendMessage(patrolTab.id, patrolNavPayload).catch(() => null);
     // v4.19.9: 拡張リロード直後は content.js 未接続で spaRes === null になるため、patrolBridgeReinjected に関わらず content.js を再注入して SPA 遷移を再試行
     if (!spaRes) {
       await chrome.scripting.executeScript({ target: { tabId: patrolTab.id }, files: ["content.js"] }).catch(() => {});
@@ -2037,21 +2048,11 @@ async function runPatrolTick() {
         patrolBridgeReinjected = true;
       }
       await new Promise((r) => setTimeout(r, 80));
-      spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
-        source: "gemini-auto-approval",
-        type: "patrol-navigate",
-        id: nextTarget.id,
-        url: nextTarget.url
-      }).catch(() => null);
+      spaRes = await chrome.tabs.sendMessage(patrolTab.id, patrolNavPayload).catch(() => null);
     } else if (spaRes.reason === "bridge-timeout" && !patrolBridgeReinjected) {
       await injectPageBridgeIntoTab(patrolTab.id, 1200, { force: true });
       patrolBridgeReinjected = true;
-      spaRes = await chrome.tabs.sendMessage(patrolTab.id, {
-        source: "gemini-auto-approval",
-        type: "patrol-navigate",
-        id: nextTarget.id,
-        url: nextTarget.url
-      }).catch(() => null);
+      spaRes = await chrome.tabs.sendMessage(patrolTab.id, patrolNavPayload).catch(() => null);
     }
 
     let navCost = 1;
@@ -3088,11 +3089,13 @@ async function deliverAutoApprovalToTab(tab, config, type = "config") {
   if (isWatched) {
     await injectPageBridgeIntoTab(tab.id);
   }
+  const isPatrolWorker = patrolRuntime.patrolTabId !== null && tab.id === patrolRuntime.patrolTabId;
   try {
     const ack = await chrome.tabs.sendMessage(tab.id, {
       source: "gemini-auto-approval",
       type,
-      config
+      config,
+      isPatrolWorker
     });
     return ack === true;
   } catch {
@@ -3101,7 +3104,8 @@ async function deliverAutoApprovalToTab(tab, config, type = "config") {
       const ack2 = await chrome.tabs.sendMessage(tab.id, {
         source: "gemini-auto-approval",
         type,
-        config
+        config,
+        isPatrolWorker
       });
       return ack2 === true;
     } catch {
@@ -4196,23 +4200,32 @@ function upsertSidebarCatalog(items, options = {}) {
       freshIds.add(id);
       const prev = map[id];
       const nextUrl = normalizeTargetUrl(item.url || prev?.url, id);
+      const liveDomItem = !fromRpc && item.inLiveDom !== false;
       const nextIndex = preserveOrder
-        ? (Number.isInteger(prev?.sidebarIndex) ? prev.sidebarIndex : null)
+        ? (Number.isInteger(prev?.sidebarIndex)
+          ? prev.sidebarIndex
+          : (liveDomItem
+            ? (Number.isInteger(item.sidebarIndex) && item.sidebarIndex >= 0 ? item.sidebarIndex : i)
+            : null))
         : (Number.isInteger(item.sidebarIndex) && item.sidebarIndex >= 0
           ? item.sidebarIndex
           : (partialScan && Number.isInteger(prev?.sidebarIndex) ? prev.sidebarIndex : i));
       const nextPinned = fromRpc
         ? (prev ? prev.nativePinned === true : item.nativePinned === true)
         : (preserveOrder && prev ? prev.nativePinned === true : item.nativePinned === true);
+      // v4.20.2: Always apply live non-RPC DOM nativeStatus & inLatestScan so cleared attention badges never stay frozen
+      // when scanning from patrolTab while the user is on another tab/app.
       const nextStatus = fromRpc
         ? normalizeNativeStatus(prev?.nativeStatus)
-        : (preserveOrder && prev && !item.nativeStatus ? normalizeNativeStatus(prev.nativeStatus) : normalizeNativeStatus(item.nativeStatus));
+        : (liveDomItem
+          ? normalizeNativeStatus(item.nativeStatus)
+          : (preserveOrder && prev && !item.nativeStatus ? normalizeNativeStatus(prev.nativeStatus) : normalizeNativeStatus(item.nativeStatus)));
       const nextActiveDom = preserveOrder && prev
         ? prev.isActiveDom === true
         : item.isActiveDom === true;
-      const nextInLatestScan = preserveOrder && prev
-        ? prev.inLatestScan === true
-        : !fromRpc;
+      const nextInLatestScan = liveDomItem
+        ? true
+        : (preserveOrder && prev ? prev.inLatestScan === true : !fromRpc);
       const nextSeenAt = preserveOrder && Number.isFinite(prev?.seenAt) && prev.seenAt > 0
         ? prev.seenAt
         : (Number.isInteger(nextIndex) ? now - nextIndex : now - (10000 + i));
@@ -4403,7 +4416,7 @@ function upsertSidebarCatalog(items, options = {}) {
             const elapsed = Date.now() - (patrolRuntime.visitedAtByConv[entry.id] || 0);
             markConversationHotForPatrol(entry.id, elapsed >= PATROL_ATTENTION_COOLDOWN_MS);
             if (elapsed >= PATROL_ATTENTION_COOLDOWN_MS) hasUrgent = true;
-          } else if (entry.nativeStatus === "running") {
+          } else if (entry.nativeStatus === "running" || entry.nativeStatus === "unread") {
             markConversationHotForPatrol(entry.id, false);
             hasRunning = true;
           }
