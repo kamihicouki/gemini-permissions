@@ -552,8 +552,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.20.1");
-  assert.equal(pkg.version, "4.20.1");
+  assert.equal(manifest.version, "4.20.2");
+  assert.equal(pkg.version, "4.20.2");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -2423,7 +2423,7 @@ test("v4.20.1: warms sidebarLinkElementCache beyond 500 items, skips pre-click s
   // Patrol-only fallback (0 human, 5 patrol at 171ms P50, 0 full reloads, 100% Tier 1) does not false-trigger switch_latency_high
   const patrolSamples = Array.from({ length: 5 }, (_, i) => ({
     ts: Date.now() - (5 - i) * 5000,
-    version: "4.20.1",
+    version: "4.20.2",
     source: "patrol",
     method: "spa-link",
     inSidebarDom: true,
@@ -2435,11 +2435,11 @@ test("v4.20.1: warms sidebarLinkElementCache beyond 500 items, skips pre-click s
     surface: "app",
     domSchema: "a[href*=/app/][jslog*=c_]"
   }));
-  const patrolOnlySummary = summarizeSmoothTelemetry(patrolSamples, "4.20.1", { stopTargetP50Ms: 120 });
+  const patrolOnlySummary = summarizeSmoothTelemetry(patrolSamples, "4.20.2", { stopTargetP50Ms: 120 });
   assert.equal(patrolOnlySummary.triggers.includes("switch_latency_high"), false);
 
   // Patrol-only fallback STILL triggers on extreme latency (>255ms)
   const slowPatrol = patrolSamples.map((s) => ({ ...s, totalSwitchMs: 280, routerSwitchMs: 279 }));
-  const slowPatrolSummary = summarizeSmoothTelemetry(slowPatrol, "4.20.1", { stopTargetP50Ms: 120 });
+  const slowPatrolSummary = summarizeSmoothTelemetry(slowPatrol, "4.20.2", { stopTargetP50Ms: 120 });
   assert.equal(slowPatrolSummary.triggers.includes("switch_latency_high"), true);
 });

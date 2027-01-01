@@ -16,11 +16,12 @@
   const wakeupEventName = "gemini-permissions:wakeup";
   const gravityWakeupEventName = "gemini-gravity:wakeup";
   const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許)$/i;
-  const primaryAllowLabelPattern = /^(?:allow|approve|permit|accept|yes,?\s*allow|許可|許可する|承認|承認する|承諾|承諾する|はい、?\s*許可(?:する)?|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許)$/i;
+  const primaryAllowLabelPattern = /^(?:allow|approve|permit|accept|approve\s+(?:and|&)\s+continue|allow\s+(?:and|&)\s+continue|unblock|yes,?\s*(?:allow|approve)|許可|許可する|許可して続行(?:する)?|承認|承認する|承認して続行(?:する)?|タスクを承認(?:する)?|ブロックを解除(?:する)?|承諾|承諾する|はい、?\s*(?:許可|承認)(?:する)?|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許)$/i;
   const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|仅允许这一次|仅允许一次|仅本次允许|允许一次|仅此一次|仅这一次|僅允許這一次|僅允許一次|僅本次允許|允許一次|僅此一次|僅這一次)$/i;
-  const proceedAllowLabelPattern = /^(?:confirm|continue|proceed|run|run\s+command|execute|yes,?\s*(?:continue|proceed)|確認|確認する|実行|実行する|続行|続行する|続ける|はい、?\s*続行(?:する)?|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
-  const explicitPermissionLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|permit|yes,?\s*allow|許可|許可する|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|はい、?\s*許可(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|僅允許這一次|僅允許一次|僅本次允許|允許一次)$/i;
-  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|permit|accept|confirm|continue|proceed|run|run\s+command|execute|yes,?\s*(?:allow|continue|proceed)|許可|許可する|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|承諾|承諾する|確認|確認する|実行|実行する|続行|続行する|続ける|はい、?\s*(?:許可|続行)(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|仅此一次|仅这一次|僅允許這一次|僅允許一次|僅本次允許|允許一次|僅此一次|僅這一次|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
+  const proceedAllowLabelPattern = /^(?:confirm|confirm\s+(?:and|&)\s+continue|continue|proceed|resume|run|run\s+command|execute|yes,?\s*(?:continue|proceed)|確認|確認する|確認して続行(?:する)?|実行|実行する|続行|続行する|続ける|再開|再開する|はい、?\s*続行(?:する)?|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
+  const pairedYesAllowLabelPattern = /^(?:yes|はい)$/i;
+  const explicitPermissionLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|approve\s+(?:and|&)\s+continue|allow\s+(?:and|&)\s+continue|unblock|permit|yes,?\s*(?:allow|approve)|許可|許可する|許可して続行(?:する)?|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|承認して続行(?:する)?|タスクを承認(?:する)?|ブロックを解除(?:する)?|はい、?\s*(?:許可|承認)(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|僅允許這一次|僅允許一次|僅本次允許|允許一次)$/i;
+  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|approve\s+(?:and|&)\s+continue|allow\s+(?:and|&)\s+continue|unblock|permit|accept|confirm|confirm\s+(?:and|&)\s+continue|continue|proceed|resume|run|run\s+command|execute|yes,?\s*(?:allow|approve|continue|proceed)|許可|許可する|許可して続行(?:する)?|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|承認して続行(?:する)?|タスクを承認(?:する)?|ブロックを解除(?:する)?|承諾|承諾する|確認|確認する|確認して続行(?:する)?|実行|実行する|続行|続行する|続ける|再開|再開する|はい、?\s*(?:許可|承認|続行)(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|仅此一次|仅这一次|僅允許這一次|僅允許一次|僅本次允許|允許一次|僅此一次|僅這一次|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
   const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|stop|abort|dismiss|don['’]t\s+allow|do\s+not\s+allow|not\s+now|no|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|停止|停止する|中止|中止する|スキップ|スキップする|キャンセル|却下|いいえ|今はしない|拒绝|不允许|不同意|取消|跳过|停止|中止|关闭|否|暂不|不批准|不执行|不继续|拒絕|不允許|跳過|關閉|暫不|不執行|不繼續)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
@@ -160,8 +161,13 @@
   function syncPageBridgeState(sendWakeup = false) {
     const active = smoothLoopBackgroundBridgeHold || (!patrolHibernating && (isTargetConversation() || isPatrolWorkerTab));
     if (document.documentElement) {
-      document.documentElement.setAttribute(gravityActiveAttr, active ? "true" : "false");
-      document.documentElement.setAttribute(activeAttr, active ? "true" : "false");
+      // v4.20.2: Avoid prematurely writing "false" on cold background tabs before first config/patrol-navigate arrives,
+      // preserving page-bridge.js's 15s bootGraceMs visibility/rAF/WebLock emulation during Angular hydration.
+      const preserveColdBackgroundBootGrace = !active && autoApprovalRevision === 0 && document.visibilityState !== "visible";
+      if (!preserveColdBackgroundBootGrace) {
+        document.documentElement.setAttribute(gravityActiveAttr, active ? "true" : "false");
+        document.documentElement.setAttribute(activeAttr, active ? "true" : "false");
+      }
     }
     if (active && sendWakeup) {
       emitBridgeWakeup();
@@ -660,8 +666,9 @@
       if (el.checkVisibility({ visibilityProperty: true })) {
         return true;
       }
-      // In foreground tabs, trust checkVisibility() === false; in background/patrol tabs, rescue content-visibility: auto skips ONLY when neither self nor any ancestor is explicitly hidden
-      if (document.visibilityState === "visible" && !isPatrolWorkerTab && !smoothLoopBackgroundBridgeHold) {
+      // In focused foreground tabs, trust checkVisibility() === false; in background, unfocused-window, or patrol tabs, rescue content-visibility: auto skips ONLY when neither self nor any ancestor is explicitly hidden
+      const isUnfocusedWindow = typeof document.hasFocus === "function" && !document.hasFocus();
+      if (document.visibilityState === "visible" && !isUnfocusedWindow && !isPatrolWorkerTab && !smoothLoopBackgroundBridgeHold) {
         return false;
       }
       return true;
@@ -935,7 +942,7 @@
 
     for (const btn of buttonSet) {
       // v4.19.18: Cheap label regex checks FIRST before getComputedStyle / cloneNode ancestor walks
-      if (!matchesButtonPattern(btn, allowLabelPattern)) continue;
+      if (!matchesButtonPattern(btn, allowLabelPattern) && !matchesButtonPattern(btn, pairedYesAllowLabelPattern)) continue;
       if (matchesButtonPattern(btn, rejectLabelPattern)) continue;
       if (!isActionableApprovalButton(btn, scanCache, headerCache)) continue;
       const remyAncestor = btn.closest?.("remy-confirmation-card-v2, remy-confirmation-card");
@@ -1130,6 +1137,16 @@
       }
       if (restrictedExplicitOnly) {
         return null;
+      }
+    }
+    if (!restrictedExplicitOnly && nonRejectAllows.length === 0 && rejectMatches.length >= 1) {
+      const pairedYesBtn = candidates.find((btn) => !rejectMatches.includes(btn) && matchesButtonPattern(btn, pairedYesAllowLabelPattern));
+      if (pairedYesBtn) {
+        return {
+          allow: pairedYesBtn,
+          reject: rejectMatches[0],
+          knownLabel: true
+        };
       }
     }
 
@@ -1413,7 +1430,7 @@
     if (hadDraftApproval && element.matches("remy-confirmation-card-v2, remy-confirmation-card")) {
       return !element.classList.contains("draft-approval");
     }
-    if (!matchesButtonPattern(allow, allowLabelPattern)) return true;
+    if (!matchesButtonPattern(allow, allowLabelPattern) && !matchesButtonPattern(allow, pairedYesAllowLabelPattern)) return true;
     return false;
   }
 
@@ -1575,9 +1592,10 @@
     }
   }
 
-  function keepBackgroundChatPinnedToBottom() {
-    // フロント表示中（ユーザーが閲覧中）のスクロール位置は一切変更せず、非表示の裏タブ時のみ仮想スクローラ最下部を維持して最新カードを描画させる
-    if (document.visibilityState === "visible") return;
+  function keepBackgroundChatPinnedToBottom(allowUnfocusedVisible = false) {
+    // フロント表示中（ユーザーが閲覧中）のスクロール位置は一切変更せず、非表示の裏タブ・巡回タブ・非フォーカスウィンドウ時のみ仮想スクローラ最下部を維持して最新カードを描画させる
+    const isUnfocusedWindow = allowUnfocusedVisible && typeof document.hasFocus === "function" && !document.hasFocus();
+    if (document.visibilityState === "visible" && !isPatrolWorkerTab && !isUnfocusedWindow) return;
     if (!isTargetConversation() && !isPatrolWorkerTab) return;
     try {
       scrollChatToLatestOnce();
@@ -3917,7 +3935,7 @@
 
   function getSidebarRowContainer(a, knownCid = "") {
     if (!a) return a;
-    const cid = knownCid || extractConversationId(a.href || a.getAttribute("href") || "");
+    const cid = knownCid || extractConversationIdFromSidebarNode(a).id || extractConversationId(a.href || a.getAttribute("href") || "");
     if (!cid) {
       return a.parentElement || a;
     }
@@ -3925,15 +3943,11 @@
     let best = a;
     let cur = a.parentElement;
     for (let depth = 0; depth < 5 && cur && cur !== navRoot && cur !== document.body; depth++) {
-      const links = cur.querySelectorAll(sidebarConvLinkSelector);
+      const nodes = cur.querySelectorAll(sidebarConvItemSelector);
       const ids = new Set();
-      for (const link of links) {
-        const href = link.href || link.getAttribute("href") || "";
-        if (!href) continue;
-        try {
-          const id = extractConversationId(new URL(href, location.origin).href);
-          if (id) ids.add(id);
-        } catch {}
+      for (const node of nodes) {
+        const id = extractConversationIdFromSidebarNode(node).id;
+        if (id) ids.add(id);
         if (ids.size > 1) break;
       }
       if (ids.size === 1 && ids.has(cid)) {
@@ -5891,13 +5905,21 @@
     }
     if (message?.source === "gemini-auto-approval" &&
         (message.type === "config" || message.type === "heartbeat")) {
+      if (typeof message.isPatrolWorker === "boolean") {
+        isPatrolWorkerTab = message.isPatrolWorker;
+        if (isPatrolWorkerTab) patrolHibernating = false;
+      }
       autoApprovalRevision += 1;
       if (message.config) setAutoApprovalConfig(message.config, true);
       else syncPageBridgeState(true);
       reportQuotaStatusIfChanged(false);
       if (isTargetConversation()) {
+        if (message.type === "heartbeat") {
+          keepBackgroundChatPinnedToBottom(true);
+        }
         void evaluateAutoApproval();
-        if (message.type === "heartbeat" && (document.visibilityState !== "visible" || isPatrolWorkerTab) && heartbeatFollowupTimer === undefined) {
+        const isUnfocusedWin = typeof document.hasFocus === "function" && !document.hasFocus();
+        if (message.type === "heartbeat" && (document.visibilityState !== "visible" || isPatrolWorkerTab || isUnfocusedWin) && heartbeatFollowupTimer === undefined) {
           heartbeatFollowupTimer = setTimeout(() => {
             heartbeatFollowupTimer = undefined;
             if (isTargetConversation()) void evaluateAutoApproval();
@@ -5977,8 +5999,26 @@
       return;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "patrol-navigate") {
-      isPatrolWorkerTab = true;
+      isPatrolWorkerTab = message.isPatrolWorker !== false;
       patrolHibernating = false;
+      if (message.config && typeof message.config === "object") {
+        autoApprovalRevision += 1;
+        // Apply config state without pre-click syncPageBridgeState wakeup (v4.20.1 latency rule)
+        const rawDa = message.config?.deleteAssist;
+        const secs = Number(rawDa?.countdownSeconds);
+        autoApprovalConfig = {
+          masterPaused: message.config.masterPaused === true,
+          singleTabFocusMode: message.config.singleTabFocusMode !== false,
+          watchStrategy: message.config.watchStrategy === "multi-tab" ? "multi-tab" : "patrol",
+          patrolAutoHibernate: message.config.patrolAutoHibernate === true,
+          deleteAssist: {
+            autoConfirmEnabled: rawDa?.autoConfirmEnabled === true,
+            countdownSeconds: Number.isFinite(secs) ? Math.min(10, Math.max(1, Math.round(secs))) : 3,
+            shortcutsEnabled: rawDa?.shortcutsEnabled !== false
+          },
+          targets: Array.isArray(message.config.targets) ? message.config.targets : []
+        };
+      }
       const patrolTargetCid = normalizeConversationId(message.id || message.url || "");
       void performInPageSpaNavigation({
         targetId: message.id || "",
@@ -5988,6 +6028,7 @@
         verifyTimeoutMs: 560
       }).then((res) => {
         if (res?.ok) {
+          syncObserver(false);
           for (const delay of [250, 700, 1500, 2800, 4500, 6200]) {
             setTimeout(() => {
               if (patrolTargetCid && extractConversationId(location.href) !== patrolTargetCid) return;
