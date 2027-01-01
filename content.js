@@ -4945,8 +4945,20 @@
         if (extractConversationId(location.href) === cid) done(true);
       };
       const onNavChange = () => check();
+      let finalTimerId = null;
+      let extendedForNavigate = false;
+      const scheduleFinalTimeout = (waitMs) => {
+        if (finalTimerId !== null) clearTimeout(finalTimerId);
+        finalTimerId = setTimeout(() => done(extractConversationId(location.href) === cid), Math.max(20, waitMs));
+        timers.push(finalTimerId);
+      };
       const onNavigate = (ev) => {
         if (ev?.destination?.url && extractConversationId(ev.destination.url) === cid) {
+          // v4.20.3: Positive Navigation API confirmation that Angular accepted the click — extend grace to avoid colliding spa-push-popstate fallback
+          if (!extendedForNavigate) {
+            extendedForNavigate = true;
+            scheduleFinalTimeout(Math.min(720, Math.max(240, maxWaitMs) + 240));
+          }
           queueMicrotask(check);
         }
         check();
@@ -4966,10 +4978,10 @@
       if (document.visibilityState === "visible" && typeof requestAnimationFrame === "function") {
         rafId = requestAnimationFrame(tickRaf);
       }
-      for (const stepMs of [4, 12, 22, 36, 54, 76, 100, 128, 160, 200]) {
+      for (const stepMs of [4, 12, 22, 36, 54, 76, 100, 128, 160, 200, 250, 310, 370]) {
         if (stepMs < maxWaitMs) timers.push(setTimeout(check, stepMs));
       }
-      timers.push(setTimeout(() => done(extractConversationId(location.href) === cid), Math.max(20, maxWaitMs)));
+      scheduleFinalTimeout(maxWaitMs);
     });
   }
 
@@ -4978,7 +4990,8 @@
     targetUrl = "",
     replaceHistory = false,
     expectedTitle = "",
-    verifyTimeoutMs = 420
+    verifyTimeoutMs = 420,
+    onAfterClick = null
   } = {}) {
     const startedAt = nowPerfMs();
     const cid = extractConversationId(targetId || targetUrl || "");
@@ -4989,7 +5002,7 @@
     }
 
     bypassSidebarInterceptUntil = Date.now() + 1200;
-    inFlightSpaNavUntil = Date.now() + 420;
+    inFlightSpaNavUntil = Date.now() + 650;
     const targetPath = buildAccountAwareAppPath(cid, targetUrl);
     const spaBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || "";
 
@@ -4999,11 +5012,15 @@
       try {
         // Click FIRST before building telemetry metadata so Angular router starts immediately
         dispatchFastSpaClick(directNode);
+        if (typeof onAfterClick === "function") {
+          try { onAfterClick(); } catch {}
+        }
         if (extractConversationId(location.href) !== cid && directNode.tagName !== "A" && typeof directNode.querySelector === "function") {
           const inner = directNode.querySelector("a[href], [role='link'], [role='button'], .conversation-title, [data-test-id*='title']");
           if (inner && inner !== directNode) dispatchFastSpaClick(inner);
         }
-        const matched = extractConversationId(location.href) === cid ? true : await waitForConversationUrlMatch(cid, replaceHistory ? 320 : 260);
+        // v4.20.3: 420ms Fast Lane 1 wait prevents premature spa-push-popstate fallback on heavy threads (zero penalty on fast clicks)
+        const matched = extractConversationId(location.href) === cid ? true : await waitForConversationUrlMatch(cid, 420);
         if (matched) {
           const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
           const structureSnap = probeContentLiveStructure(directNode);
@@ -5011,7 +5028,7 @@
           setTimeout(() => {
             inFlightSpaNavUntil = 0;
             onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: true });
-          }, 32);
+          }, 120);
           return {
             ok: true,
             method: "spa-link",
@@ -5055,9 +5072,12 @@
             }
           } catch {}
         }
+        if (typeof onAfterClick === "function") {
+          try { onAfterClick(); } catch {}
+        }
         const syntheticMatched = extractConversationId(location.href) === cid
           ? true
-          : await waitForConversationUrlMatch(cid, replaceHistory ? 260 : 220);
+          : await waitForConversationUrlMatch(cid, 360);
         if (syntheticMatched) {
           const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
           const structureSnap = probeContentLiveStructure(null);
@@ -6046,7 +6066,7 @@
     }
     if (message?.source === "gemini-auto-approval" && message.type === "human-spa-navigate") {
       const targetCid = normalizeConversationId(message.id || message.url || "");
-      const preNavTurnSig = message.navId ? captureRenderedTurnsSignature() : "";
+      let preNavTurnSig = "";
       if (targetCid) {
         activeConvEntryWatch = { cid: targetCid, enteredAt: Date.now() };
       }
@@ -6055,7 +6075,10 @@
         targetUrl: message.url || "",
         replaceHistory: false,
         expectedTitle: message.expectedTitle || "",
-        verifyTimeoutMs: 550
+        verifyTimeoutMs: 550,
+        onAfterClick: message.navId
+          ? () => { if (!preNavTurnSig) preNavTurnSig = captureRenderedTurnsSignature(); }
+          : null
       }).then((res) => {
         respond(res || { ok: false, reason: "no-response" });
         if (res?.ok) {
