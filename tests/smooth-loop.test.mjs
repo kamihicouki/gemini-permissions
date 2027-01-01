@@ -552,8 +552,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.20.3");
-  assert.equal(pkg.version, "4.20.3");
+  assert.equal(manifest.version, "4.20.4");
+  assert.equal(pkg.version, "4.20.4");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -2460,4 +2460,35 @@ test("v4.20.3: extends Fast Lane 1 (420ms) & 1.5 (360ms) wait with Navigation AP
   const navCallIdx = humanBlock.indexOf("performInPageSpaNavigation({");
   const sigCallIdx = humanBlock.indexOf("captureRenderedTurnsSignature()");
   assert.ok(navCallIdx > 0 && sigCallIdx > navCallIdx, "captureRenderedTurnsSignature must run via onAfterClick after performInPageSpaNavigation starts");
+});
+
+
+test("v4.20.4: excludes cold tab-create from in-page SPA P95 & spaSuccessRate so healthy <=120ms SPA converges, and defers Lane 1.5 onUrlChanged + sidebar structure scan off hydration window", () => {
+  const contentJs = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const now = Date.now();
+  const samples = [
+    { ts: now - 5000, version: "4.20.4", source: "human", method: "spa-link", inSidebarDom: true, fullReload: false, totalSwitchMs: 95, routerSwitchMs: 94, ipcPrepMs: 1, hydrationMs: 180, surface: "app", domSchema: "a[href*=/app/][jslog*=c_]" },
+    { ts: now - 4000, version: "4.20.4", source: "human", method: "spa-link", inSidebarDom: true, fullReload: false, totalSwitchMs: 112, routerSwitchMs: 111, ipcPrepMs: 1, hydrationMs: 210, surface: "app", domSchema: "a[href*=/app/][jslog*=c_]" },
+    { ts: now - 3000, version: "4.20.4", source: "human", method: "spa-link", inSidebarDom: true, fullReload: false, totalSwitchMs: 117, routerSwitchMs: 116, ipcPrepMs: 1, hydrationMs: 240, surface: "app", domSchema: "a[href*=/app/][jslog*=c_]" },
+    { ts: now - 2000, version: "4.20.4", source: "human", method: "spa-synthetic-link", inSidebarDom: false, fullReload: false, totalSwitchMs: 145, routerSwitchMs: 144, ipcPrepMs: 1, hydrationMs: 260, surface: "app", domSchema: "a[href*=/app/]" },
+    { ts: now - 1000, version: "4.20.4", source: "human", method: "tab-create", inSidebarDom: false, fullReload: false, totalSwitchMs: 1043, routerSwitchMs: 1042, ipcPrepMs: 1, hydrationMs: null, surface: "app" }
+  ];
+  const summary = summarizeSmoothTelemetry(samples, "4.20.4", { stopTargetP50Ms: 120 });
+  assert.equal(summary.sampleCount, 5);
+  assert.equal(summary.navSampleCount, 4);
+  assert.equal(summary.spaSuccessRate, 1, "tab-create must not depress in-page spaSuccessRate below 1.0");
+  assert.equal(summary.tier1Rate, 1);
+  assert.equal(summary.inDomTier1HitRate, 1);
+  assert.equal(summary.p95SwitchMs, 145, "1043ms cold tab-create must not pollute in-page P95 switch latency");
+  assert.ok(!summary.triggers.includes("switch_latency_high"), "healthy <=120ms SPA must converge without false switch_latency_high");
+  assert.equal(summary.needsImprovement, false);
+
+  assert.ok(
+    contentJs.includes('requestIdleCallback(run, { timeout: 600 })'),
+    "scheduleSidebarStructureMetaRefresh must defer 700+ node DOM scan via requestIdleCallback off hydration hot path"
+  );
+  assert.ok(
+    /onUrlChanged\(\{ deferSidebarScan: true, knownTitle: expectedTitle \|\| "", knownInSidebar: false \}\);\s*\}, 120\);/.test(contentJs),
+    "Fast Lane 1.5 synthetic link must defer onUrlChanged to 120ms matching Fast Lane 1"
+  );
 });
