@@ -552,8 +552,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.20.2");
-  assert.equal(pkg.version, "4.20.2");
+  assert.equal(manifest.version, "4.20.3");
+  assert.equal(pkg.version, "4.20.3");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -2347,7 +2347,7 @@ test("v4.19.15: guards conversationContentObserver & fallbackScanInterval during
 
   // Fast Lane 1 wait budget extended to 260ms human / 320ms patrol
   assert.ok(
-    contentJs.includes("waitForConversationUrlMatch(cid, replaceHistory ? 320 : 260)"),
+    contentJs.includes("waitForConversationUrlMatch(cid, 420)"),
     "Fast Lane 1 must allow 260ms human / 320ms patrol before Lane 2 fallback"
   );
   assert.ok(smoothUtils.includes("targetP95SwitchMs: 420"), "targetP95SwitchMs calibrated to 420ms");
@@ -2360,7 +2360,7 @@ test("v4.19.16: waitForConversationUrlMatch uses navigate+rAF+fine timers, guard
 
   assert.ok(contentJs.includes('navApi.addEventListener("navigate", onNavigate)'), "waiter must listen to navigation.navigate");
   assert.ok(contentJs.includes("rafId = requestAnimationFrame(tickRaf)"), "waiter must use rAF on visible foreground tabs");
-  assert.ok(contentJs.includes("[4, 12, 22, 36, 54, 76, 100, 128, 160, 200]"), "waiter must use fine-grained timer steps");
+  assert.ok(contentJs.includes("[4, 12, 22, 36, 54, 76, 100, 128, 160, 200, 250, 310, 370]"), "waiter must use fine-grained timer steps");
   assert.ok(bgJs.includes("let guardedAutoPreCheckInFlight = false;"), "background.js must lock pre-check to prevent duplicate dispatches");
 
   // 9 samples at 129ms (P95 320ms) should not false-trigger switch_latency_high (<10 sample +15ms guard -> 135ms)
@@ -2423,7 +2423,7 @@ test("v4.20.1: warms sidebarLinkElementCache beyond 500 items, skips pre-click s
   // Patrol-only fallback (0 human, 5 patrol at 171ms P50, 0 full reloads, 100% Tier 1) does not false-trigger switch_latency_high
   const patrolSamples = Array.from({ length: 5 }, (_, i) => ({
     ts: Date.now() - (5 - i) * 5000,
-    version: "4.20.2",
+    version: "4.20.3",
     source: "patrol",
     method: "spa-link",
     inSidebarDom: true,
@@ -2435,11 +2435,29 @@ test("v4.20.1: warms sidebarLinkElementCache beyond 500 items, skips pre-click s
     surface: "app",
     domSchema: "a[href*=/app/][jslog*=c_]"
   }));
-  const patrolOnlySummary = summarizeSmoothTelemetry(patrolSamples, "4.20.2", { stopTargetP50Ms: 120 });
+  const patrolOnlySummary = summarizeSmoothTelemetry(patrolSamples, "4.20.3", { stopTargetP50Ms: 120 });
   assert.equal(patrolOnlySummary.triggers.includes("switch_latency_high"), false);
 
   // Patrol-only fallback STILL triggers on extreme latency (>255ms)
   const slowPatrol = patrolSamples.map((s) => ({ ...s, totalSwitchMs: 280, routerSwitchMs: 279 }));
-  const slowPatrolSummary = summarizeSmoothTelemetry(slowPatrol, "4.20.2", { stopTargetP50Ms: 120 });
+  const slowPatrolSummary = summarizeSmoothTelemetry(slowPatrol, "4.20.3", { stopTargetP50Ms: 120 });
   assert.equal(slowPatrolSummary.triggers.includes("switch_latency_high"), true);
+});
+
+test("v4.20.3: extends Fast Lane 1 (420ms) & 1.5 (360ms) wait with Navigation API navigate grace, defers preNavTurnSig after click, and keeps onUrlChanged off hydration hot path", () => {
+  const contentJs = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  assert.ok(
+    contentJs.includes("extendedForNavigate = true;") && contentJs.includes("scheduleFinalTimeout(Math.min(720, Math.max(240, maxWaitMs) + 240))"),
+    "waitForConversationUrlMatch must extend deadline when Navigation API navigate event confirms target cid"
+  );
+  assert.ok(
+    contentJs.includes("await waitForConversationUrlMatch(cid, 420)") && contentJs.includes("await waitForConversationUrlMatch(cid, 360)"),
+    "Fast Lane 1 (420ms) and Fast Lane 1.5 (360ms) must prevent premature Lane 2 spa-push-popstate fallback"
+  );
+  const humanIdx = contentJs.indexOf('message.type === "human-spa-navigate"');
+  assert.ok(humanIdx > 0, "human-spa-navigate handler must exist");
+  const humanBlock = contentJs.slice(humanIdx, humanIdx + 700);
+  const navCallIdx = humanBlock.indexOf("performInPageSpaNavigation({");
+  const sigCallIdx = humanBlock.indexOf("captureRenderedTurnsSignature()");
+  assert.ok(navCallIdx > 0 && sigCallIdx > navCallIdx, "captureRenderedTurnsSignature must run via onAfterClick after performInPageSpaNavigation starts");
 });
