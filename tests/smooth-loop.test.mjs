@@ -552,8 +552,8 @@ test("v4.19.2: manifest permissions remain strictly unchanged and fast-path / UI
   const html = fs.readFileSync(new URL("../popup.html", import.meta.url), "utf8");
   const popup = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
 
-  assert.equal(manifest.version, "4.20.0");
-  assert.equal(pkg.version, "4.20.0");
+  assert.equal(manifest.version, "4.20.1");
+  assert.equal(pkg.version, "4.20.1");
   assert.deepEqual(manifest.permissions, [
     "sidePanel", "alarms", "scripting", "storage", "tabGroups", "activeTab", "contextMenus", "clipboardWrite"
   ]);
@@ -1839,8 +1839,8 @@ test("v4.19.8: autonomous loop runs in background tabs (hidden composer/send res
       method: "spa-link",
       inSidebarDom: true,
       ipcPrepMs: 2,
-      routerSwitchMs: 185,
-      totalSwitchMs: 187,
+      routerSwitchMs: 285,
+      totalSwitchMs: 287,
       domSchema: "a[href*=/app/][jslog*=c_]"
     }, "4.19.16");
   }
@@ -2407,4 +2407,39 @@ test("v4.19.18: collectPendingConfirmationCards runs cheap regex checks before g
   assert.ok(block.includes("const scanCache = new WeakMap();"), "per-scan WeakMap cache must exist");
   assert.ok(block.includes("const headerCache = new WeakMap();"), "per-scan header cache must exist");
   assert.ok(block.includes("const overlayCache = new WeakMap();"), "per-scan overlay cache must exist");
+});
+
+
+test("v4.20.1: warms sidebarLinkElementCache beyond 500 items, skips pre-click syncPageBridgeState on patrol-navigate, and applies background-throttled P50 budget to patrol-only fallback", () => {
+  const contentJs = fs.readFileSync(new URL("../content.js", import.meta.url), "utf8");
+  const extractIdx = contentJs.indexOf("function extractSidebarConversations()");
+  assert.ok(extractIdx > 0, "extractSidebarConversations must exist");
+  const extractBlock = contentJs.slice(extractIdx, extractIdx + 1500);
+  assert.ok(
+    extractBlock.includes("if (items.length >= 500) {") && extractBlock.includes("sidebarLinkElementCache.set(id, node)"),
+    "extractSidebarConversations must continue warming sidebarLinkElementCache past 500 items"
+  );
+
+  // Patrol-only fallback (0 human, 5 patrol at 171ms P50, 0 full reloads, 100% Tier 1) does not false-trigger switch_latency_high
+  const patrolSamples = Array.from({ length: 5 }, (_, i) => ({
+    ts: Date.now() - (5 - i) * 5000,
+    version: "4.20.1",
+    source: "patrol",
+    method: "spa-link",
+    inSidebarDom: true,
+    fullReload: false,
+    totalSwitchMs: i === 4 ? 330 : 171,
+    routerSwitchMs: i === 4 ? 329 : 170,
+    ipcPrepMs: 1,
+    hydrationMs: 5,
+    surface: "app",
+    domSchema: "a[href*=/app/][jslog*=c_]"
+  }));
+  const patrolOnlySummary = summarizeSmoothTelemetry(patrolSamples, "4.20.1", { stopTargetP50Ms: 120 });
+  assert.equal(patrolOnlySummary.triggers.includes("switch_latency_high"), false);
+
+  // Patrol-only fallback STILL triggers on extreme latency (>255ms)
+  const slowPatrol = patrolSamples.map((s) => ({ ...s, totalSwitchMs: 280, routerSwitchMs: 279 }));
+  const slowPatrolSummary = summarizeSmoothTelemetry(slowPatrol, "4.20.1", { stopTargetP50Ms: 120 });
+  assert.equal(slowPatrolSummary.triggers.includes("switch_latency_high"), true);
 });

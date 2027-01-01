@@ -460,8 +460,9 @@ export function summarizeSmoothTelemetry(samples, currentVersion = "", config = 
     ) {
       triggers.push("off_dom_router_fallback");
     }
-    // v4.19.13/v4.19.16: With <10 samples, add a +15ms P50 small-sample variance guard and 2x P95 cold-click guard
-    const effectiveP50Limit = evalMetrics.sampleCount >= 10 ? targetP50Ms : (targetP50Ms + 15);
+    // v4.19.13/v4.19.16/v4.20.1: Background-throttled patrol-only evaluation uses a 2x (min 220ms) P50 budget; foreground human keeps strict targetP50Ms (+15ms when <10 samples)
+    const baseP50Limit = patrolFallbackEvaluated ? Math.max(targetP50Ms * 2, 220) : targetP50Ms;
+    const effectiveP50Limit = evalMetrics.sampleCount >= 10 ? baseP50Limit : (baseP50Limit + 15);
     const effectiveP95Limit = evalMetrics.sampleCount >= 10 ? targetP95Ms : (targetP95Ms * 2);
     if (
       (evalMetrics.p50SwitchMs !== null && evalMetrics.p50SwitchMs > effectiveP50Limit) ||
