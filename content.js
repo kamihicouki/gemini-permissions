@@ -4858,10 +4858,16 @@
   function scheduleSidebarStructureMetaRefresh() {
     if (sidebarStructureRefreshScheduled) return;
     sidebarStructureRefreshScheduled = true;
-    setTimeout(() => {
+    const run = () => {
       sidebarStructureRefreshScheduled = false;
       refreshSidebarStructureMetaNow();
-    }, 120);
+    };
+    // v4.20.4: Keep 700+ node sidebar structure scan completely clear of Angular's 120-365ms hydration window
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(run, { timeout: 600 });
+    } else {
+      setTimeout(run, 450);
+    }
   }
 
   function probeContentLiveStructure(matchedNode = null) {
@@ -5085,7 +5091,7 @@
           setTimeout(() => {
             inFlightSpaNavUntil = 0;
             onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: false });
-          }, 0);
+          }, 120);
           return {
             ok: true,
             method: "spa-synthetic-link",

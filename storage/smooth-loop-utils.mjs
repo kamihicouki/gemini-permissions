@@ -290,6 +290,7 @@ function computeGroupMetrics(items) {
   const methodCounts = {};
   const failureReasons = {};
   let navSampleCount = 0;
+  let spaEvalCount = 0;
   let tier1Count = 0;
   let tier2Count = 0;
   let spaOkCount = 0;
@@ -307,11 +308,15 @@ function computeGroupMetrics(items) {
     if (s.failureReason) {
       failureReasons[s.failureReason] = (failureReasons[s.failureReason] || 0) + 1;
     }
-    const isTabSwitchOnly = s.method === "tab-activate" || s.method === "tab-create";
+    const isTabCreate = s.method === "tab-create";
+    const isTabSwitchOnly = s.method === "tab-activate" || isTabCreate;
     const isTier1 = s.method === "tier0-router" || s.method === "spa-link" || s.method === "spa-synthetic-link" || s.method === "isolated-spa-link";
     const isTier2 = s.method === "spa-push-popstate" || s.method === "spa-replace-popstate";
     if (!isTabSwitchOnly) {
       navSampleCount += 1;
+    }
+    if (!isTabCreate) {
+      spaEvalCount += 1;
     }
     if (isTier1) tier1Count += 1;
     if (isTier2) tier2Count += 1;
@@ -328,10 +333,13 @@ function computeGroupMetrics(items) {
     if (!s.bridgeReinjected) {
       bridgeSkipped += 1;
     }
-    if (Number.isFinite(s.totalSwitchMs)) switchTimes.push(s.totalSwitchMs);
-    if (Number.isFinite(s.ipcPrepMs)) ipcTimes.push(s.ipcPrepMs);
-    if (Number.isFinite(s.routerSwitchMs)) routerTimes.push(s.routerSwitchMs);
-    if (Number.isFinite(s.hydrationMs)) hydrationTimes.push(s.hydrationMs);
+    // v4.20.4: Exclude cold chrome.tabs.create ("tab-create") from in-page SPA latency percentiles
+    if (!isTabCreate) {
+      if (Number.isFinite(s.totalSwitchMs)) switchTimes.push(s.totalSwitchMs);
+      if (Number.isFinite(s.ipcPrepMs)) ipcTimes.push(s.ipcPrepMs);
+      if (Number.isFinite(s.routerSwitchMs)) routerTimes.push(s.routerSwitchMs);
+      if (Number.isFinite(s.hydrationMs)) hydrationTimes.push(s.hydrationMs);
+    }
   }
 
   switchTimes.sort((a, b) => a - b);
@@ -344,7 +352,7 @@ function computeGroupMetrics(items) {
   return {
     sampleCount: count,
     navSampleCount,
-    spaSuccessRate: roundRate(spaOkCount, count),
+    spaSuccessRate: roundRate(spaOkCount, spaEvalCount),
     tier1Rate: roundRate(tier1Count, navSampleCount),
     tier2Rate: roundRate(tier2Count, navSampleCount),
     fullReloadCount: reloadCount,
