@@ -491,7 +491,7 @@ async function checkSafeAutoReloadGate() {
   for (const wid of watchedIds) {
     if (
       catalogMap.get(wid)?.nativeStatus === "attention" ||
-      patrolRuntime.liveStatusByConv?.[wid] === "pending"
+      getFreshLiveStatus(wid) === "pending"
     ) {
       attentionPendingCount += 1;
     }
@@ -828,13 +828,30 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.tabs.onRemoved.addListener((id) => {
   verifiedSpaBridgeTabs.delete(id);
   injectedPageBridgeTabs.delete(id);
+  const removedIntentCid = recentTabConversationIntents.get(id)?.cid || "";
+  recentTabConversationIntents.delete(id);
   void (async () => {
     await ensurePatrolRuntimeHydrated();
-    if (id === patrolRuntime.patrolTabId) {
+    const isPatrolRemoved = id === patrolRuntime.patrolTabId;
+    const prevPatrolCid = isPatrolRemoved ? patrolRuntime.currentConvId : "";
+    if (isPatrolRemoved) {
       patrolRuntime.patrolTabId = null;
       patrolRuntime.hibernated = false;
       schedulePersistPatrolRuntime();
       schedulePatrolTick(700);
+    }
+    const candidateCids = [removedIntentCid, prevPatrolCid].filter(Boolean);
+    if (candidateCids.length > 0) {
+      const remainingTabs = await queryGeminiOriginTabs().catch(() => []);
+      const openCids = new Set(
+        remainingTabs
+          .filter((t) => t?.id !== id)
+          .map((t) => extractConversationId(t.url || t.pendingUrl || ""))
+          .filter(Boolean)
+      );
+      for (const oldCid of candidateCids) {
+        if (!openCids.has(oldCid)) clearLiveStatus(oldCid);
+      }
     }
     await chrome.storage.session.remove([
       dashboardKey(id, "status"),
@@ -1227,6 +1244,8 @@ const patrolRuntimeSessionKey = "gemini-patrol-runtime-v1";
 const reloadHandoffStorageKey = "geminiReloadHandoffV1";
 const RELOAD_HANDOFF_TTL_MS = 120_000;
 const circuitBreakerProbeAlarm = "gemini-circuit-breaker-probe";
+const LIVE_STATUS_PENDING_TTL_MS = 3 * 60_000;
+const LIVE_STATUS_STREAMING_TTL_MS = 10 * 60_000;
 
 const patrolRuntime = {
   patrolTabId: null,
@@ -1247,6 +1266,7 @@ const patrolRuntime = {
   spaFailuresByConv: {},
   unfocusedPulseFailuresByConv: {},
   liveStatusByConv: {},
+  liveStatusAtByConv: {},
   rateHistory: [],
   slowStartUntil: 0,
   circuitBreaker: {
@@ -1489,6 +1509,7 @@ function schedulePersistPatrolRuntime() {
         if (!patrolRuntime.hydrated) {
           await ensurePatrolRuntimeHydrated();
         }
+        pruneExpiredLiveStatuses();
         await chrome.storage.session.set({
           [patrolRuntimeSessionKey]: {
             patrolTabId: patrolRuntime.patrolTabId,
@@ -1512,6 +1533,50 @@ function schedulePersistPatrolRuntime() {
   }, 250);
 }
 
+function getFreshLiveStatus(cid, now = Date.now()) {
+  if (!cid) return "";
+  const state = patrolRuntime.liveStatusByConv?.[cid] || "";
+  if (!state) return "";
+  const updatedAt = Number(patrolRuntime.liveStatusAtByConv?.[cid]) || 0;
+  const ttl = state === "pending"
+    ? LIVE_STATUS_PENDING_TTL_MS
+    : (state === "streaming" ? LIVE_STATUS_STREAMING_TTL_MS : 0);
+  if (ttl <= 0 || updatedAt <= 0 || (now - updatedAt) >= ttl) {
+    delete patrolRuntime.liveStatusByConv[cid];
+    if (patrolRuntime.liveStatusAtByConv) delete patrolRuntime.liveStatusAtByConv[cid];
+    return "";
+  }
+  return state;
+}
+
+function setLiveStatus(cid, state, now = Date.now()) {
+  if (!cid) return "";
+  if (!patrolRuntime.liveStatusByConv) patrolRuntime.liveStatusByConv = {};
+  if (!patrolRuntime.liveStatusAtByConv) patrolRuntime.liveStatusAtByConv = {};
+  const prev = getFreshLiveStatus(cid, now);
+  if (state === "pending" || state === "streaming") {
+    patrolRuntime.liveStatusByConv[cid] = state;
+    patrolRuntime.liveStatusAtByConv[cid] = now;
+  } else {
+    delete patrolRuntime.liveStatusByConv[cid];
+    delete patrolRuntime.liveStatusAtByConv[cid];
+  }
+  return prev;
+}
+
+function clearLiveStatus(cid) {
+  if (!cid) return;
+  if (patrolRuntime.liveStatusByConv) delete patrolRuntime.liveStatusByConv[cid];
+  if (patrolRuntime.liveStatusAtByConv) delete patrolRuntime.liveStatusAtByConv[cid];
+}
+
+function pruneExpiredLiveStatuses(now = Date.now()) {
+  if (!patrolRuntime.liveStatusByConv) return;
+  for (const cid of Object.keys(patrolRuntime.liveStatusByConv)) {
+    getFreshLiveStatus(cid, now);
+  }
+}
+
 function resetConversationPatrolBackoff(cid) {
   if (!cid) return;
   patrolRuntime.emptyVisitsByConv[cid] = 0;
@@ -1521,7 +1586,7 @@ function resetConversationPatrolBackoff(cid) {
 function recordPatrolVisitOutcome(cid, cost = 1, now = Date.now(), { preserveBackoff = false } = {}) {
   if (cid) {
     patrolRuntime.visitedAtByConv[cid] = now;
-    const isLiveStreaming = patrolRuntime.liveStatusByConv?.[cid] === "streaming";
+    const isLiveStreaming = getFreshLiveStatus(cid, now) === "streaming";
     if (!preserveBackoff && !isLiveStreaming) {
       patrolRuntime.emptyVisitsByConv[cid] = (patrolRuntime.emptyVisitsByConv[cid] || 0) + 1;
     }
@@ -2216,7 +2281,7 @@ async function runPatrolTick() {
     const chosenIsRunningOrStreaming =
       chosen.reason === "running" ||
       chosenCat?.nativeStatus === "running" ||
-      patrolRuntime.liveStatusByConv?.[nextTarget.id] === "streaming";
+      getFreshLiveStatus(nextTarget.id, now) === "streaming";
     const scheduleNextPatrolAfterVisit = (visitedAt = now) => {
       if (candidates.length > 1) {
         const nextDelayBase = Math.round(
@@ -2510,9 +2575,16 @@ async function runPatrolTick() {
     }
 
     const finishedAt = Date.now();
+    const prevPatrolConvId = patrolRuntime.currentConvId;
     patrolRuntime.hibernated = false;
     patrolRuntime.currentConvId = nextTarget.id;
     patrolRuntime.lastNavigatedAt = finishedAt;
+    if (prevPatrolConvId && prevPatrolConvId !== nextTarget.id) {
+      const stillOpenElsewhere = allTabs.some(
+        (t) => t?.id !== patrolTab.id && extractConversationId(t.url || t.pendingUrl || "") === prevPatrolConvId
+      );
+      if (!stillOpenElsewhere) clearLiveStatus(prevPatrolConvId);
+    }
     recordPatrolVisitOutcome(nextTarget.id, navCost, finishedAt, { preserveBackoff: chosenIsRunningOrStreaming });
     if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
     schedulePostOpenHeartbeats(patrolTab.id);
@@ -4721,7 +4793,7 @@ function upsertSidebarCatalog(items, options = {}) {
           updated += 1;
           continue;
         }
-        const live = patrolRuntime.liveStatusByConv?.[cid];
+        const live = getFreshLiveStatus(cid, now);
         const hasLiveSignal = live === "pending" || live === "streaming";
         if (preserveOrder) {
           // ライブ検知済みの pending/streaming は消去せず保護し、それ以外の残留ステータスだけ解除する
@@ -4935,9 +5007,7 @@ async function applyConversationLiveStatus({ id, liveState, pendingCount = 0, ur
     : (normalizedLive === "streaming" ? "running" : "");
 
   await ensurePatrolRuntimeHydrated();
-  if (!patrolRuntime.liveStatusByConv) patrolRuntime.liveStatusByConv = {};
-  const prevLive = patrolRuntime.liveStatusByConv[cid] || "";
-  patrolRuntime.liveStatusByConv[cid] = normalizedLive;
+  const prevLive = setLiveStatus(cid, normalizedLive);
 
   const catalogChanged = await enqueueSidebarCatalogOp(async () => {
     const data = await chrome.storage.local.get(sidebarCatalogKey);
@@ -6715,6 +6785,16 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     await ensurePatrolRuntimeHydrated();
     const config = await getFastAutoApprovalConfig();
     const cid = extractConversationId(tabUrl);
+    if (changeInfo.url) {
+      const prevIntentCid = recentTabConversationIntents.get(tabId)?.cid || "";
+      if (prevIntentCid && prevIntentCid !== cid) {
+        const remainingTabs = await queryGeminiOriginTabs().catch(() => []);
+        const stillOpenElsewhere = remainingTabs.some(
+          (t) => t?.id !== tabId && extractConversationId(t.url || t.pendingUrl || "") === prevIntentCid
+        );
+        if (!stillOpenElsewhere) clearLiveStatus(prevIntentCid);
+      }
+    }
     if (cid && tabId !== patrolRuntime.patrolTabId) {
       recentTabConversationIntents.set(tabId, { cid, at: Date.now() });
     }

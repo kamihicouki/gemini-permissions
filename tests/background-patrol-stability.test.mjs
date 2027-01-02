@@ -15,8 +15,9 @@ const idbStore = fs.readFileSync(new URL("../storage/idb-store.mjs", import.meta
 
 test("PR-2: chrome.tabs.onUpdated fetches config after ensuring hydration and uses deliverAutoApprovalToTab", () => {
   const onUpdatedStart = bg.indexOf("chrome.tabs.onUpdated.addListener(");
-  assert.ok(onUpdatedStart > 0, "tabs.onUpdated listener must exist");
-  const block = bg.slice(onUpdatedStart, onUpdatedStart + 4500);
+  const onUpdatedEnd = bg.indexOf("chrome.runtime.onConnect.addListener(", onUpdatedStart);
+  assert.ok(onUpdatedStart > 0 && onUpdatedEnd > onUpdatedStart, "tabs.onUpdated listener must exist");
+  const block = bg.slice(onUpdatedStart, onUpdatedEnd);
 
   const taskGuardIdx = block.indexOf("if (!isGeminiTaskUrl(tabUrl)) return;");
   const hydrateIdx = block.indexOf("await ensurePatrolRuntimeHydrated();", taskGuardIdx);
@@ -85,7 +86,7 @@ test("PR-2: runPatrolTick eliminates router-unresponsive livelock, caps streamin
   );
   assert.match(
     bg,
-    /const isLiveStreaming = patrolRuntime\.liveStatusByConv\?\.\[cid\] === "streaming";\s*if \(!preserveBackoff && !isLiveStreaming\)/,
+    /const isLiveStreaming = getFreshLiveStatus\(cid, now\) === "streaming";\s*if \(!preserveBackoff && !isLiveStreaming\)/,
     "must not increment emptyVisitsByConv while running or live streaming"
   );
   assert.match(
@@ -229,12 +230,12 @@ test("PR-2 review fixes: circuit breaker alarm does not reset existing timer, pr
   // 2) clearPatrolCircuitBreaker が clear の undefined 戻り値でも安全
   assert.match(bg, /Promise\.resolve\(chrome\.alarms\?\.clear\?\.\(circuitBreakerProbeAlarm\)\)\.catch\(\(\) => \{\}\)/);
 
-  // 3) upsertSidebarCatalog の残留掃除が liveStatusByConv の pending/streaming を保護する
+  // 3) upsertSidebarCatalog の残留掃除が getFreshLiveStatus の pending/streaming を保護する
   const sweepStart = bg.indexOf("if (!partialScan) {");
   const sweepEnd = bg.indexOf("// Self-heal config.targets", sweepStart);
   assert.ok(sweepStart > 0 && sweepEnd > sweepStart);
   const sweepBlock = bg.slice(sweepStart, sweepEnd);
-  assert.match(sweepBlock, /const live = patrolRuntime\.liveStatusByConv\?\.\[cid\];/);
+  assert.match(sweepBlock, /const live = getFreshLiveStatus\(cid, now\);/);
   assert.match(sweepBlock, /const hasLiveSignal = live === "pending" \|\| live === "streaming";/);
   assert.match(sweepBlock, /if \(hasLiveSignal\) continue;/);
   assert.match(sweepBlock, /const nextClearedStatus = hasLiveSignal \? prev\.nativeStatus : "";/);
@@ -250,4 +251,60 @@ test("PR-2 review fixes: circuit breaker alarm does not reset existing timer, pr
     /typeof rawRemaining === "boolean"\s*\?\s*NaN\s*:\s*Number\(rawRemaining\)/,
     "boolean remainingPending must not be coerced to 0 or 1"
   );
+});
+
+test("PR-2 review fixes (round 2): liveStatusByConv expires via TTL helper and clears on navigation/close", () => {
+  const helperStart = bg.indexOf("function getFreshLiveStatus(");
+  const helperEnd = bg.indexOf("function resetConversationPatrolBackoff(", helperStart);
+  assert.ok(helperStart > 0 && helperEnd > helperStart);
+  const helperSrc = bg.slice(helperStart, helperEnd);
+
+  const sandbox = {
+    LIVE_STATUS_PENDING_TTL_MS: 3 * 60_000,
+    LIVE_STATUS_STREAMING_TTL_MS: 10 * 60_000,
+    patrolRuntime: { liveStatusByConv: {}, liveStatusAtByConv: {} },
+    Date
+  };
+  vm.runInNewContext(
+    `${helperSrc}\nglobalThis.__live = { getFreshLiveStatus, setLiveStatus, clearLiveStatus, pruneExpiredLiveStatuses };`,
+    sandbox
+  );
+  const { getFreshLiveStatus, setLiveStatus, clearLiveStatus, pruneExpiredLiveStatuses } = sandbox.__live;
+
+  const t0 = 10_000_000;
+  setLiveStatus("conv_p", "pending", t0);
+  setLiveStatus("conv_s", "streaming", t0);
+  assert.equal(getFreshLiveStatus("conv_p", t0 + 60_000), "pending");
+  assert.equal(getFreshLiveStatus("conv_s", t0 + 5 * 60_000), "streaming");
+
+  // TTL 超過で失効し "" を返しつつメモリから削除される
+  assert.equal(getFreshLiveStatus("conv_p", t0 + 3 * 60_000), "");
+  assert.equal("conv_p" in sandbox.patrolRuntime.liveStatusByConv, false);
+  assert.equal("conv_p" in sandbox.patrolRuntime.liveStatusAtByConv, false);
+  assert.equal(getFreshLiveStatus("conv_s", t0 + 9 * 60_000), "streaming");
+  assert.equal(getFreshLiveStatus("conv_s", t0 + 10 * 60_000), "");
+  assert.equal("conv_s" in sandbox.patrolRuntime.liveStatusByConv, false);
+
+  // idle 更新・clearLiveStatus・pruneExpiredLiveStatuses
+  setLiveStatus("conv_i", "pending", t0);
+  assert.equal(setLiveStatus("conv_i", "idle", t0 + 1000), "pending");
+  assert.equal("conv_i" in sandbox.patrolRuntime.liveStatusByConv, false);
+  setLiveStatus("conv_c", "streaming", t0);
+  clearLiveStatus("conv_c");
+  assert.equal("conv_c" in sandbox.patrolRuntime.liveStatusByConv, false);
+  setLiveStatus("conv_old", "pending", t0);
+  setLiveStatus("conv_new", "pending", t0 + 2 * 60_000);
+  pruneExpiredLiveStatuses(t0 + 3 * 60_000);
+  assert.equal("conv_old" in sandbox.patrolRuntime.liveStatusByConv, false);
+  assert.equal(sandbox.patrolRuntime.liveStatusByConv.conv_new, "pending");
+
+  // checkSafeAutoReloadGate / runPatrolTick / recordPatrolVisitOutcome / upsertSidebarCatalog がヘルパー経由であること
+  const gateStart = bg.indexOf("async function checkSafeAutoReloadGate()");
+  const gateEnd = bg.indexOf("async function checkLocalBuild(", gateStart);
+  assert.match(bg.slice(gateStart, gateEnd), /getFreshLiveStatus\(wid\) === "pending"/);
+  assert.match(bg, /getFreshLiveStatus\(nextTarget\.id, now\) === "streaming"/);
+  assert.match(bg, /pruneExpiredLiveStatuses\(\);/);
+  assert.match(bg, /if \(!openCids\.has\(oldCid\)\) clearLiveStatus\(oldCid\);/);
+  assert.match(bg, /if \(!stillOpenElsewhere\) clearLiveStatus\(prevPatrolConvId\);/);
+  assert.match(bg, /if \(!stillOpenElsewhere\) clearLiveStatus\(prevIntentCid\);/);
 });
