@@ -272,19 +272,27 @@ function clearFeedbackAutoClearTimer() {
   feedbackAutoClearTarget = null;
 }
 
+const rawElementText = new WeakMap();
+
 function showText(element, text) {
   if (feedbackAutoClearTimer !== null && element === feedbackAutoClearTarget) {
     clearFeedbackAutoClearTimer();
   }
-  if (element && (element.childElementCount > 0 || element.textContent !== text)) {
-    element.textContent = text;
+  const nextText = text == null ? "" : String(text);
+  if (element) {
+    rawElementText.set(element, nextText);
+    if (element.childElementCount > 0 || element.textContent !== nextText) {
+      element.textContent = nextText;
+    }
   }
 }
 
 function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
   if (!autoFeedback) return;
   clearFeedbackAutoClearTimer();
-  const nodes = [document.createTextNode(text)];
+  const nextText = text == null ? "" : String(text);
+  rawElementText.set(autoFeedback, nextText);
+  const nodes = [document.createTextNode(nextText)];
   if (typeof onUndo === "function") {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -293,6 +301,7 @@ function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
     btn.addEventListener("click", async () => {
       btn.disabled = true;
       clearFeedbackAutoClearTimer();
+      rawElementText.set(autoFeedback, "");
       autoFeedback.textContent = "";
       try {
         await onUndo();
@@ -307,7 +316,10 @@ function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
     feedbackAutoClearTarget = autoFeedback;
     feedbackAutoClearTimer = setTimeout(() => {
       clearFeedbackAutoClearTimer();
-      if (autoFeedback) autoFeedback.textContent = "";
+      if (autoFeedback) {
+        rawElementText.set(autoFeedback, "");
+        autoFeedback.textContent = "";
+      }
     }, autoHideMs);
   }
 }
@@ -1036,6 +1048,22 @@ const sqliteUiState = {
 };
 
 const SW_UNRESPONSIVE_ERROR_MSG = "拡張機能のバックグラウンドが応答しません。chrome://extensions/ で再読み込みしてください。";
+const AUTO_APPROVAL_STATUS_ERROR_MSG = "自動承認の状態を取得できませんでした。";
+const TRANSIENT_AUTO_FEEDBACK_ERRORS = new Set([
+  SW_UNRESPONSIVE_ERROR_MSG,
+  AUTO_APPROVAL_STATUS_ERROR_MSG
+]);
+
+function clearTransientAutoFeedbackError() {
+  if (!autoFeedback) return;
+  const rawText = rawElementText.get(autoFeedback);
+  if (
+    TRANSIENT_AUTO_FEEDBACK_ERRORS.has(rawText) ||
+    TRANSIENT_AUTO_FEEDBACK_ERRORS.has(autoFeedback.textContent)
+  ) {
+    showText(autoFeedback, "");
+  }
+}
 
 // 読み取り専用以外のアクションはミューテーション世代を進め、古い status/poll-watched 応答の巻き戻りを防ぐ
 const READ_ONLY_AUTO_APPROVAL_ACTIONS = new Set([
@@ -1207,9 +1235,7 @@ async function autoApprovalAction(type, details = {}) {
           if (!SAFE_RETRY_AUTO_APPROVAL_ACTIONS.has(type) && !isReceiverNotReadySwError(err)) {
             const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
             if (verified) {
-              if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
-                showText(autoFeedback, "");
-              }
+              clearTransientAutoFeedbackError();
               return verified;
             }
           }
@@ -1219,9 +1245,7 @@ async function autoApprovalAction(type, details = {}) {
       }
       if (response?.error) throw new Error(response.error);
       if (isCompleteAutoApprovalResponse(type, response)) {
-        if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
-          showText(autoFeedback, "");
-        }
+        clearTransientAutoFeedbackError();
         return response;
       }
       // Empty / undefined / incomplete response (e.g. create-project missing createdProject.id): apply retry / clientRequestId verification!
@@ -1230,9 +1254,7 @@ async function autoApprovalAction(type, details = {}) {
       }
       const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
       if (verified) {
-        if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
-          showText(autoFeedback, "");
-        }
+        clearTransientAutoFeedbackError();
         return verified;
       }
       throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
@@ -5169,7 +5191,7 @@ async function refreshAutoApproval() {
   } catch {
     if (seq < autoApprovalRenderSeq) return;
     if (inFlightMutations > 0) return;
-    showText(autoFeedback, "自動承認の状態を取得できませんでした。");
+    showText(autoFeedback, AUTO_APPROVAL_STATUS_ERROR_MSG);
   } finally {
     autoApprovalRefreshState.inFlight = false;
     if (autoApprovalRefreshState.rerunRequested) {

@@ -738,7 +738,7 @@
   }
 
   const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|grant\s+access|authorize|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|接続を許可|アクセスを許可|実行を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|承認しますか|アクセスを求め|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|运行命令|执行命令|请审核你认为可能敏感的操作和信息|了解相关风险|权限|是否继续|(?<![不未已]|不再|禁止|无法|不能|无权)允许[^。！？；\n]{0,40}使用|是否允许|不再询问|授权|上传到共享|運行命令|執行命令|請審核你認為可能敏感的操作和資訊|了解相關風險|權限|是否繼續|(?<![不未已]|不再|禁止|無法|不能|無權)允許[^。！？；\n]{0,40}使用|是否允許|不再詢問|授權|上傳到共享|确认|確認|\{"[a-z0-9_.-]+":)/i;
-  const generalSettingsModalTitlePattern = /^(?:設定|一般設定|環境設定|通知の設定|外観|テーマ|言語(?:設定)?|キーボード\s*ショートカット|カスタム指示|プライバシー|利用状況|プランを管理|settings|preferences|notification\s+settings|keyboard\s+shortcuts|appearance|theme|language|privacy(?:\s+settings)?|usage\s+limits|manage\s+plan)$/i;
+  const generalSettingsModalTitlePattern = /^(?:設定|一般設定|環境設定|通知の設定|外観|テーマ|言語(?:設定)?|キーボード\s*ショートカット|カスタム指示|プライバシー|利用状況|プランを管理|设置|常规设置|通用设置|偏好设置|通知设置|外观|主题|语言(?:设置)?|键盘\s*快捷键|自定义指令|隐私(?:设置)?|使用情况|使用限制|用量限制|管理方案|管理套餐|偏好設定|通知設定|外觀|主題|語言(?:設定)?|鍵盤\s*(?:快速|快捷)鍵|自訂指令|隱私(?:權)?(?:設定)?|使用情況|settings|preferences|notification\s+settings|keyboard\s+shortcuts|appearance|theme|language|privacy(?:\s+settings)?|usage\s+limits|manage\s+plan)$/i;
   const approvalExcludedAreaSelector = [
     "nav",
     "bard-sidenav",

@@ -1361,6 +1361,7 @@ test('content.js matches Chinese approval labels, confirmation hints, step guard
   const stepProgress = extractRegex('activeStepProgressRe');
   const strictPrompt = extractRegex('strictStepOrApprovalPromptRe');
   const deleteTitle = extractRegex('deleteModalTitlePattern');
+  const settingsTitle = extractRegex('generalSettingsModalTitlePattern');
   const deleteBtn = extractRegex('deleteBtnLabelPattern');
   const cancelBtn = extractRegex('cancelBtnLabelPattern');
 
@@ -1438,6 +1439,17 @@ test('content.js matches Chinese approval labels, confirmation hints, step guard
   for (const title of ['删除对话', '删除聊天', '删除此对话', '删除任务', '刪除對話', '刪除此對話']) {
     assert.match(title, deleteTitle, `deleteModalTitlePattern should match: ${title}`);
   }
+  for (const title of [
+    '设置', '常规设置', '通用设置', '偏好设置', '通知设置', '外观', '主题', '语言', '语言设置',
+    '键盘快捷键', '自定义指令', '隐私', '隐私设置', '使用情况', '使用限制', '用量限制', '管理方案', '管理套餐',
+    '設定', '一般設定', '偏好設定', '通知設定', '外觀', '主題', '語言', '語言設定',
+    '鍵盤快速鍵', '鍵盤快捷鍵', '自訂指令', '隱私', '隱私權', '隱私設定', '隱私權設定', '使用情況'
+  ]) {
+    assert.match(title, settingsTitle, `generalSettingsModalTitlePattern should match: ${title}`);
+  }
+  for (const nonSettings of ['允许 Gemini 使用工具', '运行命令', '备份限制']) {
+    assert.doesNotMatch(nonSettings, settingsTitle, `generalSettingsModalTitlePattern must not match: ${nonSettings}`);
+  }
   for (const btn of ['删除', '刪除', '削除', 'Delete']) {
     assert.match(btn, deleteBtn, `deleteBtnLabelPattern should match: ${btn}`);
   }
@@ -1445,4 +1457,31 @@ test('content.js matches Chinese approval labels, confirmation hints, step guard
     assert.match(btn, cancelBtn, `cancelBtnLabelPattern should match: ${btn}`);
   }
   assert.match(source, /testId\.includes\("delete"\)\s*&&\s*\/\(削除\|删除\|刪除\|delete\)\/i/);
+});
+
+test('negative: does NOT auto-approve buttons inside Simplified or Traditional Chinese settings overlay modals', async () => {
+  for (const tc of [
+    { heading: '隐私设置', prompt: '是否允许访问？', allow: '允许', reject: '拒绝' },
+    { heading: '隱私權設定', prompt: '是否允許存取？', allow: '允許', reject: '拒絕' }
+  ]) {
+    const res = await runContentApprovalTest({
+      buildBody: ({ makeElement, clickedLabels }) => {
+        const allowBtn = makeElement('button', tc.allow, [], { width: 100, height: 36 });
+        allowBtn.click = () => clickedLabels.push(`settings:${tc.allow}`);
+        const rejectBtn = makeElement('button', tc.reject, [], { width: 100, height: 36 });
+        rejectBtn.click = () => clickedLabels.push(`settings:${tc.reject}`);
+        const headingEl = makeElement('h2', tc.heading, [], { width: 220, height: 32 });
+        const promptEl = makeElement('p', tc.prompt, [], { width: 260, height: 24 });
+        const pane = makeElement('div', '', [headingEl, promptEl, allowBtn, rejectBtn], {
+          classes: ['cdk-overlay-pane'],
+          width: 320,
+          height: 160
+        });
+        const overlayContainer = makeElement('div', '', [pane], { classes: ['cdk-overlay-container'] });
+        const chatMain = makeElement('main', '思考中...');
+        return makeElement('body', '', [chatMain, overlayContainer]);
+      }
+    });
+    assert.deepEqual(res.clickedLabels, [], `Chinese settings modal (${tc.heading}) must never be auto-approved`);
+  }
 });

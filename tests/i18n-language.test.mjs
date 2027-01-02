@@ -680,3 +680,87 @@ test("v4.20.0 theme switcher, row2 count/sort, and filter summary patterns trans
   assert.equal(i18n.translateText("他2件のフィルタを含む全条件を解除", "en"), "Clear all filters (including 2 more)");
   assert.equal(i18n.translateText("他2件のフィルタを含む全条件を解除", "zh-CN"), "清除全部筛选条件（含另外 2 项）");
 });
+
+test("popup.js clears translated transient autoFeedback errors in en and zh-CN without wiping unrelated messages", () => {
+  const { i18n, assetMap } = loadI18nInSandbox({ browserLang: "en-US", enableFetch: false });
+  i18n.registerLanguageData("en", { dict: assetMap["i18n/dicts/en.json"], messages: assetMap["_locales/en/messages.json"] });
+  i18n.registerLanguageData("zh-CN", { dict: assetMap["i18n/dicts/zh-CN.json"], messages: assetMap["_locales/zh_CN/messages.json"] });
+
+  const popupSrc = fs.readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  const showTextMatch = popupSrc.match(/function showText\(element, text\) \{[\s\S]*?^\}/m);
+  const showUndoMatch = popupSrc.match(/function showUndoableFeedback\(text, onUndo, autoHideMs = 7000\) \{[\s\S]*?^\}/m);
+  const errConstsMatch = popupSrc.match(/const SW_UNRESPONSIVE_ERROR_MSG = [\s\S]*?function clearTransientAutoFeedbackError\(\) \{[\s\S]*?^\}/m);
+  assert.ok(popupSrc.includes("const rawElementText = new WeakMap();"), "popup.js must declare rawElementText WeakMap");
+  assert.ok(showTextMatch && showUndoMatch && errConstsMatch, "popup.js transient error helpers must exist");
+
+  // All 3 recovery sites in autoApprovalAction must use clearTransientAutoFeedbackError()
+  const actionStart = popupSrc.indexOf("async function autoApprovalAction(");
+  const actionEnd = popupSrc.indexOf("function closeModeMenu()");
+  assert.ok(actionStart >= 0 && actionEnd > actionStart);
+  const actionBody = popupSrc.slice(actionStart, actionEnd);
+  assert.equal((actionBody.match(/clearTransientAutoFeedbackError\(\)/g) || []).length, 3, "autoApprovalAction must clear transient errors at all 3 recovery sites");
+  assert.ok(!actionBody.includes('autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG'), "autoApprovalAction must not compare translated textContent against raw Japanese");
+
+  for (const lang of ["en", "zh-CN"]) {
+    let translatedContent = "";
+    const autoFeedback = {
+      childElementCount: 0,
+      get textContent() { return translatedContent; },
+      set textContent(v) {
+        const next = String(v ?? "");
+        // Simulate i18n/runtime.js MutationObserver translating the written Japanese text in place.
+        translatedContent = next ? i18n.translateText(next, lang) : "";
+      },
+      replaceChildren(...nodes) {
+        this.childElementCount = nodes.length;
+        const raw = nodes.map((n) => n?.textContent ?? "").join("");
+        translatedContent = raw ? i18n.translateText(raw, lang) : "";
+      }
+    };
+    const ctx = {
+      autoFeedback,
+      feedbackAutoClearTimer: null,
+      feedbackAutoClearTarget: null,
+      clearFeedbackAutoClearTimer: () => {},
+      document: {
+        createTextNode: (t) => ({ textContent: String(t) }),
+        createElement: () => ({ type: "", className: "", textContent: "", addEventListener() {} })
+      },
+      setTimeout: () => 0,
+      WeakMap,
+      Set
+    };
+    const helperCode = [
+      "const rawElementText = new WeakMap();",
+      showTextMatch[0],
+      showUndoMatch[0],
+      errConstsMatch[0]
+    ].join("\n");
+    vm.runInNewContext(helperCode, ctx);
+
+    // 1) SW_UNRESPONSIVE_ERROR_MSG translated to en/zh-CN clears on recovery
+    ctx.showText(autoFeedback, ctx.SW_UNRESPONSIVE_ERROR_MSG);
+    assert.notEqual(autoFeedback.textContent, ctx.SW_UNRESPONSIVE_ERROR_MSG, `${lang} should translate SW_UNRESPONSIVE_ERROR_MSG`);
+    ctx.clearTransientAutoFeedbackError();
+    assert.equal(autoFeedback.textContent, "", `${lang} SW_UNRESPONSIVE_ERROR_MSG must clear on recovery`);
+
+    // 2) AUTO_APPROVAL_STATUS_ERROR_MSG translated to en/zh-CN clears on recovery
+    ctx.showText(autoFeedback, ctx.AUTO_APPROVAL_STATUS_ERROR_MSG);
+    assert.notEqual(autoFeedback.textContent, ctx.AUTO_APPROVAL_STATUS_ERROR_MSG, `${lang} should translate AUTO_APPROVAL_STATUS_ERROR_MSG`);
+    ctx.clearTransientAutoFeedbackError();
+    assert.equal(autoFeedback.textContent, "", `${lang} AUTO_APPROVAL_STATUS_ERROR_MSG must clear on recovery`);
+
+    // 3) Negative: unrelated error must NOT be cleared on recovery
+    ctx.showText(autoFeedback, "テーマの保存に失敗しました。");
+    const unrelated = autoFeedback.textContent;
+    ctx.clearTransientAutoFeedbackError();
+    assert.equal(autoFeedback.textContent, unrelated, `${lang} unrelated error must be preserved`);
+
+    // 4) Symmetric: showUndoableFeedback resets tracked raw error so recovery does not wipe it
+    ctx.showText(autoFeedback, ctx.SW_UNRESPONSIVE_ERROR_MSG);
+    ctx.showUndoableFeedback("「demo」をアーカイブしました", () => {}, 0);
+    const undoMsg = autoFeedback.textContent;
+    ctx.clearTransientAutoFeedbackError();
+    assert.equal(autoFeedback.textContent, undoMsg, `${lang} undoable feedback must be preserved`);
+  }
+});
