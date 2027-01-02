@@ -212,6 +212,11 @@ export async function enqueueIngestEvent(type, payload) {
   }
 
   await txDone(tx);
+  // SW が 30 秒休止を繰り返しても ingest_queue が無制限肥大化しないよう、
+  // seq ベース + 確率的にトリムを実行する
+  if ((Number.isFinite(seq) && seq % 50 === 0) || Math.random() < 0.02) {
+    void trimIngestQueueOverflow().catch(() => {});
+  }
   return { ok: true, seq };
 }
 

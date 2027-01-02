@@ -2215,8 +2215,8 @@ test("v4.19.11: page-bridge.js runs Tier 1.5 synthetic click for patrol (replace
   // Tier 1.5 is no longer gated behind if (!replaceHistory)
   assert.doesNotMatch(pbSrc, /Tier 1\.5[^\n]*\n\s*if \(!replaceHistory\)/);
   assert.match(pbSrc, /const synthRetry = await trySyntheticDelegatedAnchorSpaClick\(cid, resolvedPath\);/);
-  // background.js defers non-urgent router-unresponsive instead of calling tabs.update full reload
-  assert.match(bgSrc, /if \(spaRes\?\.reason === "router-unresponsive" && chosen\.tier > 1\) \{\s*schedulePatrolTick\(4500\);\s*return;\s*\}/);
+  // background.js defers non-urgent router-unresponsive on 1st failure and falls back to tabs.update on 2nd consecutive failure (prevents livelock)
+  assert.match(bgSrc, /if \(spaRes\?\.reason === "router-unresponsive" && chosen\.tier > 1\) \{\s*const spaFails = \(patrolRuntime\.spaFailuresByConv\[nextTarget\.id\] \|\| 0\) \+ 1;[\s\S]*?if \(spaFails < 2\) \{\s*schedulePatrolTick\(4500\);\s*return;\s*\}/);
 });
 
 test("v4.19.12: page-bridge.js uses event-driven Navigation API currententrychange across Tier 1/1.5/2, content.js short-circuits committed URL before Lane 2, and maxStoredSamples retains prevVersionComparison across 80 patrol samples", () => {
