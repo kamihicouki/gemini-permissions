@@ -1,13 +1,56 @@
 const t = (key, fallback = "") =>
-  (typeof chrome !== "undefined" && chrome.i18n?.getMessage(key)) || fallback;
+  globalThis.GravityI18n?.t
+    ? globalThis.GravityI18n.t(key, fallback)
+    : (typeof chrome !== "undefined" && chrome.i18n?.getMessage(key)) || fallback;
+
+function syncLanguageControls() {
+  const i18n = globalThis.GravityI18n;
+  const activeMode = i18n?.getMode?.() || "auto";
+  const resolvedLang = i18n?.getLanguage?.() || "ja";
+  const pills = document.querySelectorAll?.("[data-ui-lang]") || [];
+  for (const btn of pills) {
+    const mode = btn.getAttribute("data-ui-lang");
+    const isActive = mode === activeMode;
+    btn.classList?.toggle("is-active", isActive);
+    btn.setAttribute?.("aria-checked", isActive ? "true" : "false");
+    if (mode === "auto" && i18n?.getLanguageDisplayName) {
+      const autoLabel = i18n.t("languageAuto", "Auto");
+      btn.textContent = `${autoLabel} (${i18n.getLanguageDisplayName(resolvedLang)})`;
+    }
+  }
+}
+
+function initLanguageControls() {
+  const i18n = globalThis.GravityI18n;
+  const pills = document.querySelectorAll?.("[data-ui-lang]") || [];
+  for (const btn of pills) {
+    if (btn.dataset?.langBound) continue;
+    if (btn.dataset) btn.dataset.langBound = "1";
+    btn.addEventListener?.("click", async () => {
+      const nextMode = btn.getAttribute("data-ui-lang") || "auto";
+      if (i18n?.setMode) {
+        await i18n.setMode(nextMode);
+      }
+      syncLanguageControls();
+    });
+  }
+  syncLanguageControls();
+}
 
 function applyI18n() {
-  for (const el of document.querySelectorAll("[data-i18n]")) {
-    const key = el.getAttribute("data-i18n");
-    if (!key) continue;
-    const translated = t(key);
-    if (translated) el.textContent = translated;
+  const i18n = globalThis.GravityI18n;
+  if (i18n?.applyToDocument) {
+    i18n.applyToDocument(document);
+    i18n.observeDocument?.(document.body);
+  } else {
+    for (const el of document.querySelectorAll("[data-i18n]")) {
+      const key = el.getAttribute("data-i18n");
+      if (!key) continue;
+      const translated = t(key);
+      if (translated) el.textContent = translated;
+    }
   }
+  syncLanguageControls();
 }
 
 const status = document.querySelector("#status");
@@ -229,19 +272,27 @@ function clearFeedbackAutoClearTimer() {
   feedbackAutoClearTarget = null;
 }
 
+const rawElementText = new WeakMap();
+
 function showText(element, text) {
   if (feedbackAutoClearTimer !== null && element === feedbackAutoClearTarget) {
     clearFeedbackAutoClearTimer();
   }
-  if (element && (element.childElementCount > 0 || element.textContent !== text)) {
-    element.textContent = text;
+  const nextText = text == null ? "" : String(text);
+  if (element) {
+    rawElementText.set(element, nextText);
+    if (element.childElementCount > 0 || element.textContent !== nextText) {
+      element.textContent = nextText;
+    }
   }
 }
 
 function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
   if (!autoFeedback) return;
   clearFeedbackAutoClearTimer();
-  const nodes = [document.createTextNode(text)];
+  const nextText = text == null ? "" : String(text);
+  rawElementText.set(autoFeedback, nextText);
+  const nodes = [document.createTextNode(nextText)];
   if (typeof onUndo === "function") {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -250,6 +301,7 @@ function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
     btn.addEventListener("click", async () => {
       btn.disabled = true;
       clearFeedbackAutoClearTimer();
+      rawElementText.set(autoFeedback, "");
       autoFeedback.textContent = "";
       try {
         await onUndo();
@@ -264,7 +316,10 @@ function showUndoableFeedback(text, onUndo, autoHideMs = 7000) {
     feedbackAutoClearTarget = autoFeedback;
     feedbackAutoClearTimer = setTimeout(() => {
       clearFeedbackAutoClearTimer();
-      if (autoFeedback) autoFeedback.textContent = "";
+      if (autoFeedback) {
+        rawElementText.set(autoFeedback, "");
+        autoFeedback.textContent = "";
+      }
     }, autoHideMs);
   }
 }
@@ -993,6 +1048,22 @@ const sqliteUiState = {
 };
 
 const SW_UNRESPONSIVE_ERROR_MSG = "拡張機能のバックグラウンドが応答しません。chrome://extensions/ で再読み込みしてください。";
+const AUTO_APPROVAL_STATUS_ERROR_MSG = "自動承認の状態を取得できませんでした。";
+const TRANSIENT_AUTO_FEEDBACK_ERRORS = new Set([
+  SW_UNRESPONSIVE_ERROR_MSG,
+  AUTO_APPROVAL_STATUS_ERROR_MSG
+]);
+
+function clearTransientAutoFeedbackError() {
+  if (!autoFeedback) return;
+  const rawText = rawElementText.get(autoFeedback);
+  if (
+    TRANSIENT_AUTO_FEEDBACK_ERRORS.has(rawText) ||
+    TRANSIENT_AUTO_FEEDBACK_ERRORS.has(autoFeedback.textContent)
+  ) {
+    showText(autoFeedback, "");
+  }
+}
 
 // 読み取り専用以外のアクションはミューテーション世代を進め、古い status/poll-watched 応答の巻き戻りを防ぐ
 const READ_ONLY_AUTO_APPROVAL_ACTIONS = new Set([
@@ -1164,9 +1235,7 @@ async function autoApprovalAction(type, details = {}) {
           if (!SAFE_RETRY_AUTO_APPROVAL_ACTIONS.has(type) && !isReceiverNotReadySwError(err)) {
             const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
             if (verified) {
-              if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
-                showText(autoFeedback, "");
-              }
+              clearTransientAutoFeedbackError();
               return verified;
             }
           }
@@ -1176,9 +1245,7 @@ async function autoApprovalAction(type, details = {}) {
       }
       if (response?.error) throw new Error(response.error);
       if (isCompleteAutoApprovalResponse(type, response)) {
-        if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
-          showText(autoFeedback, "");
-        }
+        clearTransientAutoFeedbackError();
         return response;
       }
       // Empty / undefined / incomplete response (e.g. create-project missing createdProject.id): apply retry / clientRequestId verification!
@@ -1187,9 +1254,7 @@ async function autoApprovalAction(type, details = {}) {
       }
       const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
       if (verified) {
-        if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
-          showText(autoFeedback, "");
-        }
+        clearTransientAutoFeedbackError();
         return verified;
       }
       throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
@@ -5126,7 +5191,7 @@ async function refreshAutoApproval() {
   } catch {
     if (seq < autoApprovalRenderSeq) return;
     if (inFlightMutations > 0) return;
-    showText(autoFeedback, "自動承認の状態を取得できませんでした。");
+    showText(autoFeedback, AUTO_APPROVAL_STATUS_ERROR_MSG);
   } finally {
     autoApprovalRefreshState.inFlight = false;
     if (autoApprovalRefreshState.rerunRequested) {
@@ -5732,6 +5797,22 @@ function connectPanelKeepalive() {
   }
 }
 applyI18n();
+initLanguageControls();
+if (globalThis.GravityI18n?.load) {
+  globalThis.GravityI18n.onChange?.(() => {
+    syncLanguageControls();
+    if (typeof uiState !== "undefined" && uiState?.lastPayload) {
+      try {
+        renderAutoApproval(uiState.lastPayload);
+      } catch {
+        // Ignore transient re-render errors while initializing
+      }
+    }
+  });
+  void globalThis.GravityI18n.load().then(() => {
+    syncLanguageControls();
+  });
+}
 connectPanelKeepalive();
 
 void refreshAutoApproval();
@@ -8175,7 +8256,10 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
     if (dockTagsList) dockTagsList.replaceChildren();
     if (projPopoverEl) projPopoverEl.hidden = true;
     if (catPopoverEl) catPopoverEl.hidden = true;
-    if (projDropdownName) projDropdownName.textContent = "未分類";
+    if (projDropdownName) {
+      projDropdownName.removeAttribute("data-i18n-skip");
+      projDropdownName.textContent = "未分類";
+    }
     if (projCountEl) projCountEl.textContent = "タスク未選択";
     if (projSiblingsEl) {
       projSiblingsEl.innerHTML = '<div class="g-p2-empty-note">上段一覧からタスクを選択してください。</div>';
@@ -8337,7 +8421,13 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
     projDropdownDot.style.background = curProj ? curProj.color : "#8e918f";
   }
   if (projDropdownName) {
-    projDropdownName.textContent = curProj ? curProj.name : "未分類";
+    if (curProj) {
+      projDropdownName.setAttribute("data-i18n-skip", "1");
+      projDropdownName.textContent = curProj.name;
+    } else {
+      projDropdownName.removeAttribute("data-i18n-skip");
+      projDropdownName.textContent = "未分類";
+    }
   }
   if (projCountEl) {
     projCountEl.textContent = curProj ? `同プロジェクト ${sameProjItems.length}件` : "プロジェクト未設定";

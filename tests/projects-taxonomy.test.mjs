@@ -370,7 +370,12 @@ test("v4.19.17 P2-1: create-project persists clientRequestId atomically inside p
       panelKeepalivePort: {},
       connectPanelKeepalive: () => {},
       autoFeedback: { textContent: "" },
-      showText: (el, txt) => { el.textContent = txt; },
+      rawElementText: new WeakMap(),
+      showText: (el, txt) => {
+        const nextText = txt == null ? "" : String(txt);
+        ctx.rawElementText.set(el, nextText);
+        el.textContent = nextText;
+      },
       renderAutoApproval: (st) => { renderedState = st; },
       chrome: {
         runtime: {
