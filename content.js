@@ -45,6 +45,15 @@
   let patrolNavState = { targetCid: "", preNavTurnSig: "", startedAt: 0 };
   let lastVirtualScrollFollowupAt = 0;
   let virtualScrollFollowupTimer;
+  let lastUserScrollIntentAt = 0;
+
+  function onGlobalUserScrollIntent() {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
+    lastUserScrollIntentAt = Date.now();
+  }
 
   function isInvalidatedContextError(err) {
     return /Extension context invalidated/i.test(String(err?.message || err || ""));
@@ -560,6 +569,8 @@
     } else if (isActiveChatThreadStreaming()) {
       liveState = "streaming";
     }
+    // 会話ハイドレーション中は一時的な idle で PR-2 側の attention 赤旗を消さない
+    if (liveState === "idle" && !hasRenderedTurnsInMain()) return;
     const key = `${cid}::${liveState}::${pendingCount}`;
     if (key === lastEmittedLiveStatusKey) return;
     lastEmittedLiveStatusKey = key;
@@ -1780,7 +1791,13 @@
         attributes: true,
         attributeFilter: observedAttributes
       });
-      const timeoutId = setTimeout(() => done(hasCardTransitioned(element, allow, hadDraftApproval)), timeoutMs);
+      const timeoutId = setTimeout(() => {
+        if (disposed) {
+          done(false);
+          return;
+        }
+        done(hasCardTransitioned(element, allow, hadDraftApproval));
+      }, timeoutMs);
     });
   }
 
@@ -1930,13 +1947,26 @@
   }
 
   function keepBackgroundChatPinnedToBottom(allowUnfocusedVisible = false) {
-    // フロント表示中（ユーザーが閲覧中）のスクロール位置は一切変更せず、非表示の裏タブ・巡回タブ・非フォーカスウィンドウ時のみ仮想スクローラ最下部を維持して最新カードを描画させる
-    const isUnfocusedWindow = allowUnfocusedVisible && typeof document.hasFocus === "function" && !document.hasFocus();
-    if (document.visibilityState === "visible" && !isPatrolWorkerTab && !isUnfocusedWindow) return;
-    if (!isTargetConversation() && !isPatrolWorkerTab) return;
+    // 非表示の裏タブまたは巡回ワーカータブは仮想スクローラ最下部を維持して最新カードを描画させる
+    const isBackgroundOrPatrol = document.visibilityState !== "visible" || isPatrolWorkerTab;
+    if (!isBackgroundOrPatrol) {
+      // 可視・非フォーカス通常タブは原則スクロール位置を奪わない。
+      // allowUnfocusedVisible 指定時（heartbeat）でもユーザー操作後30秒間および最下部から400px以上離れた過去ログ閲覧中は追従しない。
+      const isUnfocusedWindow = allowUnfocusedVisible && typeof document.hasFocus === "function" && !document.hasFocus();
+      if (!isUnfocusedWindow) return false;
+      if (lastUserScrollIntentAt > 0 && (Date.now() - lastUserScrollIntentAt) < 30_000) return false;
+      const scroller = findChatScrollContainer();
+      if (!scroller) return false;
+      const distanceFromBottom = (scroller.scrollHeight || 0) - (scroller.scrollTop || 0) - (scroller.clientHeight || 0);
+      if (distanceFromBottom >= 400) return false;
+    }
+    if (!isTargetConversation() && !isPatrolWorkerTab) return false;
     try {
-      scrollChatToLatestOnce();
-    } catch {}
+      const res = scrollChatToLatestOnce();
+      return Boolean(res?.clickedDownButton || res?.scrolledContainer);
+    } catch {
+      return false;
+    }
   }
 
   let lazyConfigFetchInFlight = false;
@@ -1969,12 +1999,12 @@
       const conversationId = extractConversationId(url);
       if (!url || !conversationId) return;
 
-      const isUnfocusedWindow = typeof document.hasFocus === "function" && !document.hasFocus();
+      const shouldPinBackground = document.visibilityState !== "visible" || isPatrolWorkerTab;
       let cards = collectPendingConfirmationCards();
-      if (cards.length === 0 && (document.visibilityState !== "visible" || isUnfocusedWindow)) {
-        keepBackgroundChatPinnedToBottom(true);
+      if (cards.length === 0 && shouldPinBackground) {
+        const didScroll = keepBackgroundChatPinnedToBottom(false);
         cards = collectPendingConfirmationCards();
-        if (cards.length === 0) {
+        if (cards.length === 0 && didScroll) {
           const now = Date.now();
           if ((now - lastVirtualScrollFollowupAt) >= 1200 && virtualScrollFollowupTimer === undefined) {
             lastVirtualScrollFollowupAt = now;
@@ -2267,7 +2297,7 @@
     };
 
     for (const delay of [90, 240, 520, 1000, 1800, 2900]) {
-      setTimeout(verifyStep, delay);
+      trackTimeout(verifyStep, delay);
     }
   }
 
@@ -2375,7 +2405,7 @@
   function scheduleNotFoundCheckForConversation(cid) {
     if (!cid) return;
     for (const delay of [1300, 2900]) {
-      setTimeout(() => {
+      trackTimeout(() => {
         if (reportedDeletedConvIds.has(cid)) return;
         const curCid = extractConversationId(location.href);
         if (curCid && curCid !== cid) return;
@@ -3529,7 +3559,7 @@
     } catch {
       return;
     }
-    timerId = setTimeout(cleanup, 4500);
+    timerId = trackTimeout(cleanup, 4500);
     activeHydrationWatchCleanup = cleanup;
   }
 
@@ -5285,7 +5315,7 @@
     if (typeof requestIdleCallback === "function") {
       requestIdleCallback(run, { timeout: 600 });
     } else {
-      setTimeout(run, 450);
+      trackTimeout(run, 450);
     }
   }
 
@@ -5374,7 +5404,13 @@
       let extendedForNavigate = false;
       const scheduleFinalTimeout = (waitMs) => {
         if (finalTimerId !== null) clearTimeout(finalTimerId);
-        finalTimerId = setTimeout(() => done(extractConversationId(location.href) === cid), Math.max(20, waitMs));
+        finalTimerId = setTimeout(() => {
+          if (disposed) {
+            done(false);
+            return;
+          }
+          done(extractConversationId(location.href) === cid);
+        }, Math.max(20, waitMs));
         timers.push(finalTimerId);
       };
       const onNavigate = (ev) => {
@@ -5404,7 +5440,13 @@
         rafId = requestAnimationFrame(tickRaf);
       }
       for (const stepMs of [4, 12, 22, 36, 54, 76, 100, 128, 160, 200, 250, 310, 370]) {
-        if (stepMs < maxWaitMs) timers.push(setTimeout(check, stepMs));
+        if (stepMs < maxWaitMs) timers.push(setTimeout(() => {
+          if (disposed) {
+            done(false);
+            return;
+          }
+          check();
+        }, stepMs));
       }
       scheduleFinalTimeout(maxWaitMs);
     });
@@ -6151,7 +6193,7 @@
     const finalItems = extractSidebarConversations();
     lastSidebarCatalogFp = "";
     scanAndReportSidebarConversations();
-    setTimeout(() => {
+    trackTimeout(() => {
       try {
         lastSidebarCatalogFp = "";
         scanAndReportSidebarConversations();
@@ -6444,8 +6486,8 @@
       let pendingCardCount = 0;
       const turboTarget = isTargetConversation();
       const currentCid = extractConversationId(location.href);
-      if (turboTarget && (document.visibilityState !== "visible" || (typeof document.hasFocus === "function" && !document.hasFocus()))) {
-        keepBackgroundChatPinnedToBottom(true);
+      if (turboTarget && (document.visibilityState !== "visible" || isPatrolWorkerTab)) {
+        keepBackgroundChatPinnedToBottom(false);
       }
       for (const item of approvalCards()) {
         pendingCardCount += 1;
@@ -6522,7 +6564,7 @@
               patrolNavigateTimers.delete(tid);
               if (patrolTargetCid && extractConversationId(location.href) !== patrolTargetCid) return;
               syncPageBridgeState(true);
-              keepBackgroundChatPinnedToBottom(true);
+              keepBackgroundChatPinnedToBottom(false);
               if (isTargetConversation()) void evaluateAutoApproval();
             }, delay);
             if (tid !== undefined) patrolNavigateTimers.add(tid);
@@ -6561,7 +6603,7 @@
             scheduleHydrationTelemetry(targetCid, String(message.navId), preNavTurnSig);
           }
           if (message.scrollToBottom !== false) {
-            setTimeout(() => scheduleScrollChatToLatest(targetCid), 0);
+            trackTimeout(() => scheduleScrollChatToLatest(targetCid), 0);
           }
         }
       }).catch((err) => {
@@ -6739,6 +6781,9 @@
     window.removeEventListener("popstate", onUrlChanged);
     window.removeEventListener("popstate", onPopStateForHistoryNav);
     window.removeEventListener("keydown", onGlobalKeyDown, true);
+    window.removeEventListener("wheel", onGlobalUserScrollIntent, true);
+    window.removeEventListener("touchmove", onGlobalUserScrollIntent, true);
+    window.removeEventListener("keydown", onGlobalUserScrollIntent, true);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     document.removeEventListener("visibilitychange", onVisibilityChangeForSidebar);
     window.removeEventListener("focus", onWindowFocusForSidebar);
@@ -6798,6 +6843,9 @@
   }
   document.addEventListener("visibilitychange", onVisibilityChangeForSidebar);
   window.addEventListener("focus", onWindowFocusForSidebar);
+  window.addEventListener("wheel", onGlobalUserScrollIntent, { passive: true, capture: true });
+  window.addEventListener("touchmove", onGlobalUserScrollIntent, { passive: true, capture: true });
+  window.addEventListener("keydown", onGlobalUserScrollIntent, true);
   scheduleSidebarCatalogScan(150);
   scheduleResourceScan(600);
   void loadMessageTimestampStore();

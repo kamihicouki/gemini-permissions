@@ -709,4 +709,75 @@ test('要件4: dispose() が名前付きリスナー・全タイマーを完全�
   assert.match(contentSource, /clearTimeout\(immediateEvalTimer\)/);
   assert.match(contentSource, /clearTimeout\(deleteModalCheckTimer\)/);
   assert.match(contentSource, /clearPatrolNavigateTimers\(\)/);
+  assert.equal((h.listeners.window.get('wheel') || []).length, 0);
+  assert.equal((h.listeners.window.get('touchmove') || []).length, 0);
+});
+
+test('レビュー対応: 可視・非フォーカス通常タブではスクロールを奪わず、hidden / patrol タブでは追従する', async () => {
+  // 1) 可視・非フォーカス・通常タブ・過去ログ閲覧中（最下部から 1200px 離れている）
+  let scrollerVisible;
+  const hVis = createHarness({
+    visibilityState: 'visible',
+    hasFocus: false,
+    buildBody: ({ makeElement }) => {
+      const resp = makeElement('model-response', '過去ログ本文', [], { attrs: { 'data-response-id': 'r1' } });
+      scrollerVisible = makeElement('infinite-scroller', '', [resp], { classes: ['chat-history'] });
+      scrollerVisible.scrollHeight = 3000;
+      scrollerVisible.clientHeight = 800;
+      scrollerVisible.scrollTop = 1000; // 最下部まで 1200px (>= 400px)
+      return makeElement('body', '', [makeElement('main', '', [scrollerVisible])]);
+    }
+  });
+  hVis.sandbox.sendRuntimeMsg({ source: 'gemini-auto-approval', type: 'heartbeat', config: hVis.config, isPatrolWorker: false });
+  await new Promise((r) => setTimeout(r, 220));
+  assert.equal(scrollerVisible.scrollTop, 1000, '可視・非フォーカス通常タブの過去ログ閲覧スクロール位置は変更しない');
+  hVis.dispose();
+
+  // 2) hidden 裏タブでは追従する
+  let scrollerHidden;
+  const hHidden = createHarness({
+    visibilityState: 'hidden',
+    hasFocus: false,
+    buildBody: ({ makeElement }) => {
+      const resp = makeElement('model-response', '裏タブ本文', [], { attrs: { 'data-response-id': 'r2' } });
+      scrollerHidden = makeElement('infinite-scroller', '', [resp], { classes: ['chat-history'] });
+      scrollerHidden.scrollHeight = 3000;
+      scrollerHidden.clientHeight = 800;
+      scrollerHidden.scrollTop = 1000;
+      return makeElement('body', '', [makeElement('main', '', [scrollerHidden])]);
+    }
+  });
+  hHidden.sandbox.sendRuntimeMsg({ source: 'gemini-auto-approval', type: 'heartbeat', config: hHidden.config, isPatrolWorker: false });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(scrollerHidden.scrollTop, 3000, 'hidden 裏タブでは最下部へ追従する');
+  hHidden.dispose();
+
+  // 3) 可視でも isPatrolWorkerTab: true なら追従する
+  let scrollerPatrol;
+  const hPatrol = createHarness({
+    visibilityState: 'visible',
+    hasFocus: false,
+    buildBody: ({ makeElement }) => {
+      const resp = makeElement('model-response', '巡回タブ本文', [], { attrs: { 'data-response-id': 'r3' } });
+      scrollerPatrol = makeElement('infinite-scroller', '', [resp], { classes: ['chat-history'] });
+      scrollerPatrol.scrollHeight = 3000;
+      scrollerPatrol.clientHeight = 800;
+      scrollerPatrol.scrollTop = 1000;
+      return makeElement('body', '', [makeElement('main', '', [scrollerPatrol])]);
+    }
+  });
+  hPatrol.sandbox.sendRuntimeMsg({ source: 'gemini-auto-approval', type: 'heartbeat', config: hPatrol.config, isPatrolWorker: true });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(scrollerPatrol.scrollTop, 3000, 'patrol ワーカータブでは最下部へ追従する');
+  hPatrol.dispose();
+});
+
+test('レビュー対応: ハイドレーション中 (!hasRenderedTurnsInMain) は conversation-live-status: idle を送信しない', async () => {
+  const h = createHarness({
+    buildBody: ({ makeElement }) => makeElement('body', '', [makeElement('main', '')])
+  });
+  await new Promise((r) => setTimeout(r, 240));
+  h.dispose();
+  const idleMsg = h.messages.find((m) => m?.type === 'conversation-live-status' && m.liveState === 'idle');
+  assert.equal(idleMsg, undefined, 'ターン未描画のハイドレーション中に idle を送信して赤旗を消してはならない');
 });
