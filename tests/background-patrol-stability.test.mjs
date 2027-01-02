@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import vm from "node:vm";
 import { test } from "node:test";
 import {
   PATROL_BASE_TIMINGS,
@@ -182,4 +183,71 @@ test("PR-2: live status integration, /u/N/ prefix protection, no-op storage writ
 
   // storage/idb-store.mjs trims queue overflow even across frequent SW sleeps
   assert.match(idbStore, /seq % 50 === 0[\s\S]*?trimIngestQueueOverflow\(\)/);
+});
+
+test("PR-2 review fixes: circuit breaker alarm does not reset existing timer, preserveOrder sweep protects liveStatusByConv, and remainingPending > 0 keeps pending", async () => {
+  // 1) scheduleCircuitBreakerProbeAlarm 動的テスト: 既存アラームがある間は create を呼ばない
+  const fnStart = bg.indexOf("async function scheduleCircuitBreakerProbeAlarm(");
+  const fnEnd = bg.indexOf("async function runCircuitBreakerAutoProbe(", fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  const fnSrc = bg.slice(fnStart, fnEnd);
+
+  const alarms = new Map();
+  let createCalls = 0;
+  const createdDelays = [];
+  const sandbox = {
+    circuitBreakerProbeAlarm: "gemini-circuit-breaker-probe",
+    patrolRuntime: { circuitBreaker: { probeAttempts: 0 } },
+    chrome: {
+      alarms: {
+        get: async (name) => alarms.get(name) || null,
+        create: async (name, info) => {
+          createCalls += 1;
+          createdDelays.push(info.delayInMinutes);
+          alarms.set(name, { name, ...info });
+        }
+      }
+    }
+  };
+  vm.runInNewContext(`${fnSrc}\nglobalThis.__fn = scheduleCircuitBreakerProbeAlarm;`, sandbox);
+
+  await sandbox.__fn();
+  assert.equal(createCalls, 1, "initial call must schedule probe alarm");
+  assert.equal(createdDelays[0], 2);
+
+  // runWatchHeartbeat 等からの繰り返し呼び出しでは既存アラームをリセットしない
+  sandbox.patrolRuntime.circuitBreaker.probeAttempts = 1;
+  await sandbox.__fn();
+  await sandbox.__fn();
+  assert.equal(createCalls, 1, "existing alarm must not be overwritten on heartbeat retries");
+
+  // force: true（再プローブ失敗後）ならバックオフ付きで再予約される
+  await sandbox.__fn({ force: true });
+  assert.equal(createCalls, 2);
+  assert.equal(createdDelays[1], 3);
+
+  // 2) clearPatrolCircuitBreaker が clear の undefined 戻り値でも安全
+  assert.match(bg, /Promise\.resolve\(chrome\.alarms\?\.clear\?\.\(circuitBreakerProbeAlarm\)\)\.catch\(\(\) => \{\}\)/);
+
+  // 3) upsertSidebarCatalog の残留掃除が liveStatusByConv の pending/streaming を保護する
+  const sweepStart = bg.indexOf("if (!partialScan) {");
+  const sweepEnd = bg.indexOf("// Self-heal config.targets", sweepStart);
+  assert.ok(sweepStart > 0 && sweepEnd > sweepStart);
+  const sweepBlock = bg.slice(sweepStart, sweepEnd);
+  assert.match(sweepBlock, /const live = patrolRuntime\.liveStatusByConv\?\.\[cid\];/);
+  assert.match(sweepBlock, /const hasLiveSignal = live === "pending" \|\| live === "streaming";/);
+  assert.match(sweepBlock, /if \(hasLiveSignal\) continue;/);
+  assert.match(sweepBlock, /const nextClearedStatus = hasLiveSignal \? prev\.nativeStatus : "";/);
+
+  // 4) handleReportDecision で remainingPending > 0 のときは streaming に降格させず pending 維持
+  assert.match(
+    bg,
+    /if \(Number\.isFinite\(remainingCount\) && remainingCount > 0\)\s*\{[\s\S]*?liveState:\s*"pending"/,
+    "positive remainingPending must preserve pending (attention) status"
+  );
+  assert.match(
+    bg,
+    /typeof rawRemaining === "boolean"\s*\?\s*NaN\s*:\s*Number\(rawRemaining\)/,
+    "boolean remainingPending must not be coerced to 0 or 1"
+  );
 });

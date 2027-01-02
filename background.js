@@ -1535,8 +1535,12 @@ function isPatrolSlowStartActive(now = Date.now()) {
   return patrolRuntime.slowStartUntil > now;
 }
 
-async function scheduleCircuitBreakerProbeAlarm() {
+async function scheduleCircuitBreakerProbeAlarm({ force = false } = {}) {
   if (!chrome.alarms?.create) return;
+  if (!force) {
+    const existing = await Promise.resolve(chrome.alarms.get?.(circuitBreakerProbeAlarm)).catch(() => null);
+    if (existing) return;
+  }
   const attempts = Math.max(0, Number(patrolRuntime.circuitBreaker.probeAttempts) || 0);
   const delayInMinutes = Math.min(5, Math.max(2, 2 + attempts));
   try {
@@ -1547,7 +1551,7 @@ async function scheduleCircuitBreakerProbeAlarm() {
 async function runCircuitBreakerAutoProbe() {
   await ensurePatrolRuntimeHydrated();
   if (!patrolRuntime.circuitBreaker.blocked) {
-    await chrome.alarms?.clear?.(circuitBreakerProbeAlarm).catch(() => {});
+    await Promise.resolve(chrome.alarms?.clear?.(circuitBreakerProbeAlarm)).catch(() => {});
     return { skipped: true, blocked: false };
   }
   const probe = await probeGeminiBackendHealth(patrolRuntime.circuitBreaker.probeUrl, true);
@@ -1557,7 +1561,7 @@ async function runCircuitBreakerAutoProbe() {
   }
   patrolRuntime.circuitBreaker.probeAttempts = (patrolRuntime.circuitBreaker.probeAttempts || 0) + 1;
   schedulePersistPatrolRuntime();
-  await scheduleCircuitBreakerProbeAlarm();
+  await scheduleCircuitBreakerProbeAlarm({ force: true });
   return { ok: true, blocked: true, recovered: false, reason: probe.reason };
 }
 
@@ -1599,7 +1603,7 @@ function clearPatrolCircuitBreaker(source = "manual") {
   patrolRuntime.circuitBreaker.consecutiveRedirectFailures = 0;
   patrolRuntime.circuitBreaker.probeAttempts = 0;
   patrolRuntime.circuitBreaker.lastClearedAt = now;
-  void chrome.alarms?.clear?.(circuitBreakerProbeAlarm).catch?.(() => {});
+  void Promise.resolve(chrome.alarms?.clear?.(circuitBreakerProbeAlarm)).catch(() => {});
   schedulePersistPatrolRuntime();
   if (wasBlocked) {
     patrolRuntime.slowStartUntil = now + PATROL_BASE_TIMINGS.slowStartDurationMs;
@@ -3773,8 +3777,14 @@ async function handleReportDecision(message, senderTab) {
       if (conversationId) {
         resetConversationPatrolBackoff(conversationId);
         markConversationHotForPatrol(conversationId, false);
-        const remainingCount = Number(message.remainingPending ?? message.pendingCount);
-        if (Number.isFinite(remainingCount) && remainingCount === 0) {
+        const rawRemaining = message.remainingPending ?? message.pendingCount;
+        const remainingCount = rawRemaining === "" || rawRemaining === null || rawRemaining === undefined || typeof rawRemaining === "boolean"
+          ? NaN
+          : Number(rawRemaining);
+        if (Number.isFinite(remainingCount) && remainingCount > 0) {
+          // 残件がある場合は承認待ち (Tier1/attention) を維持し、streaming へ降格させない
+          void applyConversationLiveStatus({ id: conversationId, liveState: "pending", pendingCount: remainingCount, url, title }).catch(() => {});
+        } else if (Number.isFinite(remainingCount) && remainingCount === 0) {
           void applyConversationLiveStatus({ id: conversationId, liveState: "idle", url, title }).catch(() => {});
         } else if (decision.outcome === "click-accepted" && message.remainingPending !== true) {
           void applyConversationLiveStatus({ id: conversationId, liveState: "streaming", url, title }).catch(() => {});
@@ -4711,8 +4721,11 @@ function upsertSidebarCatalog(items, options = {}) {
           updated += 1;
           continue;
         }
+        const live = patrolRuntime.liveStatusByConv?.[cid];
+        const hasLiveSignal = live === "pending" || live === "streaming";
         if (preserveOrder) {
-          // 順序保持時は sidebarIndex / inLatestScan を壊さず、古い残留ステータスだけ解除する
+          // ライブ検知済みの pending/streaming は消去せず保護し、それ以外の残留ステータスだけ解除する
+          if (hasLiveSignal) continue;
           if (prev.nativeStatus || prev.isActiveDom) {
             map[cid] = {
               ...prev,
@@ -4721,15 +4734,18 @@ function upsertSidebarCatalog(items, options = {}) {
             };
             updated += 1;
           }
-        } else if (prev.inLatestScan !== false || prev.sidebarIndex !== null || prev.nativeStatus || prev.isActiveDom) {
-          map[cid] = {
-            ...prev,
-            inLatestScan: false,
-            sidebarIndex: null,
-            nativeStatus: "",
-            isActiveDom: false
-          };
-          updated += 1;
+        } else {
+          const nextClearedStatus = hasLiveSignal ? prev.nativeStatus : "";
+          if (prev.inLatestScan !== false || prev.sidebarIndex !== null || prev.nativeStatus !== nextClearedStatus || prev.isActiveDom) {
+            map[cid] = {
+              ...prev,
+              inLatestScan: false,
+              sidebarIndex: null,
+              nativeStatus: nextClearedStatus,
+              isActiveDom: false
+            };
+            updated += 1;
+          }
         }
       }
     }
