@@ -4071,6 +4071,15 @@ function normalizeTagName(raw) {
   return raw.trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase().slice(0, 24);
 }
 
+function normalizeCanonicalConvId(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const extracted = extractConversationId(trimmed) || trimmed;
+  const stripped = extracted.replace(/^c_(?=[0-9a-f]{12,32}$)/i, "");
+  return /^[0-9a-f]{12,32}$/i.test(stripped) ? stripped.toLowerCase() : stripped;
+}
+
 function normalizeTaskTaxonomyEntry(raw) {
   if (!raw || typeof raw !== "object") {
     return {
@@ -4079,6 +4088,9 @@ function normalizeTaskTaxonomyEntry(raw) {
       archivedAt: null,
       archivedTitle: "",
       archivedUrl: "",
+      archivedNativeStatus: "",
+      manualArchive: false,
+      autoUnarchiveOnSchedule: false,
       category: "auto",
       tags: [],
       projectId: null
@@ -4097,12 +4109,18 @@ function normalizeTaskTaxonomyEntry(raw) {
   const archivedUrl = typeof raw.archivedUrl === "string" && isGeminiOriginUrl(raw.archivedUrl)
     ? raw.archivedUrl.slice(0, 320)
     : "";
+  const archivedNativeStatus = archived ? normalizeNativeStatus(raw.archivedNativeStatus) : "";
+  const manualArchive = archived ? raw.manualArchive !== false : false;
+  const autoUnarchiveOnSchedule = archived ? raw.autoUnarchiveOnSchedule === true : false;
   return {
     pinned: raw.pinned === true,
     archived,
     archivedAt,
     archivedTitle,
     archivedUrl,
+    archivedNativeStatus,
+    manualArchive,
+    autoUnarchiveOnSchedule,
     category: (typeof raw.category === "string" && raw.category.trim()) ? (validTaskCategories.has(raw.category.trim()) ? raw.category.trim() : raw.category.trim().slice(0, 24)) : "auto",
     tags,
     projectId: normalizeProjectIdRef(raw.projectId)
@@ -4176,6 +4194,162 @@ async function syncProjectDefaultModesInStorage({ notifyEnvironment = true } = {
     await syncWatchedEnvironment(config).catch(() => {});
   }
   return reconciled;
+}
+
+let taskTaxonomyMutationQueue = Promise.resolve();
+
+// 全 taskTaxonomyKey 更新を直列化するキュー（ロック階層最下位：内部から他キューを絶対に呼ばない）
+function enqueueTaskTaxonomyMutation(mutator) {
+  const run = async () => {
+    const taxonomy = await getTaskTaxonomy();
+    const outcome = await mutator(taxonomy);
+    if (outcome && outcome.persist === false) {
+      return { ...outcome, taxonomy, persisted: false };
+    }
+    const normalized = {};
+    for (const [cid, entry] of Object.entries(taxonomy)) {
+      if (typeof cid !== "string" || !cid) continue;
+      normalized[cid] = normalizeTaskTaxonomyEntry(entry);
+    }
+    await chrome.storage.local.set({ [taskTaxonomyKey]: normalized });
+    return { ...(outcome && typeof outcome === "object" ? outcome : {}), taxonomy: normalized, persisted: true };
+  };
+  const next = taskTaxonomyMutationQueue.then(run, run);
+  taskTaxonomyMutationQueue = next.catch(() => {});
+  return next;
+}
+
+function collectArchivedIdsFromTaxonomy(taxonomyMap) {
+  const out = [];
+  if (!taxonomyMap || typeof taxonomyMap !== "object") return out;
+  for (const [cid, entry] of Object.entries(taxonomyMap)) {
+    if (entry?.archived === true) out.push(cid);
+  }
+  return out;
+}
+
+async function applyConversationsArchivedState(cids, desiredArchived, { singleTitle = "", singleUrl = "" } = {}) {
+  const now = Date.now();
+  return enqueueAutoApprovalConfigMutation(async () => {
+    const [freshConfig, catalogData] = await Promise.all([
+      getAutoApprovalConfig(),
+      chrome.storage.local.get(sidebarCatalogKey)
+    ]);
+    const catalogRaw = catalogData[sidebarCatalogKey] && typeof catalogData[sidebarCatalogKey] === "object"
+      ? catalogData[sidebarCatalogKey]
+      : {};
+    let cfgChanged = false;
+    let wChanged = false;
+
+    const { taxonomy: updatedTax } = await enqueueTaskTaxonomyMutation((taxMap) => {
+      for (const cid of cids) {
+        const current = taxMap[cid] ?? {};
+        const catEntry = catalogRaw[cid];
+        const targetIdx = freshConfig.targets.findIndex((t) => t.id === cid);
+        const targetEntry = targetIdx >= 0 ? freshConfig.targets[targetIdx] : null;
+        const resolvedTitle = cleanGeminiTitle(
+          singleTitle ||
+          catEntry?.title ||
+          targetEntry?.title ||
+          current.archivedTitle ||
+          ""
+        );
+        const resolvedUrl = normalizeTargetUrl(
+          singleUrl ||
+          catEntry?.url ||
+          targetEntry?.url ||
+          current.archivedUrl ||
+          "",
+          cid
+        );
+
+        taxMap[cid] = normalizeTaskTaxonomyEntry({
+          ...current,
+          archived: desiredArchived,
+          archivedAt: desiredArchived ? now : null,
+          archivedTitle: resolvedTitle || current.archivedTitle || "",
+          archivedUrl: resolvedUrl,
+          archivedNativeStatus: desiredArchived ? normalizeNativeStatus(catEntry?.nativeStatus) : "",
+          manualArchive: desiredArchived,
+          autoUnarchiveOnSchedule: false
+        });
+
+        if (desiredArchived) {
+          if (targetIdx >= 0 && (freshConfig.targets[targetIdx].mode !== "review" || freshConfig.targets[targetIdx].watching === true)) {
+            const wasWatching = freshConfig.targets[targetIdx].watching === true;
+            freshConfig.targets[targetIdx] = {
+              ...freshConfig.targets[targetIdx],
+              mode: "review",
+              watching: false
+            };
+            cfgChanged = true;
+            if (wasWatching) wChanged = true;
+          }
+          delete patrolRuntime.hotUntilByConv[cid];
+          if (Array.isArray(patrolRuntime.priorityQueue)) {
+            patrolRuntime.priorityQueue = patrolRuntime.priorityQueue.filter((x) => x !== cid);
+          }
+          clearLiveStatus(cid);
+        }
+      }
+      return { persist: true };
+    });
+
+    if (cfgChanged) {
+      hotAutoApprovalConfigCache = freshConfig;
+      hotAutoApprovalConfigAt = Date.now();
+      await chrome.storage.local.set({ [autoApprovalConfigKey]: freshConfig });
+    }
+    return { taxonomy: updatedTax, config: freshConfig, watchedChanged: wChanged };
+  });
+}
+
+async function broadcastArchivedIdsToTabs(taxonomyMap) {
+  const archivedIds = collectArchivedIdsFromTaxonomy(taxonomyMap);
+  const tabs = await queryGeminiOriginTabs().catch(() => []);
+  await Promise.all(
+    tabs
+      .filter((t) => t?.id !== undefined)
+      .map((t) => chrome.tabs.sendMessage(t.id, {
+        source: "gemini-auto-approval",
+        type: "sync-archived-ids",
+        archivedIds
+      }).catch(() => {}))
+  );
+  return archivedIds;
+}
+
+async function getStoredActiveScheduleConversationIds() {
+  try {
+    const data = await chrome.storage.local.get(DASHBOARD_SYNC_STORAGE_KEY);
+    const stored = data?.[DASHBOARD_SYNC_STORAGE_KEY];
+    if (!stored || typeof stored !== "object" || !stored.data || stored.lastSyncSource === "initial_seed") {
+      return new Set();
+    }
+    const spark = stored.data.spark_snapshot;
+    const rawSchedules = Array.isArray(spark?.schedules)
+      ? spark.schedules
+      : (Array.isArray(stored.data.schedules) ? stored.data.schedules : []);
+    const defaultScheduleIds = new Set(
+      (DASHBOARD_DEFAULT_DATA?.spark_snapshot?.schedules || [])
+        .map((s) => normalizeCanonicalConvId(s?.channel_conversation_id || ""))
+        .filter(Boolean)
+    );
+    const inactiveStatuses = new Set(["STATUS_PAUSED", "STATUS_DISABLED", "STATUS_INACTIVE", "STATUS_COMPLETED", "STATUS_DELETED"]);
+    const out = new Set();
+    for (const s of rawSchedules) {
+      if (!s || typeof s !== "object") continue;
+      const st = typeof s.status === "string" ? s.status.trim().toUpperCase() : "";
+      if (st && inactiveStatuses.has(st)) continue;
+      const cid = normalizeCanonicalConvId(s.channel_conversation_id || "");
+      if (!cid) continue;
+      if (stored.lastSyncSource === "saved" && defaultScheduleIds.has(cid)) continue;
+      out.add(cid);
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
 }
 
 async function getTaskTaxonomy() {
@@ -4456,8 +4630,6 @@ async function markConversationsDeleted(cids, options = {}) {
     const keys = [
       deletedConversationsKey,
       sidebarCatalogKey,
-      autoApprovalConfigKey,
-      taskTaxonomyKey,
       conversationBodiesKey,
       conversationResourcesKey
     ];
@@ -4474,15 +4646,10 @@ async function markConversationsDeleted(cids, options = {}) {
     const resourcesMap = data[conversationResourcesKey] && typeof data[conversationResourcesKey] === "object"
       ? { ...data[conversationResourcesKey] }
       : {};
-    const taxonomyMap = data[taskTaxonomyKey] && typeof data[taskTaxonomyKey] === "object"
-      ? { ...data[taskTaxonomyKey] }
-      : {};
-    const config = normalizeAutoApprovalConfig(data[autoApprovalConfigKey]);
 
     let catalogChanged = false;
     let bodiesChanged = false;
     let resourcesChanged = false;
-    let taxonomyChanged = false;
     let configChanged = false;
     let watchedChanged = false;
 
@@ -4500,12 +4667,12 @@ async function markConversationsDeleted(cids, options = {}) {
         delete resourcesMap[id];
         resourcesChanged = true;
       }
-      if (taxonomyMap[id]?.archived) {
-        taxonomyMap[id] = { ...taxonomyMap[id], archived: false, archivedAt: null };
-        taxonomyChanged = true;
-      }
       delete patrolRuntime.hotUntilByConv[id];
       delete patrolRuntime.visitedAtByConv[id];
+      if (Array.isArray(patrolRuntime.priorityQueue)) {
+        patrolRuntime.priorityQueue = patrolRuntime.priorityQueue.filter((x) => x !== id);
+      }
+      clearLiveStatus(id);
     }
 
     const trimmedDeleted = Object.entries(deletedMap)
@@ -4518,9 +4685,25 @@ async function markConversationsDeleted(cids, options = {}) {
     if (catalogChanged) updates[sidebarCatalogKey] = catalogMap;
     if (bodiesChanged) updates[conversationBodiesKey] = bodiesMap;
     if (resourcesChanged) updates[conversationResourcesKey] = resourcesMap;
-    if (taxonomyChanged) updates[taskTaxonomyKey] = taxonomyMap;
 
     await chrome.storage.local.set(updates);
+    const taxResult = await enqueueTaskTaxonomyMutation((taxMap) => {
+      let changed = false;
+      for (const id of validIds) {
+        if (taxMap[id]?.archived) {
+          taxMap[id] = {
+            ...taxMap[id],
+            archived: false,
+            archivedAt: null,
+            archivedNativeStatus: "",
+            manualArchive: false,
+            autoUnarchiveOnSchedule: false
+          };
+          changed = true;
+        }
+      }
+      return { persist: changed };
+    });
     const mutated = await mutateAutoApprovalConfig((freshCfg) => {
       const beforeLen = freshCfg.targets.length;
       const removedWatched = freshCfg.targets.some((t) => validIds.includes(t.id) && t.watching === true);
@@ -4532,7 +4715,13 @@ async function markConversationsDeleted(cids, options = {}) {
     });
     configChanged = Boolean(mutated.configChanged);
     watchedChanged = Boolean(mutated.watchedChanged);
-    return { config: mutated.config, configChanged, watchedChanged };
+    return {
+      config: mutated.config,
+      configChanged,
+      watchedChanged,
+      taxonomyChanged: taxResult.persisted,
+      taxonomy: taxResult.taxonomy
+    };
   });
 
   try {
@@ -4553,6 +4742,9 @@ async function markConversationsDeleted(cids, options = {}) {
 
   if (result.configChanged || result.watchedChanged) {
     await syncWatchedEnvironment(result.config).catch(() => {});
+  }
+  if (result.taxonomyChanged) {
+    void broadcastArchivedIdsToTabs(result.taxonomy);
   }
 
   await recordIngestAndNotify("conversation_deleted", {
@@ -4617,12 +4809,15 @@ function upsertSidebarCatalog(items, options = {}) {
     lastActiveTabSidebarSyncAt = Math.max(lastActiveTabSidebarSyncAt, observedAt);
   }
   return enqueueSidebarCatalogOp(async () => {
-    const data = await chrome.storage.local.get([
-      sidebarCatalogKey,
-      deletedConversationsKey,
-      notebookConversationsKey,
-      taskTaxonomyKey,
-      autoApprovalConfigKey
+    const [data, taxonomyMap, activeScheduleConvIds] = await Promise.all([
+      chrome.storage.local.get([
+        sidebarCatalogKey,
+        deletedConversationsKey,
+        notebookConversationsKey,
+        autoApprovalConfigKey
+      ]),
+      getTaskTaxonomy(),
+      getStoredActiveScheduleConversationIds()
     ]);
     const raw = data[sidebarCatalogKey];
     const deletedMap = data[deletedConversationsKey] && typeof data[deletedConversationsKey] === "object"
@@ -4631,15 +4826,13 @@ function upsertSidebarCatalog(items, options = {}) {
     const notebookMap = data[notebookConversationsKey] && typeof data[notebookConversationsKey] === "object"
       ? { ...data[notebookConversationsKey] }
       : {};
-    const taxonomyMap = data[taskTaxonomyKey] && typeof data[taskTaxonomyKey] === "object"
-      ? { ...data[taskTaxonomyKey] }
-      : {};
     const map = raw && typeof raw === "object" ? { ...raw } : {};
     const now = observedAt;
     const freshIds = new Set();
     const revivedDeletedIds = new Set();
     const revivedNotebookIds = new Set();
     const revivedArchivedIds = new Set();
+    const revivedArchivedMeta = new Map();
     const normalizedForIdb = [];
     let updated = 0;
 
@@ -4729,14 +4922,17 @@ function upsertSidebarCatalog(items, options = {}) {
         const tax = taxonomyMap[id];
         if (tax?.archived === true) {
           const archAt = Number(tax.archivedAt) || 0;
-          if (archAt <= 0 || (now - archAt) >= RECENT_MANUAL_ARCHIVE_GRACE_MS) {
-            taxonomyMap[id] = {
-              ...tax,
-              archived: false,
-              archivedAt: null,
-              archivedTitle: title || tax.archivedTitle || ""
-            };
+          const prevArchivedStatus = normalizeNativeStatus(tax.archivedNativeStatus);
+          const normalizedId = normalizeCanonicalConvId(id);
+          const isEligibleScheduled = tax.autoUnarchiveOnSchedule === true ||
+            (tax.manualArchive === false && activeScheduleConvIds.has(normalizedId));
+          const transitionedToActive = prevArchivedStatus === "" && (nextStatus === "attention" || nextStatus === "running");
+          if (isEligibleScheduled && archAt > 0 && (now - archAt) >= RECENT_MANUAL_ARCHIVE_GRACE_MS && transitionedToActive) {
             revivedArchivedIds.add(id);
+            revivedArchivedMeta.set(id, {
+              expectedArchivedAt: archAt,
+              title: title || tax.archivedTitle || ""
+            });
           }
         }
       }
@@ -4846,19 +5042,52 @@ function upsertSidebarCatalog(items, options = {}) {
         }
         return { persist: changed };
       });
-      let taxonomyHealed = revivedArchivedIds.size > 0;
+      const titlePatchMap = new Map();
       for (const cid of freshIds) {
         const tax = taxonomyMap[cid];
         const entry = map[cid];
         if (tax && entry?.title && isPlaceholderConversationTitle(tax.archivedTitle)) {
-          taxonomyMap[cid] = { ...tax, archivedTitle: entry.title };
-          taxonomyHealed = true;
+          titlePatchMap.set(cid, entry.title);
         }
       }
-      if (taxonomyHealed) {
-        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomyMap });
-        for (const cid of revivedArchivedIds) {
-          void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomyMap[cid] }, { conversationId: cid });
+      if (revivedArchivedIds.size > 0 || titlePatchMap.size > 0) {
+        const taxOutcome = await enqueueTaskTaxonomyMutation((latestTax) => {
+          const actuallyRevived = [];
+          let changed = false;
+          for (const cid of revivedArchivedIds) {
+            const cur = latestTax[cid];
+            const meta = revivedArchivedMeta.get(cid);
+            if (!cur || cur.archived !== true || !meta) continue;
+            if ((Number(cur.archivedAt) || 0) !== meta.expectedArchivedAt) continue;
+            const prevArchivedStatus = normalizeNativeStatus(cur.archivedNativeStatus);
+            const isEligibleScheduled = cur.autoUnarchiveOnSchedule === true ||
+              (cur.manualArchive === false && activeScheduleConvIds.has(normalizeCanonicalConvId(cid)));
+            if (!isEligibleScheduled || prevArchivedStatus !== "") continue;
+            latestTax[cid] = {
+              ...cur,
+              archived: false,
+              archivedAt: null,
+              archivedNativeStatus: "",
+              manualArchive: false,
+              autoUnarchiveOnSchedule: false,
+              archivedTitle: meta.title || cur.archivedTitle || ""
+            };
+            actuallyRevived.push(cid);
+            changed = true;
+          }
+          for (const [cid, freshTitle] of titlePatchMap.entries()) {
+            const cur = latestTax[cid];
+            if (!cur || !isPlaceholderConversationTitle(cur.archivedTitle)) continue;
+            latestTax[cid] = { ...cur, archivedTitle: freshTitle };
+            changed = true;
+          }
+          return { persist: changed, actuallyRevived };
+        });
+        if (Array.isArray(taxOutcome.actuallyRevived) && taxOutcome.actuallyRevived.length > 0) {
+          for (const cid of taxOutcome.actuallyRevived) {
+            void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxOutcome.taxonomy[cid] }, { conversationId: cid });
+          }
+          void broadcastArchivedIdsToTabs(taxOutcome.taxonomy);
         }
       }
     }
@@ -4912,7 +5141,7 @@ function upsertSidebarCatalog(items, options = {}) {
         let hasUrgent = false;
         let hasRunning = false;
         for (const entry of normalizedForIdb) {
-          if (!watchedSet.has(entry.id)) continue;
+          if (!watchedSet.has(entry.id) || taxonomyMap[entry.id]?.archived === true) continue;
           if (entry.nativeStatus === "attention") {
             resetConversationPatrolBackoff(entry.id);
             const elapsed = Date.now() - (patrolRuntime.visitedAtByConv[entry.id] || 0);
@@ -5051,16 +5280,22 @@ async function applyConversationLiveStatus({ id, liveState, pendingCount = 0, ur
   if (normalizedLive === "pending") {
     const cfg = await getFastAutoApprovalConfig().catch(() => null);
     if (cfg && isTargetWatching(cfg, cid)) {
-      resetConversationPatrolBackoff(cid);
-      markConversationHotForPatrol(cid, true);
-      if (!cfg.masterPaused && cfg.watchStrategy !== "multi-tab" && !patrolRuntime.circuitBreaker.blocked) {
-        schedulePatrolTick(200);
+      const tax = await getTaskTaxonomy().catch(() => ({}));
+      if (tax[cid]?.archived !== true) {
+        resetConversationPatrolBackoff(cid);
+        markConversationHotForPatrol(cid, true);
+        if (!cfg.masterPaused && cfg.watchStrategy !== "multi-tab" && !patrolRuntime.circuitBreaker.blocked) {
+          schedulePatrolTick(200);
+        }
       }
     }
   } else if (normalizedLive === "streaming") {
     const cfg = await getFastAutoApprovalConfig().catch(() => null);
     if (cfg && isTargetWatching(cfg, cid)) {
-      markConversationHotForPatrol(cid, false);
+      const tax = await getTaskTaxonomy().catch(() => ({}));
+      if (tax[cid]?.archived !== true) {
+        markConversationHotForPatrol(cid, false);
+      }
     }
   }
 
@@ -6220,13 +6455,31 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (message.type === "update-task-taxonomy") {
         const cid = extractConversationId(message.id || "");
         if (!cid) throw new Error("会話 ID が不正です。");
-        const taxonomy = await getTaskTaxonomy();
-        const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
         const patch = message.patch && typeof message.patch === "object" ? message.patch : {};
-        taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, ...patch });
-        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        const hasExplicitArchived = Object.prototype.hasOwnProperty.call(patch, "archived");
+        const { taxonomy } = await enqueueTaskTaxonomyMutation((taxMap) => {
+          const current = taxMap[cid] ?? { pinned: false, category: "auto", tags: [] };
+          const nextEntry = hasExplicitArchived
+            ? { ...current, ...patch }
+            : {
+              ...current,
+              ...patch,
+              archived: current.archived === true,
+              archivedAt: current.archivedAt ?? null,
+              archivedTitle: current.archivedTitle || "",
+              archivedUrl: current.archivedUrl || "",
+              archivedNativeStatus: current.archivedNativeStatus || "",
+              manualArchive: current.manualArchive === true,
+              autoUnarchiveOnSchedule: current.autoUnarchiveOnSchedule === true
+            };
+          taxMap[cid] = normalizeTaskTaxonomyEntry(nextEntry);
+          return { persist: true };
+        });
         await syncProjectDefaultModesInStorage().catch(() => {});
         void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
+        if (hasExplicitArchived) {
+          void broadcastArchivedIdsToTabs(taxonomy);
+        }
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-conversation-archived") {
@@ -6234,67 +6487,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const cids = Array.from(new Set(rawIds.map((x) => extractConversationId(x)).filter(Boolean)));
         if (cids.length === 0) throw new Error("会話 ID が不正です。");
         const desiredArchived = message.archived === true;
-        const now = Date.now();
-        const { taxonomy, config, watchedChanged } = await enqueueAutoApprovalConfigMutation(async () => {
-          const [taxMap, freshConfig, catalogData] = await Promise.all([
-            getTaskTaxonomy(),
-            getAutoApprovalConfig(),
-            chrome.storage.local.get(sidebarCatalogKey)
-          ]);
-          const catalogRaw = catalogData[sidebarCatalogKey] && typeof catalogData[sidebarCatalogKey] === "object"
-            ? catalogData[sidebarCatalogKey]
-            : {};
-          let cfgChanged = false;
-          let wChanged = false;
-
-          for (const cid of cids) {
-            const current = taxMap[cid] ?? {};
-            const catEntry = catalogRaw[cid];
-            const targetIdx = freshConfig.targets.findIndex((t) => t.id === cid);
-            const targetEntry = targetIdx >= 0 ? freshConfig.targets[targetIdx] : null;
-            const resolvedTitle = cleanGeminiTitle(
-              (cids.length === 1 ? message.title : "") ||
-              catEntry?.title ||
-              targetEntry?.title ||
-              current.archivedTitle ||
-              ""
-            );
-            const resolvedUrl = normalizeTargetUrl(
-              (cids.length === 1 ? message.url : "") ||
-              catEntry?.url ||
-              targetEntry?.url ||
-              current.archivedUrl ||
-              "",
-              cid
-            );
-
-            taxMap[cid] = normalizeTaskTaxonomyEntry({
-              ...current,
-              archived: desiredArchived,
-              archivedAt: desiredArchived ? now : null,
-              archivedTitle: resolvedTitle || current.archivedTitle || "",
-              archivedUrl: resolvedUrl
-            });
-
-            if (desiredArchived && targetIdx >= 0 && freshConfig.targets[targetIdx].watching === true) {
-              freshConfig.targets[targetIdx] = {
-                ...freshConfig.targets[targetIdx],
-                mode: "review",
-                watching: false
-              };
-              delete patrolRuntime.hotUntilByConv[cid];
-              cfgChanged = true;
-              wChanged = true;
-            }
-          }
-
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxMap });
-          if (cfgChanged) {
-            hotAutoApprovalConfigCache = freshConfig;
-            hotAutoApprovalConfigAt = Date.now();
-            await chrome.storage.local.set({ [autoApprovalConfigKey]: freshConfig });
-          }
-          return { taxonomy: taxMap, config: freshConfig, watchedChanged: wChanged };
+        const { taxonomy, config, watchedChanged } = await applyConversationsArchivedState(cids, desiredArchived, {
+          singleTitle: cids.length === 1 ? message.title : "",
+          singleUrl: cids.length === 1 ? message.url : ""
         });
 
         await clearDeletedConversationTombstones(cids);
@@ -6303,6 +6498,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (watchedChanged && !reconciled?.changed) {
           await syncWatchedEnvironment(config).catch(() => {});
         }
+        await broadcastArchivedIdsToTabs(taxonomy);
         for (const cid of cids) {
           void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
         }
@@ -6342,16 +6538,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           }
         });
         if (message.wasArchived === true) {
-          const taxonomy = await getTaskTaxonomy();
-          taxonomy[cid] = normalizeTaskTaxonomyEntry({
-            ...(taxonomy[cid] || {}),
-            archived: true,
-            archivedAt: Date.now(),
-            archivedTitle: title,
-            archivedUrl: url
+          const { taxonomy } = await enqueueTaskTaxonomyMutation((taxMap) => {
+            taxMap[cid] = normalizeTaskTaxonomyEntry({
+              ...(taxMap[cid] || {}),
+              archived: true, archivedAt: Date.now(), archivedTitle: title, archivedUrl: url,
+              archivedNativeStatus: "", manualArchive: true, autoUnarchiveOnSchedule: false
+            });
+            return { persist: true };
           });
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
           void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
+          void broadcastArchivedIdsToTabs(taxonomy);
         }
         await syncProjectDefaultModesInStorage().catch(() => {});
         return await autoApprovalPanelState(stateOpts);
@@ -6403,10 +6599,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           (officialRes.reason === "not-found-in-sidebar" || officialRes.reason === "no-gemini-tab");
 
         if (officialRes.syncedOfficial || canApplyLocalFallback) {
-          const taxonomy = await getTaskTaxonomy();
-          const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
-          taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, pinned: desiredPinned });
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+          const { taxonomy } = await enqueueTaskTaxonomyMutation((taxMap) => {
+            const current = taxMap[cid] ?? { pinned: false, category: "auto", tags: [] };
+            taxMap[cid] = normalizeTaskTaxonomyEntry({ ...current, pinned: desiredPinned });
+            return { persist: true };
+          });
           void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
         }
 
@@ -6491,17 +6688,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           const nextProjects = projects.filter((p) => p.id !== targetId);
           await saveProjects(nextProjects);
         });
-        const taxonomy = await getTaskTaxonomy();
-        let taxChanged = false;
-        for (const [cid, entry] of Object.entries(taxonomy)) {
-          if (entry.projectId === targetId) {
-            taxonomy[cid] = { ...entry, projectId: null };
-            taxChanged = true;
+        await enqueueTaskTaxonomyMutation((taxMap) => {
+          let taxChanged = false;
+          for (const [cid, entry] of Object.entries(taxMap)) {
+            if (entry.projectId === targetId) {
+              taxMap[cid] = { ...entry, projectId: null };
+              taxChanged = true;
+            }
           }
-        }
-        if (taxChanged) {
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
-        }
+          return { persist: taxChanged };
+        });
         await syncProjectDefaultModesInStorage().catch(() => {});
         const prefs = await getWatchViewPrefs();
         if (prefs.selectedProjectId === targetId) {
@@ -6514,18 +6710,19 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (assignments.length === 0) return await autoApprovalPanelState(stateOpts);
         const projects = await getProjects();
         const validProjectIds = new Set(projects.map((p) => p.id));
-        const taxonomy = await getTaskTaxonomy();
-        let updatedCount = 0;
-        for (const item of assignments) {
-          const cid = extractConversationId(item?.id || "");
-          const pid = normalizeProjectIdRef(item?.projectId);
-          if (!cid || (pid && !validProjectIds.has(pid))) continue;
-          const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [], projectId: null };
-          taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, projectId: pid });
-          updatedCount += 1;
-        }
+        const { updatedCount } = await enqueueTaskTaxonomyMutation((taxMap) => {
+          let count = 0;
+          for (const item of assignments) {
+            const cid = extractConversationId(item?.id || "");
+            const pid = normalizeProjectIdRef(item?.projectId);
+            if (!cid || (pid && !validProjectIds.has(pid))) continue;
+            const current = taxMap[cid] ?? { pinned: false, category: "auto", tags: [], projectId: null };
+            taxMap[cid] = normalizeTaskTaxonomyEntry({ ...current, projectId: pid });
+            count += 1;
+          }
+          return { persist: count > 0, updatedCount: count };
+        });
         if (updatedCount > 0) {
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
           await syncProjectDefaultModesInStorage().catch(() => {});
           broadcastRealtimeSync("taxonomy_sync", { bulkCount: updatedCount });
         }

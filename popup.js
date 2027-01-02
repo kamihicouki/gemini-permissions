@@ -2973,7 +2973,25 @@ function pickBestConversationTitle(id, ...candidates) {
   return id ? `会話 ${String(id).slice(0, 8)}` : "会話";
 }
 
+const PENDING_ARCHIVE_TTL_MS = 4000;
+const pendingArchiveOps = new Map();
+let pendingArchiveSeq = 0;
+
+function getActivePendingArchiveOp(convId, now = Date.now()) {
+  if (!convId || !pendingArchiveOps.has(convId)) return null;
+  const op = pendingArchiveOps.get(convId);
+  if (!op || op.expiresAt <= now) {
+    pendingArchiveOps.delete(convId);
+    return null;
+  }
+  return op;
+}
+
 function buildMergedConversations(payload) {
+  const now = Date.now();
+  for (const [cid, op] of pendingArchiveOps.entries()) {
+    if (!op || op.expiresAt <= now) pendingArchiveOps.delete(cid);
+  }
   const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [], projects = [], deletedConversations = {}, notebookConversations = {} } = payload;
   const deletedSet = new Set(Object.keys(deletedConversations || {}));
   const notebookSet = new Set(Object.keys(notebookConversations || {}));
@@ -3049,8 +3067,11 @@ function buildMergedConversations(payload) {
     const nativePinned = sidebarEntry?.nativePinned === true;
     const localPinned = tax.pinned === true;
     const effectivePinned = inOfficialSidebar ? nativePinned : (localPinned || nativePinned);
-    const archived = tax.archived === true;
-    const archivedAt = archived && Number.isFinite(tax.archivedAt) ? tax.archivedAt : 0;
+    const pendingArch = getActivePendingArchiveOp(base.id, now);
+    const archived = pendingArch ? pendingArch.archived : (tax.archived === true);
+    const archivedAt = archived
+      ? (pendingArch ? pendingArch.archivedAt : (Number.isFinite(tax.archivedAt) ? tax.archivedAt : 0))
+      : 0;
     return {
       ...base,
       title: resolvedTitle,
@@ -3170,6 +3191,27 @@ function buildMergedConversations(payload) {
       grouped: false,
       autoDiscardable: true,
       addedAt: tax.archivedAt || 0,
+      fromArchivedTaxonomy: true,
+      approvedCount: countMap.get(cid) ?? 0,
+      recentHistory: recentMap.get(cid) ?? []
+    }));
+  }
+  for (const [cid, op] of pendingArchiveOps.entries()) {
+    if (!cid || seen.has(cid) || isHiddenConv(cid) || op?.archived !== true) continue;
+    seen.add(cid);
+    const titleFallback = op.title || `会話 ${cid.slice(0, 8)}`;
+    const urlFallback = op.url || `https://gemini.google.com/app/${cid}`;
+    merged.push(decorate({
+      id: cid,
+      url: urlFallback,
+      title: titleFallback,
+      mode: "review",
+      watching: false,
+      openInTab: false,
+      tabId: null,
+      grouped: false,
+      autoDiscardable: true,
+      addedAt: op.archivedAt || 0,
       fromArchivedTaxonomy: true,
       approvedCount: countMap.get(cid) ?? 0,
       recentHistory: recentMap.get(cid) ?? []
@@ -3307,33 +3349,64 @@ function truncateForFeedback(title, max = 22) {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
+async function commitConversationArchive(conv, desiredArchived) {
+  if (!conv?.id) return null;
+  const targetArchived = desiredArchived === true;
+  const now = Date.now();
+  const opSeq = ++pendingArchiveSeq;
+  pendingArchiveOps.set(conv.id, {
+    archived: targetArchived,
+    archivedAt: targetArchived ? now : 0,
+    title: conv.title || "",
+    url: conv.url || "",
+    expiresAt: now + PENDING_ARCHIVE_TTL_MS,
+    seq: opSeq
+  });
+  if (targetArchived && projectUiState.selectedDetailConvId === conv.id && !uiState.lastPayload?.watchViewPrefs?.showArchived) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  if (!targetArchived && projectUiState.selectedDetailConvId === conv.id && uiState.lastPayload?.watchViewPrefs?.showArchived) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  if (uiState.lastPayload) {
+    renderAutoApproval(uiState.lastPayload);
+  }
+  let nextPayload;
+  try {
+    nextPayload = await autoApprovalAction("set-conversation-archived", {
+      id: conv.id,
+      title: conv.title || "",
+      url: conv.url || "",
+      archived: targetArchived
+    });
+  } catch (err) {
+    const cur = pendingArchiveOps.get(conv.id);
+    if (cur && cur.seq === opSeq) {
+      pendingArchiveOps.delete(conv.id);
+      if (uiState.lastPayload) {
+        renderAutoApproval(uiState.lastPayload);
+      }
+    }
+    throw err;
+  }
+  const cur = pendingArchiveOps.get(conv.id);
+  if (cur && cur.seq === opSeq) {
+    pendingArchiveOps.delete(conv.id);
+  }
+  renderAutoApproval(nextPayload);
+  return nextPayload;
+}
+
 async function toggleConversationArchive(conv, desiredArchived) {
   if (!conv?.id) return;
   hideRichTooltip();
-  if (desiredArchived && projectUiState.selectedDetailConvId === conv.id && !uiState.lastPayload?.watchViewPrefs?.showArchived) {
-    projectUiState.selectedDetailConvId = "";
-  }
-  if (!desiredArchived && projectUiState.selectedDetailConvId === conv.id && uiState.lastPayload?.watchViewPrefs?.showArchived) {
-    projectUiState.selectedDetailConvId = "";
-  }
-  const nextPayload = await autoApprovalAction("set-conversation-archived", {
-    id: conv.id,
-    title: conv.title || "",
-    url: conv.url || "",
-    archived: desiredArchived
-  });
-  renderAutoApproval(nextPayload);
+  const targetArchived = desiredArchived === true;
+  await commitConversationArchive(conv, targetArchived);
   const shortTitle = truncateForFeedback(conv.title);
   showUndoableFeedback(
-    desiredArchived ? `「${shortTitle}」をアーカイブしました` : `「${shortTitle}」を通常一覧に戻しました`,
+    targetArchived ? `「${shortTitle}」をアーカイブしました` : `「${shortTitle}」を通常一覧に戻しました`,
     async () => {
-      const reverted = await autoApprovalAction("set-conversation-archived", {
-        id: conv.id,
-        title: conv.title || "",
-        url: conv.url || "",
-        archived: !desiredArchived
-      });
-      renderAutoApproval(reverted);
+      await commitConversationArchive(conv, !targetArchived);
     }
   );
 }
