@@ -1,24 +1,34 @@
 (() => {
   const bridgeKey = "__geminiPermissionsPageBridge";
-  const coreBridgeVersion = 2;
+  const coreBridgeVersion = 3;
+  const coreDelegateKey = "__geminiPermissionsCoreDelegate";
   const spaBridgeKey = "__geminiPermissionsSpaNavBridge";
+  // background.js と既存テスト (smooth-loop.test.mjs) が data-gg-spa-bridge="3" を参照しているため
+  // メジャーバージョン 3 を維持し、spaBridgeRevision で旧タブのクリーン dispose & ホットスワップを行う
   const spaBridgeVersion = 3;
+  const spaBridgeRevision = 1;
   const spaNavChannel = "gemini-permissions:spa-nav";
 
-  // 0. Idempotent 3-Tier MAIN-World SPA Router Bridge + Live Structure Telemetry (v4.19.2)
-  if (!globalThis[spaBridgeKey] || globalThis[spaBridgeKey].version !== spaBridgeVersion) {
+  // 0. Idempotent 3-Tier MAIN-World SPA Router Bridge + Live Structure Telemetry (v4.19.2+ / hot-swap rev 1)
+  if (
+    !globalThis[spaBridgeKey] ||
+    globalThis[spaBridgeKey].version !== spaBridgeVersion ||
+    globalThis[spaBridgeKey].revision !== spaBridgeRevision
+  ) {
     const preservedBootId = globalThis[spaBridgeKey]?.bootId || Math.random().toString(36).slice(2, 10);
     try { globalThis[spaBridgeKey]?.dispose?.(); } catch {}
 
     const rpcListeners = new Set();
     let activeTitleGuardCleanup = null;
     let currentNavSeq = 0;
+    let disposed = false;
 
     const sidebarTargetSelector =
       "a[href*='/app/'], a[href*='/gem/'], [data-test-id='conversation'], [data-conversation-id], [data-conv-id], .conversation-items-container [jslog*='c_'], .conversations-container [jslog*='c_'], bard-sidenav [jslog*='c_']";
 
     try {
       document.documentElement?.setAttribute?.("data-gg-spa-bridge", String(spaBridgeVersion));
+      document.documentElement?.setAttribute?.("data-gg-spa-bridge-rev", String(spaBridgeRevision));
       document.documentElement?.setAttribute?.("data-gg-spa-boot", preservedBootId);
     } catch {}
 
@@ -606,6 +616,7 @@
     }
 
     function onWindowMessage(event) {
+      if (disposed) return;
       if (event.source !== window || event.origin !== location.origin) return;
       const data = event.data;
       if (!data || typeof data !== "object") return;
@@ -622,6 +633,7 @@
           result: {
             ok: true,
             bridgeVersion: spaBridgeVersion,
+            bridgeRevision: spaBridgeRevision,
             bridgeBootId: preservedBootId,
             ...probeLiveStructure(null)
           }
@@ -644,6 +656,7 @@
         verifyTimeoutMs: data.verifyTimeoutMs,
         skipTier1: data.skipTier1 === true
       }).then((result) => {
+        if (disposed) return;
         window.postMessage({
           source: spaNavChannel,
           type: "navigate-result",
@@ -651,6 +664,7 @@
           result
         }, location.origin);
       }).catch((err) => {
+        if (disposed) return;
         window.postMessage({
           source: spaNavChannel,
           type: "navigate-result",
@@ -664,11 +678,15 @@
 
     globalThis[spaBridgeKey] = {
       version: spaBridgeVersion,
+      revision: spaBridgeRevision,
       bootId: preservedBootId,
       navigateSpa,
       probeLiveStructure,
       notifyRpcStarted,
       dispose() {
+        if (disposed) return;
+        disposed = true;
+        currentNavSeq += 1;
         clearActiveTitleGuard();
         window.removeEventListener("message", onWindowMessage);
         rpcListeners.clear();
@@ -676,35 +694,132 @@
     };
   }
 
-  if (globalThis[bridgeKey]?.version === coreBridgeVersion) {
+  if (globalThis[bridgeKey]?.version === coreBridgeVersion && globalThis[coreDelegateKey]?.wrappersInstalled) {
     globalThis[bridgeKey].navigateSpa = globalThis[spaBridgeKey]?.navigateSpa;
     return;
   }
 
-  const bootStartedAt = Date.now();
   const bootGraceMs = 15_000;
+  const observerReflushThrottleMs = 180;
   const activeAttr = "data-gemini-permissions-active";
   const gravityActiveAttr = "data-gemini-gravity-active";
   const wakeupEventName = "gemini-permissions:wakeup";
   const gravityWakeupEventName = "gemini-gravity:wakeup";
 
-  const nativeHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
-  const nativeVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
-  const nativeWebkitHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "webkitHidden");
-  const nativeWebkitVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, "webkitVisibilityState");
-  const nativeHasFocus = Document.prototype.hasFocus;
-  const nativeRaf = window.requestAnimationFrame.bind(window);
-  const nativeCancelRaf = window.cancelAnimationFrame.bind(window);
-  const NativeIntersectionObserver = window.IntersectionObserver;
-  const NativeResizeObserver = window.ResizeObserver;
+  // グローバルデリゲート経由でネイティブ API を初回のみ 1 回だけラップし、
+  // 拡張機能ビルド更新後の再注入時は impl 関数のみを最新にホットスワップする
+  let coreDelegate = globalThis[coreDelegateKey];
+  const shouldInstallNativeWrappers = !coreDelegate;
+  if (!coreDelegate) {
+    coreDelegate = {
+      installedAt: Date.now(),
+      swapCount: 0,
+      wrappersInstalled: true,
+      state: {
+        bootStartedAt: Date.now(),
+        syntheticEvents: new WeakSet(),
+        activeIOInstances: new Set(),
+        activeROInstances: new Set(),
+        pendingRaf: new Map(),
+        microtaskRafScheduled: false,
+        fallbackRafTimerId: null,
+        inSyntheticRafFlush: false,
+        rafChainDepth: 0,
+        rafSeq: 1_000_000_000,
+        keepaliveLockHeld: false,
+        releaseKeepaliveLock: null,
+        syncingLegacyAttr: false,
+        xhrMetaMap: new WeakMap(),
+        consecutiveRpcNetworkFailures: 0,
+        firstRpcFailureAt: 0,
+        lastRpcAnomalyEmitAt: 0
+      },
+      natives: {
+        hiddenDesc: Object.getOwnPropertyDescriptor(Document.prototype, "hidden"),
+        visDesc: Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState"),
+        webkitHiddenDesc: Object.getOwnPropertyDescriptor(Document.prototype, "webkitHidden"),
+        webkitVisDesc: Object.getOwnPropertyDescriptor(Document.prototype, "webkitVisibilityState"),
+        hasFocus: Document.prototype.hasFocus,
+        raf: typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame.bind(window) : null,
+        cancelRaf: typeof window.cancelAnimationFrame === "function" ? window.cancelAnimationFrame.bind(window) : null,
+        IntersectionObserver: window.IntersectionObserver,
+        ResizeObserver: window.ResizeObserver,
+        fetch: typeof window.fetch === "function" ? window.fetch.bind(window) : null,
+        xhrOpen: globalThis.XMLHttpRequest?.prototype?.open,
+        xhrSend: globalThis.XMLHttpRequest?.prototype?.send
+      },
+      impl: {},
+      attrObserver: null
+    };
+    globalThis[coreDelegateKey] = coreDelegate;
+  } else {
+    coreDelegate.swapCount += 1;
+  }
 
-  const syntheticEvents = new WeakSet();
-  const activeIOInstances = new Set();
-  const activeROInstances = new Set();
+  const state = coreDelegate.state;
+  const natives = coreDelegate.natives;
+  const impl = coreDelegate.impl;
+
+  function getNowWallMs() {
+    return Date.now();
+  }
+
+  function getNowPerfMs() {
+    return typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  }
+
+  function roundPx(val) {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.round(n) : 0;
+  }
+
+  function getSafeBoundingClientRect(target) {
+    try {
+      if (target && typeof target.getBoundingClientRect === "function") {
+        const rect = target.getBoundingClientRect();
+        if (rect && typeof rect === "object") return rect;
+      }
+    } catch {}
+    return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
+
+  function createRootBoundsRect(width, height) {
+    const w = Number.isFinite(width) && width > 0 ? width : 1280;
+    const h = Number.isFinite(height) && height > 0 ? height : 900;
+    if (typeof DOMRectReadOnly === "function") {
+      return new DOMRectReadOnly(0, 0, w, h);
+    }
+    return { x: 0, y: 0, top: 0, left: 0, right: w, bottom: h, width: w, height: h };
+  }
+
+  function getScrollStateSignature(target, root) {
+    const parts = [`w:${roundPx(window.scrollX)},${roundPx(window.scrollY)}`];
+    if (root && typeof root === "object" && "scrollTop" in root) {
+      parts.push(`r:${roundPx(root.scrollLeft)},${roundPx(root.scrollTop)},${roundPx(root.scrollHeight)}`);
+    }
+    // ターゲット祖先（infinite-scroller 等）のスクロール状態を最大 8 階層まで軽量取得
+    let cur = target?.parentElement || null;
+    let depth = 0;
+    while (cur && depth < 8) {
+      const tag = typeof cur.tagName === "string" ? cur.tagName.toUpperCase() : "";
+      const sh = Number(cur.scrollHeight) || 0;
+      const ch = Number(cur.clientHeight) || 0;
+      const st = Number(cur.scrollTop) || 0;
+      const sl = Number(cur.scrollLeft) || 0;
+      if (tag === "INFINITE-SCROLLER" || st > 0 || sl > 0 || (sh > 0 && ch > 0 && sh > ch)) {
+        parts.push(`a${depth}:${roundPx(sl)},${roundPx(st)},${roundPx(sh)}`);
+      }
+      cur = cur.parentElement || null;
+      depth += 1;
+    }
+    return parts.join("|");
+  }
 
   function isNativelyHidden() {
     try {
-      return nativeHiddenDesc?.get ? Boolean(nativeHiddenDesc.get.call(document)) : false;
+      return natives.hiddenDesc?.get ? Boolean(natives.hiddenDesc.get.call(document)) : false;
     } catch {
       return false;
     }
@@ -718,103 +833,36 @@
     if (gravityAttr === "true" || legacyAttr === "true") return true;
     if (gravityAttr === "false" || legacyAttr === "false") return false;
     // 裏タブで新規起動した直後（content.js 設定反映前）の初期ハイドレーション凍結を防ぐ
-    return (Date.now() - bootStartedAt) < bootGraceMs;
-  }
-
-  // 1. Page Visibility & Focus エミュレーション（裏タブや背面ウィンドウでも Gemini Web の通信・描画を止めない）
-  if (nativeHiddenDesc?.configurable) {
-    Object.defineProperty(Document.prototype, "hidden", {
-      configurable: true,
-      enumerable: true,
-      get() {
-        if (this === document && isEmulationActive()) return false;
-        return nativeHiddenDesc.get ? nativeHiddenDesc.get.call(this) : false;
-      }
-    });
-  }
-
-  if (nativeWebkitHiddenDesc?.configurable) {
-    Object.defineProperty(Document.prototype, "webkitHidden", {
-      configurable: true,
-      enumerable: true,
-      get() {
-        if (this === document && isEmulationActive()) return false;
-        return nativeWebkitHiddenDesc.get ? nativeWebkitHiddenDesc.get.call(this) : false;
-      }
-    });
-  }
-
-  if (nativeVisDesc?.configurable) {
-    Object.defineProperty(Document.prototype, "visibilityState", {
-      configurable: true,
-      enumerable: true,
-      get() {
-        if (this === document && isEmulationActive()) return "visible";
-        return nativeVisDesc.get ? nativeVisDesc.get.call(this) : "visible";
-      }
-    });
-  }
-
-  if (nativeWebkitVisDesc?.configurable) {
-    Object.defineProperty(Document.prototype, "webkitVisibilityState", {
-      configurable: true,
-      enumerable: true,
-      get() {
-        if (this === document && isEmulationActive()) return "visible";
-        return nativeWebkitVisDesc.get ? nativeWebkitVisDesc.get.call(this) : "visible";
-      }
-    });
-  }
-
-  if (typeof nativeHasFocus === "function") {
-    Document.prototype.hasFocus = function patchedHasFocus() {
-      if (this === document && isEmulationActive()) return true;
-      return nativeHasFocus.call(this);
-    };
+    return (Date.now() - state.bootStartedAt) < bootGraceMs;
   }
 
   function shieldBackgroundLifecycleEvent(event) {
-    if (syntheticEvents.has(event)) return;
+    if (state.syntheticEvents.has(event)) return;
     if (isEmulationActive()) {
       event.stopImmediatePropagation();
     }
   }
 
-  for (const type of ["visibilitychange", "webkitvisibilitychange", "freeze"]) {
-    document.addEventListener(type, shieldBackgroundLifecycleEvent, true);
-    window.addEventListener(type, shieldBackgroundLifecycleEvent, true);
-  }
-  window.addEventListener("blur", shieldBackgroundLifecycleEvent, true);
-
   // 2. 非表示タブ・背面ウィンドウ（Compositor 停止時）向け requestAnimationFrame 自己修復ブリッジ
-  // - フォアグラウンド描画中はネイティブ rAF が先に発火して fallback を自動キャンセル（二重発火ゼロ）
-  // - 裏タブ (isNativelyHidden) では初期数フレームを queueMicrotask で即時消化し、連続スピナーのみ 200ms 周期へ抑制
-  // - 背面ウィンドウ遮蔽等で isNativelyHidden=false のままネイティブ rAF が停止している場合も 40ms デッドラインで確実に消化
-  const pendingRaf = new Map();
   const maxFastRafChain = 4;
-  let microtaskRafScheduled = false;
-  let fallbackRafTimerId = null;
-  let inSyntheticRafFlush = false;
-  let rafChainDepth = 0;
-  let rafSeq = 1_000_000_000;
 
   function flushStalledRaf() {
-    microtaskRafScheduled = false;
-    if (fallbackRafTimerId !== null) {
-      clearTimeout(fallbackRafTimerId);
-      fallbackRafTimerId = null;
+    state.microtaskRafScheduled = false;
+    if (state.fallbackRafTimerId !== null) {
+      clearTimeout(state.fallbackRafTimerId);
+      state.fallbackRafTimerId = null;
     }
-    if (!isEmulationActive() || pendingRaf.size === 0) {
-      rafChainDepth = 0;
+    if (!isEmulationActive() || state.pendingRaf.size === 0) {
+      state.rafChainDepth = 0;
       return;
     }
-    const batch = Array.from(pendingRaf.entries());
-    pendingRaf.clear();
-    const now = performance.now();
-    inSyntheticRafFlush = true;
+    const batch = Array.from(state.pendingRaf.entries());
+    state.pendingRaf.clear();
+    const now = getNowPerfMs();
+    state.inSyntheticRafFlush = true;
     try {
       for (const [, entry] of batch) {
-        nativeCancelRaf(entry.nativeId);
+        natives.cancelRaf?.(entry.nativeId);
         try {
           entry.callback(now);
         } catch (error) {
@@ -822,371 +870,443 @@
         }
       }
     } finally {
-      inSyntheticRafFlush = false;
-      if (pendingRaf.size === 0) {
-        rafChainDepth = 0;
+      state.inSyntheticRafFlush = false;
+      if (state.pendingRaf.size === 0) {
+        state.rafChainDepth = 0;
       }
     }
   }
 
   function scheduleStalledRafFallback() {
-    if (!isEmulationActive() || pendingRaf.size === 0) return;
-    if (inSyntheticRafFlush) {
-      rafChainDepth += 1;
-    } else if (!microtaskRafScheduled && fallbackRafTimerId === null) {
-      rafChainDepth = 0;
+    if (!isEmulationActive() || state.pendingRaf.size === 0) return;
+    if (state.inSyntheticRafFlush) {
+      state.rafChainDepth += 1;
+    } else if (!state.microtaskRafScheduled && state.fallbackRafTimerId === null) {
+      state.rafChainDepth = 0;
     }
 
-    if (isNativelyHidden() && rafChainDepth < maxFastRafChain) {
-      if (!microtaskRafScheduled) {
-        microtaskRafScheduled = true;
-        queueMicrotask(flushStalledRaf);
+    if (isNativelyHidden() && state.rafChainDepth < maxFastRafChain) {
+      if (!state.microtaskRafScheduled) {
+        state.microtaskRafScheduled = true;
+        queueMicrotask(() => impl.flushStalledRaf?.());
       }
       return;
     }
 
-    if (fallbackRafTimerId === null) {
-      const delayMs = rafChainDepth < maxFastRafChain ? 40 : 200;
-      fallbackRafTimerId = window.setTimeout(flushStalledRaf, delayMs);
+    if (state.fallbackRafTimerId === null) {
+      const delayMs = state.rafChainDepth < maxFastRafChain ? 40 : 200;
+      state.fallbackRafTimerId = window.setTimeout(() => impl.flushStalledRaf?.(), delayMs);
     }
   }
 
-  window.requestAnimationFrame = function patchedRequestAnimationFrame(callback) {
+  function patchedRequestAnimationFrameImpl(callback) {
+    if (!natives.raf) return 0;
     if (typeof callback !== "function" || !isEmulationActive()) {
-      return nativeRaf(callback);
+      return natives.raf(callback);
     }
-    const id = ++rafSeq;
-    const nativeId = nativeRaf((ts) => {
-      if (!pendingRaf.delete(id)) return;
-      if (pendingRaf.size === 0 && fallbackRafTimerId !== null) {
-        clearTimeout(fallbackRafTimerId);
-        fallbackRafTimerId = null;
+    const id = ++state.rafSeq;
+    const nativeId = natives.raf((ts) => {
+      if (!state.pendingRaf.delete(id)) return;
+      if (state.pendingRaf.size === 0 && state.fallbackRafTimerId !== null) {
+        clearTimeout(state.fallbackRafTimerId);
+        state.fallbackRafTimerId = null;
       }
-      rafChainDepth = 0;
+      state.rafChainDepth = 0;
       callback(ts);
     });
-    pendingRaf.set(id, { callback, nativeId });
+    state.pendingRaf.set(id, { callback, nativeId });
     scheduleStalledRafFallback();
     return id;
-  };
+  }
 
-  window.cancelAnimationFrame = function patchedCancelAnimationFrame(id) {
-    const entry = pendingRaf.get(id);
+  function patchedCancelAnimationFrameImpl(id) {
+    const entry = state.pendingRaf.get(id);
     if (entry) {
-      pendingRaf.delete(id);
-      nativeCancelRaf(entry.nativeId);
-      if (pendingRaf.size === 0 && fallbackRafTimerId !== null) {
-        clearTimeout(fallbackRafTimerId);
-        fallbackRafTimerId = null;
+      state.pendingRaf.delete(id);
+      natives.cancelRaf?.(entry.nativeId);
+      if (state.pendingRaf.size === 0 && state.fallbackRafTimerId !== null) {
+        clearTimeout(state.fallbackRafTimerId);
+        state.fallbackRafTimerId = null;
       }
       return;
     }
-    nativeCancelRaf(id);
-  };
+    natives.cancelRaf?.(id);
+  }
 
   // 3. 非表示タブ・背面ウィンドウ向け IntersectionObserver 自己修復ブリッジ
-  if (typeof NativeIntersectionObserver === "function") {
-    class PatchedIntersectionObserver {
-      constructor(callback, options) {
-        if (typeof callback !== "function") {
-          throw new TypeError("IntersectionObserver callback must be a function");
-        }
-        this._callback = callback;
-        this._targets = new Set();
-        this._notifiedTargets = new WeakSet();
-        this._microtaskScheduled = false;
-        this._timer = null;
-        this._disconnected = false;
-        this._native = new NativeIntersectionObserver((entries) => {
-          for (const entry of entries) {
-            this._notifiedTargets.add(entry.target);
-          }
-          this._callback(entries, this);
-        }, options);
-        activeIOInstances.add(this);
-      }
+  // ネイティブで isIntersecting === true のみ可視通知済みとして記録し、
+  // 初回 isIntersecting: false での永久ロックを防いで裏タブ wakeup / スクロール変化時に再フラッシュする
+  function ensureIOInstanceState(instance) {
+    if (!instance._targets) instance._targets = new Set();
+    if (!instance._intersectedTargets) instance._intersectedTargets = new WeakSet();
+    if (!instance._lastSyntheticMap) instance._lastSyntheticMap = new WeakMap();
+    return instance;
+  }
 
-      get root() { return this._native.root; }
-      get rootMargin() { return this._native.rootMargin; }
-      get thresholds() { return this._native.thresholds; }
-      get scrollMargin() { return this._native.scrollMargin; }
-
-      observe(target) {
-        this._disconnected = false;
-        this._native.observe(target);
-        this._targets.add(target);
-        if (isEmulationActive()) {
-          this._scheduleFallbackFlush();
-        }
-      }
-
-      unobserve(target) {
-        this._native.unobserve(target);
-        this._targets.delete(target);
-      }
-
-      disconnect() {
-        this._disconnected = true;
-        this._native.disconnect();
-        this._targets.clear();
-        if (this._timer !== null) {
-          clearTimeout(this._timer);
-          this._timer = null;
-        }
-        activeIOInstances.delete(this);
-      }
-
-      takeRecords() {
-        return this._native.takeRecords();
-      }
-
-      _scheduleFallbackFlush() {
-        if (this._disconnected || !isEmulationActive()) return;
-        if (isNativelyHidden()) {
-          if (!this._microtaskScheduled) {
-            this._microtaskScheduled = true;
-            queueMicrotask(() => {
-              this._microtaskScheduled = false;
-              if (!this._disconnected) this._flushUnnotified();
-            });
-          }
-          return;
-        }
-        if (this._timer === null) {
-          this._timer = window.setTimeout(() => {
-            this._timer = null;
-            if (!this._disconnected) this._flushUnnotified();
-          }, 45);
-        }
-      }
-
-      _flushUnnotified() {
-        if (!isEmulationActive() || this._targets.size === 0) return;
-        const now = performance.now();
-        const rootBounds = new DOMRectReadOnly(0, 0, window.innerWidth || 1280, window.innerHeight || 900);
-        const syntheticEntries = [];
-        for (const target of Array.from(this._targets)) {
-          if (!target?.isConnected) {
-            this._targets.delete(target);
-            continue;
-          }
-          if (this._notifiedTargets.has(target)) continue;
-          this._notifiedTargets.add(target);
-          const rect = target.getBoundingClientRect();
-          syntheticEntries.push({
-            time: now,
-            target,
-            rootBounds,
-            boundingClientRect: rect,
-            intersectionRect: rect,
-            isIntersecting: true,
-            intersectionRatio: 1
-          });
-        }
-        if (syntheticEntries.length > 0) {
-          try {
-            this._callback(syntheticEntries, this);
-          } catch (error) {
-            setTimeout(() => { throw error; }, 0);
-          }
-        }
+  function ioOnNativeEntries(instance, entries) {
+    ensureIOInstanceState(instance);
+    for (const entry of entries) {
+      if (!entry?.target) continue;
+      if (entry.isIntersecting === true) {
+        instance._intersectedTargets.add(entry.target);
+      } else {
+        instance._intersectedTargets.delete(entry.target);
       }
     }
-    window.IntersectionObserver = PatchedIntersectionObserver;
+    instance._callback(entries, instance);
+  }
+
+  function ioScheduleFallbackFlush(instance) {
+    ensureIOInstanceState(instance);
+    if (instance._disconnected || !isEmulationActive()) return;
+    if (isNativelyHidden()) {
+      if (!instance._microtaskScheduled) {
+        instance._microtaskScheduled = true;
+        queueMicrotask(() => {
+          instance._microtaskScheduled = false;
+          if (!instance._disconnected) impl.ioFlushUnnotified?.(instance, { forceWakeup: false });
+        });
+      }
+      return;
+    }
+    if (instance._timer === null) {
+      instance._timer = window.setTimeout(() => {
+        instance._timer = null;
+        if (!instance._disconnected) impl.ioFlushUnnotified?.(instance, { forceWakeup: false });
+      }, 45);
+    }
+  }
+
+  function ioFlushUnnotified(instance, options = {}) {
+    ensureIOInstanceState(instance);
+    if (!isEmulationActive() || instance._disconnected || instance._targets.size === 0) return;
+    const forceWakeup = options?.forceWakeup === true;
+    const nowWall = getNowWallMs();
+    const nowPerf = getNowPerfMs();
+    const rootBounds = createRootBoundsRect(window.innerWidth || 1280, window.innerHeight || 900);
+    const root = instance._native?.root || null;
+    const syntheticEntries = [];
+
+    for (const target of Array.from(instance._targets)) {
+      if (!target?.isConnected) {
+        instance._targets.delete(target);
+        instance._intersectedTargets.delete(target);
+        instance._lastSyntheticMap.delete(target);
+        continue;
+      }
+      const rect = getSafeBoundingClientRect(target);
+      const scrollSig = getScrollStateSignature(target, root);
+      const top = roundPx(rect.top);
+      const left = roundPx(rect.left);
+      const width = roundPx(rect.width);
+      const height = roundPx(rect.height);
+
+      const isNativelyVisible = instance._intersectedTargets.has(target);
+      const prev = instance._lastSyntheticMap.get(target);
+      const movedOrScrolled = Boolean(
+        prev && (
+          prev.top !== top ||
+          prev.left !== left ||
+          prev.width !== width ||
+          prev.height !== height ||
+          prev.scrollSig !== scrollSig
+        )
+      );
+
+      if (isNativelyVisible) {
+        // ネイティブで可視確定済みなら、wakeup かつ位置/スクロール変化時のみ再評価
+        if (!forceWakeup || !movedOrScrolled) continue;
+      } else if (prev) {
+        // 既に合成通知済みだが未可視：wakeup または位置/スクロール変化時のみ再フラッシュ
+        if (!forceWakeup && !movedOrScrolled) continue;
+      }
+
+      // 最小スロットル 180ms（初回未通知 !prev は即時フラッシュ）
+      if (prev && (nowWall - prev.at) < observerReflushThrottleMs) {
+        continue;
+      }
+
+      instance._lastSyntheticMap.set(target, { at: nowWall, top, left, width, height, scrollSig });
+      syntheticEntries.push({
+        time: nowPerf,
+        target,
+        rootBounds,
+        boundingClientRect: rect,
+        intersectionRect: rect,
+        isIntersecting: true,
+        intersectionRatio: 1
+      });
+    }
+
+    if (syntheticEntries.length > 0) {
+      try {
+        instance._callback(syntheticEntries, instance);
+      } catch (error) {
+        setTimeout(() => { throw error; }, 0);
+      }
+    }
+  }
+
+  function ioOnObserve(instance, target) {
+    ensureIOInstanceState(instance);
+    instance._disconnected = false;
+    instance._native.observe(target);
+    instance._targets.add(target);
+    state.activeIOInstances.add(instance);
+    if (isEmulationActive()) {
+      impl.ioScheduleFlush?.(instance);
+    }
+  }
+
+  function ioOnUnobserve(instance, target) {
+    ensureIOInstanceState(instance);
+    instance._native.unobserve(target);
+    instance._targets.delete(target);
+    instance._intersectedTargets.delete(target);
+    instance._lastSyntheticMap.delete(target);
+  }
+
+  function ioOnDisconnect(instance) {
+    ensureIOInstanceState(instance);
+    instance._disconnected = true;
+    instance._native.disconnect();
+    instance._targets.clear();
+    instance._intersectedTargets = new WeakSet();
+    instance._lastSyntheticMap = new WeakMap();
+    if (instance._timer !== null) {
+      clearTimeout(instance._timer);
+      instance._timer = null;
+    }
+    state.activeIOInstances.delete(instance);
   }
 
   // 4. 非表示タブ・背面ウィンドウ向け ResizeObserver 自己修復ブリッジ
-  if (typeof NativeResizeObserver === "function") {
-    class PatchedResizeObserver {
-      constructor(callback) {
-        if (typeof callback !== "function") {
-          throw new TypeError("ResizeObserver callback must be a function");
-        }
-        this._callback = callback;
-        this._targets = new Set();
-        this._notifiedTargets = new WeakSet();
-        this._microtaskScheduled = false;
-        this._timer = null;
-        this._disconnected = false;
-        this._native = new NativeResizeObserver((entries) => {
-          for (const entry of entries) {
-            this._notifiedTargets.add(entry.target);
-          }
-          this._callback(entries, this);
+  // 初回 0x0 通知だけでは永久ロックせず、wakeup 時の実サイズ変化や未通知フォールバックを再フラッシュする
+  function ensureROInstanceState(instance) {
+    if (!instance._targets) instance._targets = new Set();
+    if (!instance._nativeSizedTargets) instance._nativeSizedTargets = new WeakMap();
+    if (!instance._lastSyntheticSizeMap) instance._lastSyntheticSizeMap = new WeakMap();
+    return instance;
+  }
+
+  function readResizeEntrySize(entry) {
+    if (!entry || typeof entry !== "object") return { inlineSize: 0, blockSize: 0 };
+    const borderBox = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize;
+    if (borderBox && (Number(borderBox.inlineSize) > 0 || Number(borderBox.blockSize) > 0)) {
+      return { inlineSize: Number(borderBox.inlineSize) || 0, blockSize: Number(borderBox.blockSize) || 0 };
+    }
+    const contentBox = Array.isArray(entry.contentBoxSize) ? entry.contentBoxSize[0] : entry.contentBoxSize;
+    if (contentBox && (Number(contentBox.inlineSize) > 0 || Number(contentBox.blockSize) > 0)) {
+      return { inlineSize: Number(contentBox.inlineSize) || 0, blockSize: Number(contentBox.blockSize) || 0 };
+    }
+    const rect = entry.contentRect;
+    return { inlineSize: Number(rect?.width) || 0, blockSize: Number(rect?.height) || 0 };
+  }
+
+  function roOnNativeEntries(instance, entries) {
+    ensureROInstanceState(instance);
+    for (const entry of entries) {
+      if (!entry?.target) continue;
+      const { inlineSize, blockSize } = readResizeEntrySize(entry);
+      if (inlineSize > 0 || blockSize > 0) {
+        instance._nativeSizedTargets.set(entry.target, {
+          inlineSize: roundPx(inlineSize),
+          blockSize: roundPx(blockSize)
         });
-        activeROInstances.add(this);
-      }
-
-      observe(target, options) {
-        this._disconnected = false;
-        this._native.observe(target, options);
-        this._targets.add(target);
-        if (isEmulationActive()) {
-          this._scheduleFallbackFlush();
-        }
-      }
-
-      unobserve(target) {
-        this._native.unobserve(target);
-        this._targets.delete(target);
-      }
-
-      disconnect() {
-        this._disconnected = true;
-        this._native.disconnect();
-        this._targets.clear();
-        if (this._timer !== null) {
-          clearTimeout(this._timer);
-          this._timer = null;
-        }
-        activeROInstances.delete(this);
-      }
-
-      _scheduleFallbackFlush() {
-        if (this._disconnected || !isEmulationActive()) return;
-        if (isNativelyHidden()) {
-          if (!this._microtaskScheduled) {
-            this._microtaskScheduled = true;
-            queueMicrotask(() => {
-              this._microtaskScheduled = false;
-              if (!this._disconnected) this._flushUnnotified();
-            });
-          }
-          return;
-        }
-        if (this._timer === null) {
-          this._timer = window.setTimeout(() => {
-            this._timer = null;
-            if (!this._disconnected) this._flushUnnotified();
-          }, 45);
-        }
-      }
-
-      _flushUnnotified() {
-        if (!isEmulationActive() || this._targets.size === 0) return;
-        const entries = [];
-        for (const target of Array.from(this._targets)) {
-          if (!target?.isConnected) {
-            this._targets.delete(target);
-            continue;
-          }
-          if (this._notifiedTargets.has(target)) continue;
-          this._notifiedTargets.add(target);
-          const rect = target.getBoundingClientRect();
-          const inlineSize = rect.width || 800;
-          const blockSize = rect.height || 600;
-          entries.push({
-            target,
-            contentRect: rect,
-            borderBoxSize: [{ inlineSize, blockSize }],
-            contentBoxSize: [{ inlineSize, blockSize }],
-            devicePixelContentBoxSize: [{ inlineSize, blockSize }]
-          });
-        }
-        if (entries.length > 0) {
-          try {
-            this._callback(entries, this);
-          } catch (error) {
-            setTimeout(() => { throw error; }, 0);
-          }
-        }
+      } else {
+        // 0x0 通知だけではロックせず再フラッシュ可能にする
+        instance._nativeSizedTargets.delete(entry.target);
       }
     }
-    window.ResizeObserver = PatchedResizeObserver;
+    instance._callback(entries, instance);
+  }
+
+  function roScheduleFallbackFlush(instance) {
+    ensureROInstanceState(instance);
+    if (instance._disconnected || !isEmulationActive()) return;
+    if (isNativelyHidden()) {
+      if (!instance._microtaskScheduled) {
+        instance._microtaskScheduled = true;
+        queueMicrotask(() => {
+          instance._microtaskScheduled = false;
+          if (!instance._disconnected) impl.roFlushUnnotified?.(instance, { forceWakeup: false });
+        });
+      }
+      return;
+    }
+    if (instance._timer === null) {
+      instance._timer = window.setTimeout(() => {
+        instance._timer = null;
+        if (!instance._disconnected) impl.roFlushUnnotified?.(instance, { forceWakeup: false });
+      }, 45);
+    }
+  }
+
+  function roFlushUnnotified(instance, options = {}) {
+    ensureROInstanceState(instance);
+    if (!isEmulationActive() || instance._disconnected || instance._targets.size === 0) return;
+    const forceWakeup = options?.forceWakeup === true;
+    const nowWall = getNowWallMs();
+    const entries = [];
+
+    for (const target of Array.from(instance._targets)) {
+      if (!target?.isConnected) {
+        instance._targets.delete(target);
+        instance._nativeSizedTargets.delete(target);
+        instance._lastSyntheticSizeMap.delete(target);
+        continue;
+      }
+      const rect = getSafeBoundingClientRect(target);
+      const rawW = roundPx(rect.width);
+      const rawH = roundPx(rect.height);
+      const hasRealSize = rawW > 0 || rawH > 0;
+      const inlineSize = rawW > 0 ? rawW : 800;
+      const blockSize = rawH > 0 ? rawH : 600;
+      const isFallback = !hasRealSize;
+
+      const nativeSize = instance._nativeSizedTargets.get(target);
+      const prevSynth = instance._lastSyntheticSizeMap.get(target);
+
+      let shouldNotify = false;
+      if (!nativeSize && !prevSynth) {
+        shouldNotify = true;
+      } else if (hasRealSize) {
+        const differsFromNative = !nativeSize || nativeSize.inlineSize !== rawW || nativeSize.blockSize !== rawH;
+        const differsFromSynth = !prevSynth || prevSynth.isFallback || prevSynth.inlineSize !== rawW || prevSynth.blockSize !== rawH;
+        if (differsFromNative && differsFromSynth) {
+          shouldNotify = true;
+        }
+      } else if (forceWakeup && !nativeSize && !prevSynth?.isFallback) {
+        shouldNotify = true;
+      }
+
+      if (!shouldNotify) continue;
+      if (prevSynth && (nowWall - prevSynth.at) < observerReflushThrottleMs) continue;
+
+      instance._lastSyntheticSizeMap.set(target, { at: nowWall, inlineSize, blockSize, isFallback });
+      entries.push({
+        target,
+        contentRect: rect,
+        borderBoxSize: [{ inlineSize, blockSize }],
+        contentBoxSize: [{ inlineSize, blockSize }],
+        devicePixelContentBoxSize: [{ inlineSize, blockSize }]
+      });
+    }
+
+    if (entries.length > 0) {
+      try {
+        instance._callback(entries, instance);
+      } catch (error) {
+        setTimeout(() => { throw error; }, 0);
+      }
+    }
+  }
+
+  function roOnObserve(instance, target, options) {
+    ensureROInstanceState(instance);
+    instance._disconnected = false;
+    instance._native.observe(target, options);
+    instance._targets.add(target);
+    state.activeROInstances.add(instance);
+    if (isEmulationActive()) {
+      impl.roScheduleFlush?.(instance);
+    }
+  }
+
+  function roOnUnobserve(instance, target) {
+    ensureROInstanceState(instance);
+    instance._native.unobserve(target);
+    instance._targets.delete(target);
+    instance._nativeSizedTargets.delete(target);
+    instance._lastSyntheticSizeMap.delete(target);
+  }
+
+  function roOnDisconnect(instance) {
+    ensureROInstanceState(instance);
+    instance._disconnected = true;
+    instance._native.disconnect();
+    instance._targets.clear();
+    instance._nativeSizedTargets = new WeakMap();
+    instance._lastSyntheticSizeMap = new WeakMap();
+    if (instance._timer !== null) {
+      clearTimeout(instance._timer);
+      instance._timer = null;
+    }
+    state.activeROInstances.delete(instance);
   }
 
   function pulseForegroundWakeup() {
     if (!isEmulationActive()) return;
     const vc = new Event("visibilitychange", { bubbles: true });
     const fc = new FocusEvent("focus", { bubbles: false });
-    syntheticEvents.add(vc);
-    syntheticEvents.add(fc);
+    state.syntheticEvents.add(vc);
+    state.syntheticEvents.add(fc);
     document.dispatchEvent(vc);
     window.dispatchEvent(fc);
-    rafChainDepth = 0;
+    state.rafChainDepth = 0;
     flushStalledRaf();
-    for (const io of activeIOInstances) io._flushUnnotified();
-    for (const ro of activeROInstances) ro._flushUnnotified();
+    for (const io of state.activeIOInstances) impl.ioFlushUnnotified?.(io, { forceWakeup: true });
+    for (const ro of state.activeROInstances) impl.roFlushUnnotified?.(ro, { forceWakeup: true });
   }
 
   // 5. Web Locks API による Chromium Intensive Wake Up Throttling（裏タブ5分後の1分凍結）免除
-  // 監視中 (Turbo) の間だけ軽量な共有ロックを保持し、監視オフ時は即座に解放する
-  let keepaliveLockHeld = false;
-  let releaseKeepaliveLock = null;
-
   function syncKeepaliveLock() {
     const shouldHold = isEmulationActive();
-    if (shouldHold && !keepaliveLockHeld) {
+    if (shouldHold && !state.keepaliveLockHeld) {
       if (!navigator.locks?.request) return;
-      keepaliveLockHeld = true;
+      state.keepaliveLockHeld = true;
       const lockName = `gemini-permissions-keepalive:${location.pathname}`;
       navigator.locks.request(lockName, { mode: "shared" }, () => new Promise((resolve) => {
-        releaseKeepaliveLock = () => {
-          releaseKeepaliveLock = null;
-          keepaliveLockHeld = false;
+        state.releaseKeepaliveLock = () => {
+          state.releaseKeepaliveLock = null;
+          state.keepaliveLockHeld = false;
           resolve();
         };
         if (!isEmulationActive()) {
-          releaseKeepaliveLock();
+          state.releaseKeepaliveLock();
         }
       })).catch(() => {
-        keepaliveLockHeld = false;
-        releaseKeepaliveLock = null;
+        state.keepaliveLockHeld = false;
+        state.releaseKeepaliveLock = null;
       });
-    } else if (!shouldHold && keepaliveLockHeld) {
-      releaseKeepaliveLock?.();
+    } else if (!shouldHold && state.keepaliveLockHeld) {
+      state.releaseKeepaliveLock?.();
     }
   }
 
-  let syncingLegacyAttr = false;
   function healLegacyActiveAttribute() {
-    if (syncingLegacyAttr || !document.documentElement) return;
+    if (state.syncingLegacyAttr || !document.documentElement) return;
     if (
       document.documentElement.getAttribute(gravityActiveAttr) === "true" &&
       document.documentElement.getAttribute(activeAttr) !== "true"
     ) {
-      syncingLegacyAttr = true;
+      state.syncingLegacyAttr = true;
       try {
         document.documentElement.setAttribute(activeAttr, "true");
       } finally {
-        syncingLegacyAttr = false;
+        state.syncingLegacyAttr = false;
       }
     }
   }
 
-  const attrObserver = new MutationObserver(() => {
+  function onAttrMutation() {
     healLegacyActiveAttribute();
     syncKeepaliveLock();
-  });
-  if (document.documentElement) {
-    attrObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: [activeAttr, gravityActiveAttr]
-    });
   }
-  healLegacyActiveAttribute();
-  syncKeepaliveLock();
-  window.addEventListener("pagehide", () => releaseKeepaliveLock?.());
 
-  const onBridgeWakeup = () => {
+  function onPageHide() {
+    state.releaseKeepaliveLock?.();
+  }
+
+  function onBridgeWakeup() {
     healLegacyActiveAttribute();
     syncKeepaliveLock();
     pulseForegroundWakeup();
-  };
-  window.addEventListener(wakeupEventName, onBridgeWakeup);
-  window.addEventListener(gravityWakeupEventName, onBridgeWakeup);
+  }
 
   // 6. Passive read-only Gemini Web RPC observer (batchexecute / StreamGenerate)
-  // Extracts conversation list updates & deep turn histories without altering network behavior.
   const rpcBridgeSource = "gemini-permissions:rpc-observer";
   const maxRpcInspectBytes = 4_000_000;
-  const nativeFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
-  const nativeXhrOpen = globalThis.XMLHttpRequest?.prototype?.open;
-  const nativeXhrSend = globalThis.XMLHttpRequest?.prototype?.send;
-  const xhrMetaMap = new WeakMap();
-  let consecutiveRpcNetworkFailures = 0;
-  let firstRpcFailureAt = 0;
-  let lastRpcAnomalyEmitAt = 0;
 
   function isAbortLikeError(err) {
     if (!err) return false;
@@ -1197,15 +1317,15 @@
   }
 
   function resetRpcFailureTracker() {
-    consecutiveRpcNetworkFailures = 0;
-    firstRpcFailureAt = 0;
+    state.consecutiveRpcNetworkFailures = 0;
+    state.firstRpcFailureAt = 0;
   }
 
   function emitObservedRpcAnomaly(kind, detail = {}) {
     const now = Date.now();
     const minGapMs = kind === "http-429-or-block" ? 3_000 : 8_000;
-    if (now - lastRpcAnomalyEmitAt < minGapMs) return;
-    lastRpcAnomalyEmitAt = now;
+    if (now - state.lastRpcAnomalyEmitAt < minGapMs) return;
+    state.lastRpcAnomalyEmitAt = now;
     try {
       window.postMessage({
         source: rpcBridgeSource,
@@ -1226,16 +1346,16 @@
   function recordRpcNetworkFailure(reqUrl) {
     if (globalThis.navigator && globalThis.navigator.onLine === false) return;
     const now = Date.now();
-    if (!firstRpcFailureAt || now - firstRpcFailureAt > 60_000) {
-      firstRpcFailureAt = now;
-      consecutiveRpcNetworkFailures = 1;
+    if (!state.firstRpcFailureAt || now - state.firstRpcFailureAt > 60_000) {
+      state.firstRpcFailureAt = now;
+      state.consecutiveRpcNetworkFailures = 1;
     } else {
-      consecutiveRpcNetworkFailures += 1;
+      state.consecutiveRpcNetworkFailures += 1;
     }
-    if (consecutiveRpcNetworkFailures >= 2) {
+    if (state.consecutiveRpcNetworkFailures >= 2) {
       emitObservedRpcAnomaly("consecutive-network-error", {
         url: reqUrl,
-        count: consecutiveRpcNetworkFailures
+        count: state.consecutiveRpcNetworkFailures
       });
     }
   }
@@ -1269,97 +1389,331 @@
     }
   }
 
-  if (nativeFetch) {
-    window.fetch = function observedGeminiFetch(input, init) {
-      const reqUrl = typeof input === "string"
-        ? input
-        : (input instanceof URL ? input.href : (input && typeof input.url === "string" ? input.url : ""));
-      const shouldInspect = isInterestingGeminiRpcUrl(reqUrl);
-      if (shouldInspect) {
-        try { globalThis[spaBridgeKey]?.notifyRpcStarted?.(reqUrl); } catch {}
+  function observedGeminiFetchImpl(input, init) {
+    const reqUrl = typeof input === "string"
+      ? input
+      : (input instanceof URL ? input.href : (input && typeof input.url === "string" ? input.url : ""));
+    const shouldInspect = isInterestingGeminiRpcUrl(reqUrl);
+    if (shouldInspect) {
+      try { globalThis[spaBridgeKey]?.notifyRpcStarted?.(reqUrl); } catch {}
+    }
+    const promise = natives.fetch(input, init);
+    if (shouldInspect) {
+      promise.then((response) => {
+        try {
+          if (!response) return;
+          if (response.status === 429 || (response.redirected && /\/sorry\//i.test(response.url || ""))) {
+            emitObservedRpcAnomaly("http-429-or-block", {
+              url: reqUrl,
+              status: response.status,
+              responseUrl: response.url || ""
+            });
+            return;
+          }
+          if (!response.ok) return;
+          resetRpcFailureTracker();
+          const cloned = response.clone();
+          cloned.text().then((txt) => {
+            emitObservedRpcPayload(reqUrl, txt);
+          }).catch(() => {});
+        } catch {}
+      }).catch((err) => {
+        try {
+          if (!isAbortLikeError(err)) {
+            recordRpcNetworkFailure(reqUrl);
+          }
+        } catch {}
+      });
+    }
+    return promise;
+  }
+
+  function observedGeminiXhrOpenImpl(method, url, ...rest) {
+    try {
+      const reqUrl = typeof url === "string" ? url : String(url || "");
+      if (isInterestingGeminiRpcUrl(reqUrl)) {
+        state.xhrMetaMap.set(this, { url: reqUrl });
+      } else {
+        state.xhrMetaMap.delete(this);
       }
-      const promise = nativeFetch(input, init);
-      if (shouldInspect) {
-        promise.then((response) => {
-          try {
-            if (!response) return;
-            if (response.status === 429 || (response.redirected && /\/sorry\//i.test(response.url || ""))) {
-              emitObservedRpcAnomaly("http-429-or-block", {
-                url: reqUrl,
-                status: response.status,
-                responseUrl: response.url || ""
-              });
-              return;
-            }
-            if (!response.ok) return;
+    } catch {}
+    return natives.xhrOpen.call(this, method, url, ...rest);
+  }
+
+  function observedGeminiXhrSendImpl(...args) {
+    const meta = state.xhrMetaMap.get(this);
+    if (meta) {
+      try { globalThis[spaBridgeKey]?.notifyRpcStarted?.(meta.url); } catch {}
+      this.addEventListener("load", function onObservedXhrLoad() {
+        try {
+          if (this.status === 429 || /\/sorry\//i.test(this.responseURL || "")) {
+            emitObservedRpcAnomaly("http-429-or-block", {
+              url: meta.url,
+              status: this.status,
+              responseUrl: this.responseURL || ""
+            });
+            return;
+          }
+          if (this.status >= 200 && this.status < 300) {
             resetRpcFailureTracker();
-            const cloned = response.clone();
-            cloned.text().then((txt) => {
-              emitObservedRpcPayload(reqUrl, txt);
-            }).catch(() => {});
-          } catch {}
-        }).catch((err) => {
-          try {
-            if (!isAbortLikeError(err)) {
-              recordRpcNetworkFailure(reqUrl);
+            if (this.responseType === "" || this.responseType === "text") {
+              emitObservedRpcPayload(meta.url, this.responseText);
             }
-          } catch {}
-        });
-      }
-      return promise;
-    };
+          }
+        } catch {}
+      }, { once: true });
+      this.addEventListener("error", function onObservedXhrError() {
+        try {
+          recordRpcNetworkFailure(meta.url);
+        } catch {}
+      }, { once: true });
+    }
+    return natives.xhrSend.apply(this, args);
   }
 
-  if (typeof nativeXhrOpen === "function" && typeof nativeXhrSend === "function") {
-    XMLHttpRequest.prototype.open = function observedGeminiXhrOpen(method, url, ...rest) {
-      try {
-        const reqUrl = typeof url === "string" ? url : String(url || "");
-        if (isInterestingGeminiRpcUrl(reqUrl)) {
-          xhrMetaMap.set(this, { url: reqUrl });
-        } else {
-          xhrMetaMap.delete(this);
+  // デリゲートの実装関数を常に最新バージョンへ差し替え
+  Object.assign(impl, {
+    isNativelyHidden,
+    isEmulationActive,
+    shieldBackgroundLifecycleEvent,
+    flushStalledRaf,
+    requestAnimationFrame: patchedRequestAnimationFrameImpl,
+    cancelAnimationFrame: patchedCancelAnimationFrameImpl,
+    ioOnNativeEntries,
+    ioScheduleFlush: ioScheduleFallbackFlush,
+    ioFlushUnnotified,
+    ioOnObserve,
+    ioOnUnobserve,
+    ioOnDisconnect,
+    roOnNativeEntries,
+    roScheduleFlush: roScheduleFallbackFlush,
+    roFlushUnnotified,
+    roOnObserve,
+    roOnUnobserve,
+    roOnDisconnect,
+    pulseForegroundWakeup,
+    syncKeepaliveLock,
+    healLegacyActiveAttribute,
+    onAttrMutation,
+    onPageHide,
+    onBridgeWakeup,
+    fetch: observedGeminiFetchImpl,
+    xhrOpen: observedGeminiXhrOpenImpl,
+    xhrSend: observedGeminiXhrSendImpl
+  });
+
+  // 初回のみネイティブ API / イベントリスナー / MutationObserver を 1 回だけインストール
+  if (shouldInstallNativeWrappers) {
+    // 1. Page Visibility & Focus エミュレーション
+    if (natives.hiddenDesc?.configurable) {
+      Object.defineProperty(Document.prototype, "hidden", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (this === document && impl.isEmulationActive?.()) return false;
+          return natives.hiddenDesc.get ? natives.hiddenDesc.get.call(this) : false;
         }
-      } catch {}
-      return nativeXhrOpen.call(this, method, url, ...rest);
+      });
+    }
+
+    if (natives.webkitHiddenDesc?.configurable) {
+      Object.defineProperty(Document.prototype, "webkitHidden", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (this === document && impl.isEmulationActive?.()) return false;
+          return natives.webkitHiddenDesc.get ? natives.webkitHiddenDesc.get.call(this) : false;
+        }
+      });
+    }
+
+    if (natives.visDesc?.configurable) {
+      Object.defineProperty(Document.prototype, "visibilityState", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (this === document && impl.isEmulationActive?.()) return "visible";
+          return natives.visDesc.get ? natives.visDesc.get.call(this) : "visible";
+        }
+      });
+    }
+
+    if (natives.webkitVisDesc?.configurable) {
+      Object.defineProperty(Document.prototype, "webkitVisibilityState", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (this === document && impl.isEmulationActive?.()) return "visible";
+          return natives.webkitVisDesc.get ? natives.webkitVisDesc.get.call(this) : "visible";
+        }
+      });
+    }
+
+    if (typeof natives.hasFocus === "function") {
+      Document.prototype.hasFocus = function patchedHasFocus() {
+        if (this === document && impl.isEmulationActive?.()) return true;
+        return natives.hasFocus.call(this);
+      };
+    }
+
+    const lifecycleDelegate = (event) => impl.shieldBackgroundLifecycleEvent?.(event);
+    for (const type of ["visibilitychange", "webkitvisibilitychange", "freeze"]) {
+      document.addEventListener(type, lifecycleDelegate, true);
+      window.addEventListener(type, lifecycleDelegate, true);
+    }
+    window.addEventListener("blur", lifecycleDelegate, true);
+
+    // 2. rAF ラッパー
+    window.requestAnimationFrame = function patchedRequestAnimationFrame(callback) {
+      return impl.requestAnimationFrame(callback);
+    };
+    window.cancelAnimationFrame = function patchedCancelAnimationFrame(id) {
+      return impl.cancelAnimationFrame(id);
     };
 
-    XMLHttpRequest.prototype.send = function observedGeminiXhrSend(...args) {
-      const meta = xhrMetaMap.get(this);
-      if (meta) {
-        try { globalThis[spaBridgeKey]?.notifyRpcStarted?.(meta.url); } catch {}
-        this.addEventListener("load", function onObservedXhrLoad() {
-          try {
-            if (this.status === 429 || /\/sorry\//i.test(this.responseURL || "")) {
-              emitObservedRpcAnomaly("http-429-or-block", {
-                url: meta.url,
-                status: this.status,
-                responseUrl: this.responseURL || ""
-              });
-              return;
-            }
-            if (this.status >= 200 && this.status < 300) {
-              resetRpcFailureTracker();
-              if (this.responseType === "" || this.responseType === "text") {
-                emitObservedRpcPayload(meta.url, this.responseText);
-              }
-            }
-          } catch {}
-        }, { once: true });
-        this.addEventListener("error", function onObservedXhrError() {
-          try {
-            recordRpcNetworkFailure(meta.url);
-          } catch {}
-        }, { once: true });
+    // 3. IntersectionObserver ラッパー
+    if (typeof natives.IntersectionObserver === "function") {
+      const NativeIO = natives.IntersectionObserver;
+      class PatchedIntersectionObserver {
+        constructor(callback, options) {
+          if (typeof callback !== "function") {
+            throw new TypeError("IntersectionObserver callback must be a function");
+          }
+          this._callback = callback;
+          this._targets = new Set();
+          this._intersectedTargets = new WeakSet();
+          this._lastSyntheticMap = new WeakMap();
+          this._microtaskScheduled = false;
+          this._timer = null;
+          this._disconnected = false;
+          this._native = new NativeIO((entries) => {
+            impl.ioOnNativeEntries?.(this, entries);
+          }, options);
+          state.activeIOInstances.add(this);
+        }
+
+        get root() { return this._native.root; }
+        get rootMargin() { return this._native.rootMargin; }
+        get thresholds() { return this._native.thresholds; }
+        get scrollMargin() { return this._native.scrollMargin; }
+
+        observe(target) {
+          impl.ioOnObserve?.(this, target);
+        }
+
+        unobserve(target) {
+          impl.ioOnUnobserve?.(this, target);
+        }
+
+        disconnect() {
+          impl.ioOnDisconnect?.(this);
+        }
+
+        takeRecords() {
+          return this._native.takeRecords();
+        }
+
+        _scheduleFallbackFlush() {
+          impl.ioScheduleFlush?.(this);
+        }
+
+        _flushUnnotified(options) {
+          impl.ioFlushUnnotified?.(this, options);
+        }
       }
-      return nativeXhrSend.apply(this, args);
-    };
+      window.IntersectionObserver = PatchedIntersectionObserver;
+    }
+
+    // 4. ResizeObserver ラッパー
+    if (typeof natives.ResizeObserver === "function") {
+      const NativeRO = natives.ResizeObserver;
+      class PatchedResizeObserver {
+        constructor(callback) {
+          if (typeof callback !== "function") {
+            throw new TypeError("ResizeObserver callback must be a function");
+          }
+          this._callback = callback;
+          this._targets = new Set();
+          this._nativeSizedTargets = new WeakMap();
+          this._lastSyntheticSizeMap = new WeakMap();
+          this._microtaskScheduled = false;
+          this._timer = null;
+          this._disconnected = false;
+          this._native = new NativeRO((entries) => {
+            impl.roOnNativeEntries?.(this, entries);
+          });
+          state.activeROInstances.add(this);
+        }
+
+        observe(target, options) {
+          impl.roOnObserve?.(this, target, options);
+        }
+
+        unobserve(target) {
+          impl.roOnUnobserve?.(this, target);
+        }
+
+        disconnect() {
+          impl.roOnDisconnect?.(this);
+        }
+
+        _scheduleFallbackFlush() {
+          impl.roScheduleFlush?.(this);
+        }
+
+        _flushUnnotified(options) {
+          impl.roFlushUnnotified?.(this, options);
+        }
+      }
+      window.ResizeObserver = PatchedResizeObserver;
+    }
+
+    // 5. 属性監視・pagehide・wakeup イベント（初回 1 回だけ登録）
+    coreDelegate.attrObserver = new MutationObserver(() => {
+      impl.onAttrMutation?.();
+    });
+    if (document.documentElement) {
+      coreDelegate.attrObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: [activeAttr, gravityActiveAttr]
+      });
+    }
+    window.addEventListener("pagehide", () => impl.onPageHide?.());
+
+    const wakeupDelegate = () => impl.onBridgeWakeup?.();
+    window.addEventListener(wakeupEventName, wakeupDelegate);
+    window.addEventListener(gravityWakeupEventName, wakeupDelegate);
+
+    // 6. fetch / XHR ラッパー（初回 1 回だけインストール）
+    if (natives.fetch) {
+      window.fetch = function observedGeminiFetch(input, init) {
+        return impl.fetch(input, init);
+      };
+    }
+
+    if (typeof natives.xhrOpen === "function" && typeof natives.xhrSend === "function") {
+      XMLHttpRequest.prototype.open = function observedGeminiXhrOpen(method, url, ...rest) {
+        return impl.xhrOpen.call(this, method, url, ...rest);
+      };
+      XMLHttpRequest.prototype.send = function observedGeminiXhrSend(...args) {
+        return impl.xhrSend.apply(this, args);
+      };
+    }
   }
+
+  healLegacyActiveAttribute();
+  syncKeepaliveLock();
+  try {
+    document.documentElement?.setAttribute?.("data-gg-core-bridge", String(coreBridgeVersion));
+  } catch {}
 
   globalThis[bridgeKey] = {
     version: coreBridgeVersion,
+    delegateKey: coreDelegateKey,
+    swapCount: coreDelegate.swapCount,
     pulse: pulseForegroundWakeup,
     syncKeepaliveLock,
-    isLockHeld: () => keepaliveLockHeld,
+    isLockHeld: () => state.keepaliveLockHeld,
     isEmulationActive,
     navigateSpa: globalThis[spaBridgeKey]?.navigateSpa
   };
