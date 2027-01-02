@@ -217,3 +217,82 @@ test("PR-1 動作検証: single-flight スケジューラのコアレスと pend
   ctx.clearPendingFocusIfMatched("conv-target");
   assert.equal(ctx.getActivePendingFocusConvId(), "", "目的タブ ID 到達で即解除される");
 });
+
+test("PR-1 回帰テスト: renderAutoApproval 経路の楽観描画で pendingFocus 保護が消えず旧 activeTab で巻き戻らない", () => {
+  const popup = readText("../popup.js");
+
+  // renderAutoApproval 本体で clearPendingFocusIfMatched を呼んでいないこと（楽観描画での即解除防止）
+  const renderStart = popup.indexOf("function renderAutoApproval(payload) {");
+  const renderEnd = popup.indexOf("async function refreshAutoApproval() {", renderStart);
+  assert.ok(renderStart > 0 && renderEnd > renderStart);
+  const renderBody = popup.slice(renderStart, renderEnd);
+  assert.ok(
+    !renderBody.includes("clearPendingFocusIfMatched("),
+    "renderAutoApproval 内で clearPendingFocusIfMatched を呼ぶと楽観描画直後に保護が解除される"
+  );
+
+  // applyFastFocusResult + renderAutoApproval 内の保護ブロックを切り出して実挙動を検証
+  const focusStart = popup.indexOf("let autoApprovalRenderSeq = 0;");
+  const focusEnd = popup.indexOf("const SAFE_RETRY_AUTO_APPROVAL_ACTIONS =");
+  const fastFocusStart = popup.indexOf("let postFocusRefreshTimer = null;");
+  const fastFocusEnd = popup.indexOf("function renderAutoApproval(payload) {", fastFocusStart);
+  const guardStart = popup.indexOf("const protectedFocusId = getActivePendingFocusConvId();", renderStart);
+  const guardEnd = popup.indexOf("// 上段の一覧フィルタ自動追従はオプトイン", guardStart);
+  const dockGuardStart = popup.indexOf("if (payload.activeTab?.id && !protectedFocusId)", guardEnd);
+  const dockGuardEnd = popup.indexOf("const dockFallbackConv =", dockGuardStart);
+  assert.ok(focusStart > 0 && fastFocusStart > 0 && guardStart > 0 && dockGuardStart > 0);
+
+  const guardSnippet = `${popup.slice(guardStart, guardEnd)}\n${popup.slice(dockGuardStart, dockGuardEnd)}`;
+  const ctx = {
+    Date,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    scheduleAutoApprovalRefresh: () => {},
+    projectUiState: { lastActiveTabId: "conv-A", selectedDetailConvId: "conv-A" },
+    uiState: {
+      lastPayload: {
+        config: {},
+        activeTab: { id: "conv-A", title: "Task A" }
+      }
+    }
+  };
+  ctx.renderAutoApproval = (payload) => {
+    const activeTab = payload.activeTab;
+    const merged = [
+      { id: "conv-A", title: "Task A" },
+      { id: "conv-B", title: "Task B" }
+    ];
+    ctx.__tmpPayload = payload;
+    ctx.__tmpActiveTab = activeTab;
+    ctx.__tmpMerged = merged;
+    vm.runInContext(
+      `(() => { const payload = __tmpPayload; const activeTab = __tmpActiveTab; const merged = __tmpMerged;\n${guardSnippet}\n})();`,
+      ctx
+    );
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${popup.slice(focusStart, focusEnd)}\n${popup.slice(fastFocusStart, fastFocusEnd)}\n` +
+    `this.markPendingFocus = markPendingFocus;` +
+    `this.getActivePendingFocusConvId = getActivePendingFocusConvId;` +
+    `this.applyFastFocusResult = applyFastFocusResult;`,
+    ctx
+  );
+
+  // 1) conv-B クリック → 楽観描画（scheduleFullSync === false）後でも pendingFocus 保護が維持される
+  ctx.markPendingFocus("conv-B", 2500);
+  ctx.applyFastFocusResult({ activeTab: { id: "conv-B", title: "Task B" } }, false);
+  assert.equal(ctx.getActivePendingFocusConvId(), "conv-B", "楽観描画後に pendingFocus 保護が消えてはいけない");
+  assert.equal(ctx.projectUiState.selectedDetailConvId, "conv-B");
+  assert.equal(ctx.projectUiState.lastActiveTabId, "conv-B");
+
+  // 2) タブ切替遅延で旧 activeTab (conv-A) を含む status 応答が届いても conv-B から巻き戻らない
+  ctx.renderAutoApproval({ config: {}, activeTab: { id: "conv-A", title: "Task A" } });
+  assert.equal(ctx.getActivePendingFocusConvId(), "conv-B", "旧 activeTab 応答では解除されない");
+  assert.equal(ctx.projectUiState.selectedDetailConvId, "conv-B", "selectedDetailConvId が旧 conv-A に巻き戻らない");
+  assert.equal(ctx.projectUiState.lastActiveTabId, "conv-B", "lastActiveTabId が旧 conv-A に巻き戻らない");
+
+  // 3) サーバー確定応答（scheduleFullSync === true）が conv-B を返したら即解除される
+  ctx.applyFastFocusResult({ activeTab: { id: "conv-B", title: "Task B" } }, true);
+  assert.equal(ctx.getActivePendingFocusConvId(), "", "サーバー確定応答一致で pendingFocus が解除される");
+});

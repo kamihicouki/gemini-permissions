@@ -4495,7 +4495,7 @@ function renderAutoApproval(payload) {
 
   // v4.6.0: 開いている Gemini タスクが切り替わったら下段パネル（関連・詳細）を自動追従させる
   // ただしクリック遷移中の pendingFocusConvId 保護期間中は古い activeTab.id で巻き戻さない
-  clearPendingFocusIfMatched(activeTab?.id);
+  // （解除はサーバー確定応答の applyFastFocusResult(res, true) と TTL 失効のみで行う）
   const protectedFocusId = getActivePendingFocusConvId();
   const activeConvObj = activeTab?.id ? merged.find((c) => c.id === activeTab.id) : null;
   if (activeTab?.id && activeTab.id !== projectUiState.lastActiveTabId && (!protectedFocusId || activeTab.id === protectedFocusId)) {
