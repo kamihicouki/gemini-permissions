@@ -15,32 +15,140 @@
   const gravityActiveAttr = "data-gemini-gravity-active";
   const wakeupEventName = "gemini-permissions:wakeup";
   const gravityWakeupEventName = "gemini-gravity:wakeup";
-  const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許)$/i;
-  const primaryAllowLabelPattern = /^(?:allow|approve|permit|accept|approve\s+(?:and|&)\s+continue|allow\s+(?:and|&)\s+continue|unblock|yes,?\s*(?:allow|approve)|許可|許可する|許可して続行(?:する)?|承認|承認する|承認して続行(?:する)?|タスクを承認(?:する)?|ブロックを解除(?:する)?|承諾|承諾する|はい、?\s*(?:許可|承認)(?:する)?|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許)$/i;
+  const alwaysAllowLabelPattern = /^(?:always\s+allow|allow\s+always|always\s+permit|always\s+approve|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|常に承認|常に承認する|すべて承認|すべて承認する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|この会話では常に許可(?:する)?|このタスクでは常に許可(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許)$/i;
+  const primaryAllowLabelPattern = /^(?:allow|approve|permit|accept|authorize|allow\s+access|grant\s+access|approve\s+(?:and|&)\s+continue|allow\s+(?:and|&)\s+continue|unblock|yes,?\s*(?:allow|approve)|許可|許可する|許可して続行(?:する)?|(?:[^.!?\n]{1,40}への)?アクセスを許可(?:する)?|接続を許可(?:する)?|実行を許可(?:する)?|承認|承認する|承認して続行(?:する)?|タスクを承認(?:する)?|ブロックを解除(?:する)?|承諾|承諾する|はい、?\s*(?:許可|承認)(?:する)?|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許)$/i;
   const onceAllowLabelPattern = /^(?:allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|仅允许这一次|仅允许一次|仅本次允许|允许一次|仅此一次|仅这一次|僅允許這一次|僅允許一次|僅本次允許|允許一次|僅此一次|僅這一次)$/i;
-  const proceedAllowLabelPattern = /^(?:confirm|confirm\s+(?:and|&)\s+continue|continue|proceed|resume|run|run\s+command|execute|yes,?\s*(?:continue|proceed)|確認|確認する|確認して続行(?:する)?|実行|実行する|続行|続行する|続ける|再開|再開する|はい、?\s*続行(?:する)?|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
+  const proceedAllowLabelPattern = /^(?:confirm|confirm\s+(?:and|&)\s+continue|continue|continue\s+without\s+(?:a\s+)?backup|proceed|resume|run|run\s+command|execute|yes,?\s*(?:continue|proceed)|確認|確認する|確認して続行(?:する)?|実行|実行する|続行|続行する|続ける|このまま続行(?:する)?|バックアップ(?:なし|を行わず)に続行(?:する)?|再開|再開する|はい、?\s*続行(?:する)?|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
   const pairedYesAllowLabelPattern = /^(?:yes|はい)$/i;
-  const explicitPermissionLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|approve\s+(?:and|&)\s+continue|allow\s+(?:and|&)\s+continue|unblock|permit|yes,?\s*(?:allow|approve)|許可|許可する|許可して続行(?:する)?|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|承認して続行(?:する)?|タスクを承認(?:する)?|ブロックを解除(?:する)?|はい、?\s*(?:許可|承認)(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|僅允許這一次|僅允許一次|僅本次允許|允許一次)$/i;
-  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|allow\s+all|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|approve\s+(?:and|&)\s+continue|allow\s+(?:and|&)\s+continue|unblock|permit|accept|confirm|confirm\s+(?:and|&)\s+continue|continue|proceed|resume|run|run\s+command|execute|yes,?\s*(?:allow|approve|continue|proceed)|許可|許可する|許可して続行(?:する)?|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|承認|承認する|承認して続行(?:する)?|タスクを承認(?:する)?|ブロックを解除(?:する)?|承諾|承諾する|確認|確認する|確認して続行(?:する)?|実行|実行する|続行|続行する|続ける|再開|再開する|はい、?\s*(?:許可|承認|続行)(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|仅此一次|仅这一次|僅允許這一次|僅允許一次|僅本次允許|允許一次|僅此一次|僅這一次|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
+  const explicitPermissionLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|always\s+approve|allow\s+all|allow\s+access|grant\s+access|authorize|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|approve\s+(?:and|&)\s+continue|allow\s+(?:and|&)\s+continue|continue\s+without\s+(?:a\s+)?backup|unblock|permit|yes,?\s*(?:allow|approve)|許可|許可する|許可して続行(?:する)?|(?:[^.!?\n]{1,40}への)?アクセスを許可(?:する)?|接続を許可(?:する)?|実行を許可(?:する)?|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|常に承認|常に承認する|すべて承認|すべて承認する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|この会話では常に許可(?:する)?|このタスクでは常に許可(?:する)?|バックアップ(?:なし|を行わず)に続行(?:する)?|承認|承認する|承認して続行(?:する)?|タスクを承認(?:する)?|ブロックを解除(?:する)?|はい、?\s*(?:許可|承認)(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|僅允許這一次|僅允許一次|僅本次允許|允許一次)$/i;
+  const allowLabelPattern = /^(?:allow|allow\s+once|allow\s+this\s+time|allow\s+just\s+once|allow\s+for\s+now|always\s+allow|allow\s+always|always\s+permit|always\s+approve|allow\s+all|allow\s+access|grant\s+access|authorize|allow\s+for\s+this\s+(?:session|chat|conversation)|allow\s+in\s+this\s+(?:session|chat|conversation)|approve|approve\s+(?:and|&)\s+continue|allow\s+(?:and|&)\s+continue|unblock|permit|accept|confirm|confirm\s+(?:and|&)\s+continue|continue|continue\s+without\s+(?:a\s+)?backup|proceed|resume|run|run\s+command|execute|yes,?\s*(?:allow|approve|continue|proceed)|許可|許可する|許可して続行(?:する)?|(?:[^.!?\n]{1,40}への)?アクセスを許可(?:する)?|接続を許可(?:する)?|実行を許可(?:する)?|一度許可|一度許可する|一度だけ許可|一度だけ許可する|一度のみ許可|一度のみ許可する|1度許可|1度許可する|1度だけ許可|1度だけ許可する|1度のみ許可|1度のみ許可する|今回のみ許可|今回のみ許可する|今回だけ許可|今回だけ許可する|1回許可|1回許可する|1回だけ許可|1回だけ許可する|1回のみ許可|1回のみ許可する|今回のみ|一度のみ|一度だけ|1回のみ|1回だけ|常に許可|常に許可する|いつも許可|いつも許可する|すべて許可|すべて許可する|常に承認|常に承認する|すべて承認|すべて承認する|今後(?:は)?常に許可(?:する)?|このセッション中は許可(?:する)?|このチャットでは常に許可(?:する)?|この会話では常に許可(?:する)?|このタスクでは常に許可(?:する)?|承認|承認する|承認して続行(?:する)?|タスクを承認(?:する)?|ブロックを解除(?:する)?|承諾|承諾する|確認|確認する|確認して続行(?:する)?|実行|実行する|続行|続行する|続ける|このまま続行(?:する)?|バックアップ(?:なし|を行わず)に続行(?:する)?|再開|再開する|はい、?\s*(?:許可|承認|続行)(?:する)?|始终允许|总是允许|全部允许|在此(?:会话|对话)中始终允许|在此(?:会话|对话)中总是允许|始終允許|總是允許|全部允許|在此(?:會話|對話)中始終允許|在此(?:會話|對話)中總是允許|允许|批准|同意|接受|是[，,]?\s*允许|允許|是[，,]?\s*允許|仅允许这一次|仅允许一次|仅本次允许|允许一次|仅此一次|仅这一次|僅允許這一次|僅允許一次|僅本次允許|允許一次|僅此一次|僅這一次|确认|确定|继续|运行|运行命令|执行|执行命令|是[，,]?\s*继续|確認|確定|繼續|運行|運行命令|執行|執行命令|是[，,]?\s*繼續)$/i;
   const rejectLabelPattern = /^(?:reject|deny|cancel|decline|disallow|skip|stop|abort|dismiss|don['’]t\s+allow|do\s+not\s+allow|not\s+now|no|拒否|拒否する|許可しない|不許可|承認しない|実行しない|続行しない|停止|停止する|中止|中止する|スキップ|スキップする|キャンセル|却下|いいえ|今はしない|拒绝|不允许|不同意|取消|跳过|停止|中止|关闭|否|暂不|不批准|不执行|不继续|拒絕|不允許|跳過|關閉|暫不|不執行|不繼續)$/i;
   const retryCooldownMs = 800;
   const maxUnconfirmedRetries = 4;
+  const approvedRelockReleaseMs = 5000;
+  const unconfirmedResetAfterMs = 12000;
+  const stateUnavailableResetAfterMs = 10000;
+  const wakeRetryDelays = [140, 360, 850];
 
   const cardIds = new WeakMap();
-  const approvedButtons = new WeakSet();
+  const approvedButtons = new WeakMap();
   const notifiedPendingCards = new WeakSet();
-  const unconfirmedAttempts = new WeakMap();
-  const stateUnavailableAttempts = new WeakMap();
+  let unconfirmedAttempts = new WeakMap();
+  let stateUnavailableAttempts = new WeakMap();
   const reportedHeldReasons = new WeakMap();
   const explicitOnlyFallbackCards = new WeakSet();
   const cardDiscoveryMeta = new WeakMap();
+  const trackedTimers = new Set();
+  const patrolNavigateTimers = new Set();
+  let disposed = false;
+  let lastEmittedLiveStatusKey = "";
+  let patrolNavState = { targetCid: "", preNavTurnSig: "", startedAt: 0 };
+  let lastVirtualScrollFollowupAt = 0;
+  let virtualScrollFollowupTimer;
+  let lastUserScrollIntentAt = 0;
 
-  async function sendRuntimeMessageWithWakeRetry(payload, retryDelays = [140, 360], options = {}) {
+  function onGlobalUserScrollIntent() {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
+    lastUserScrollIntentAt = Date.now();
+  }
+
+  function isInvalidatedContextError(err) {
+    return /Extension context invalidated/i.test(String(err?.message || err || ""));
+  }
+
+  function isExtensionContextValid() {
+    if (disposed) return false;
+    try {
+      return Boolean(globalThis.chrome?.runtime?.id);
+    } catch {
+      return false;
+    }
+  }
+
+  function trackTimeout(fn, delayMs) {
+    if (disposed) return undefined;
+    const tid = setTimeout(() => {
+      trackedTimers.delete(tid);
+      if (disposed || !isExtensionContextValid()) {
+        dispose();
+        return;
+      }
+      fn();
+    }, delayMs);
+    trackedTimers.add(tid);
+    return tid;
+  }
+
+  function clearTrackedTimeout(tid) {
+    if (tid === undefined || tid === null) return;
+    clearTimeout(tid);
+    trackedTimers.delete(tid);
+  }
+
+  function clearPatrolNavigateTimers() {
+    for (const tid of patrolNavigateTimers) {
+      clearTrackedTimeout(tid);
+    }
+    patrolNavigateTimers.clear();
+  }
+
+  function safeRuntimeSendMessage(payload, { onCatch = null } = {}) {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return Promise.resolve(undefined);
+    }
+    try {
+      const p = chrome.runtime.sendMessage(payload);
+      if (p && typeof p.catch === "function") {
+        return p.catch((err) => {
+          if (isInvalidatedContextError(err) || !isExtensionContextValid()) {
+            dispose();
+          }
+          if (typeof onCatch === "function") onCatch(err);
+          return undefined;
+        });
+      }
+      return Promise.resolve(p);
+    } catch (err) {
+      if (isInvalidatedContextError(err) || !isExtensionContextValid()) {
+        dispose();
+      }
+      if (typeof onCatch === "function") onCatch(err);
+      return Promise.resolve(undefined);
+    }
+  }
+
+  function resetApprovalAttemptLocks() {
+    unconfirmedAttempts = new WeakMap();
+    stateUnavailableAttempts = new WeakMap();
+  }
+
+  function isButtonLockedAsApproved(allow) {
+    const entry = approvedButtons.get(allow);
+    if (!entry) return false;
+    const approvedAt = typeof entry === "number" ? entry : Number(entry.approvedAt) || 0;
+    // クリック直後に一瞬 :disabled になって登録された後、裏タブ RPC 失敗等で再び有効に戻り
+    // 5000ms 以上承認待ちカードとして残存している場合はロックを解除して再承認可能にする
+    if (approvedAt > 0 && (Date.now() - approvedAt) >= approvedRelockReleaseMs && isAvailable(allow)) {
+      approvedButtons.delete(allow);
+      return false;
+    }
+    return true;
+  }
+
+  async function sendRuntimeMessageWithWakeRetry(payload, retryDelays = wakeRetryDelays, options = {}) {
     const shouldContinueRetry = typeof options?.shouldContinueRetry === "function"
       ? options.shouldContinueRetry
       : null;
     let lastRes = undefined;
     for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      if (disposed || !isExtensionContextValid()) {
+        dispose();
+        return undefined;
+      }
       if (attempt > 0 && shouldContinueRetry && !shouldContinueRetry()) {
         return { granted: false, reason: "changed-before-click", abortedBeforeRetry: true };
       }
@@ -53,11 +161,19 @@
             return res;
           }
         }
-      } catch {
+      } catch (err) {
+        if (isInvalidatedContextError(err) || !isExtensionContextValid()) {
+          dispose();
+          return undefined;
+        }
         // MV3 Service Worker waking or reloading; retry after short backoff
       }
       if (attempt < retryDelays.length) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+        await new Promise((resolve) => trackTimeout(resolve, retryDelays[attempt]));
+        if (disposed || !isExtensionContextValid()) {
+          dispose();
+          return undefined;
+        }
         if (shouldContinueRetry && !shouldContinueRetry()) {
           return { granted: false, reason: "changed-before-click", abortedBeforeRetry: true };
         }
@@ -179,6 +295,7 @@
     if (shouldPoll && fallbackScanInterval === undefined) {
       fallbackScanInterval = setInterval(() => {
         if (Date.now() < inFlightSpaNavUntil) return;
+        if (disposed || !isExtensionContextValid()) { dispose(); return; }
         if (location.href !== lastObservedHref) {
           onUrlChanged();
           return;
@@ -216,16 +333,18 @@
       scheduleReport();
     } else {
       observer.disconnect();
-      clearTimeout(timer);
+      clearTrackedTimeout(timer);
       timer = undefined;
-      clearTimeout(retryTimer);
+      clearTrackedTimeout(retryTimer);
       retryTimer = undefined;
-      clearTimeout(immediateEvalTimer);
+      clearTrackedTimeout(immediateEvalTimer);
       immediateEvalTimer = undefined;
-      clearTimeout(deleteModalCheckTimer);
+      clearTrackedTimeout(deleteModalCheckTimer);
       deleteModalCheckTimer = undefined;
-      clearTimeout(heartbeatFollowupTimer);
+      clearTrackedTimeout(heartbeatFollowupTimer);
       heartbeatFollowupTimer = undefined;
+      clearTrackedTimeout(virtualScrollFollowupTimer);
+      virtualScrollFollowupTimer = undefined;
     }
   }
 
@@ -236,6 +355,10 @@
   }
 
   function onUrlChanged({ deferSidebarScan = false, knownTitle = "", knownInSidebar = false } = {}) {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
     lastObservedHref = location.href;
     lastStatus = undefined;
     const now = Date.now();
@@ -274,7 +397,7 @@
     ) {
       const watchSnap = { ...activeConvEntryWatch };
       const bouncedCid = watchSnap.cid;
-      setTimeout(() => {
+      trackTimeout(() => {
         if (reportedDeletedConvIds.has(bouncedCid)) return;
         if (!isRootGeminiAppLocation()) return;
         if (Date.now() - lastUserNewChatClickAt <= 4500) return;
@@ -305,6 +428,10 @@
   }
 
   function onVisibilityChange() {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
     if (dashboardMonitoring || isTargetConversation()) {
       scheduleReport();
     }
@@ -343,6 +470,10 @@
   let inFlightSpaNavUntil = 0;
 
   function onDomMutation(mutations) {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
     // v4.19.13: Suppress mid-click MutationObserver microtask hijack of onUrlChanged() while SPA switch is in flight
     if (Date.now() < inFlightSpaNavUntil) return;
     if (location.href !== lastObservedHref) {
@@ -358,7 +489,7 @@
       if (touchedOverlay) {
         checkDeleteConfirmationModal();
       } else if (deleteModalCheckTimer === undefined) {
-        deleteModalCheckTimer = setTimeout(() => {
+        deleteModalCheckTimer = trackTimeout(() => {
           deleteModalCheckTimer = undefined;
           checkDeleteConfirmationModal();
         }, 220);
@@ -369,6 +500,10 @@
   }
 
   function scheduleImmediateAutoApproval() {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
     if (!isTargetConversation()) return;
     const now = Date.now();
     const elapsed = now - lastImmediateEvalAt;
@@ -378,6 +513,10 @@
       lastImmediateEvalAt = now;
       queueMicrotask(() => {
         microtaskScheduled = false;
+        if (disposed || !isExtensionContextValid()) {
+          dispose();
+          return;
+        }
         if (isTargetConversation()) {
           void evaluateAutoApproval();
         }
@@ -385,7 +524,7 @@
       return;
     }
     if (immediateEvalTimer !== undefined) return;
-    immediateEvalTimer = setTimeout(() => {
+    immediateEvalTimer = trackTimeout(() => {
       immediateEvalTimer = undefined;
       lastImmediateEvalAt = Date.now();
       if (isTargetConversation()) {
@@ -395,8 +534,12 @@
   }
 
   function scheduleDelayedRetry(delayMs = retryCooldownMs + 150) {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
     if (retryTimer !== undefined || !isTargetConversation()) return;
-    retryTimer = setTimeout(() => {
+    retryTimer = trackTimeout(() => {
       retryTimer = undefined;
       if (isTargetConversation()) {
         emitBridgeWakeup();
@@ -405,7 +548,48 @@
     }, delayMs);
   }
 
+  function emitConversationLiveStatusIfChanged(pendingCountOverride = null) {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
+    const cid = extractConversationId(location.href);
+    if (!cid) return;
+    let pendingCount = pendingCountOverride;
+    if (pendingCount === null || !Number.isFinite(pendingCount)) {
+      try {
+        pendingCount = collectPendingConfirmationCards().length;
+      } catch {
+        pendingCount = 0;
+      }
+    }
+    let liveState = "idle";
+    if (pendingCount > 0) {
+      liveState = "pending";
+    } else if (isActiveChatThreadStreaming()) {
+      liveState = "streaming";
+    }
+    // 会話ハイドレーション中は一時的な idle で PR-2 側の attention 赤旗を消さない
+    if (liveState === "idle" && !hasRenderedTurnsInMain()) return;
+    const key = `${cid}::${liveState}::${pendingCount}`;
+    if (key === lastEmittedLiveStatusKey) return;
+    lastEmittedLiveStatusKey = key;
+    void safeRuntimeSendMessage({
+      source: "gemini-auto-approval",
+      type: "conversation-live-status",
+      id: cid,
+      liveState,
+      pendingCount,
+      url: location.href,
+      title: document.title || ""
+    });
+  }
+
   function scheduleReport() {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
     const targetActive = isTargetConversation();
     const active = dashboardMonitoring || targetActive;
     if (!active) return;
@@ -415,7 +599,7 @@
     }
 
     if (timer !== undefined) return;
-    timer = setTimeout(() => {
+    timer = trackTimeout(() => {
       timer = undefined;
       if (dashboardMonitoring) {
         const state = currentState();
@@ -423,25 +607,28 @@
         const key = JSON.stringify([state.url, status]);
         if (state.url && key !== lastStatus) {
           lastStatus = key;
-          void chrome.runtime.sendMessage({ source: "gemini-dashboard-content", url: state.url, status })
-            .catch(() => { if (lastStatus === key) lastStatus = undefined; });
+          void safeRuntimeSendMessage(
+            { source: "gemini-dashboard-content", url: state.url, status },
+            { onCatch: () => { if (lastStatus === key) lastStatus = undefined; } }
+          );
         }
       }
       reportQuotaStatusIfChanged(false);
       // 新規の承認待ちカードが出現したらサウンド通知キューを送信（同一カードは1回のみ）
       const pendingCards = collectPendingConfirmationCards();
+      emitConversationLiveStatusIfChanged(pendingCards.length);
       for (const el of pendingCards) {
         if (notifiedPendingCards.has(el)) continue;
         const inspected = inspectCardElement(el);
         if (!inspected) continue;
         notifiedPendingCards.add(el);
-        void chrome.runtime.sendMessage({
+        void safeRuntimeSendMessage({
           source: "gemini-auto-approval-content",
           type: "pending-detected",
           url: currentUrl() || location.href,
           conversationId: extractConversationId(currentUrl() || location.href),
           isTurbo: isTargetConversation()
-        }).catch(() => {});
+        });
       }
       if (isTargetConversation() && pendingCards.length > 0) {
         void evaluateAutoApproval();
@@ -459,12 +646,40 @@
       .trim();
   }
 
+  function computeButtonChildSignature(button) {
+    const childCount = Number(button.childElementCount ?? button.children?.length ?? 0);
+    let sig = "";
+    try {
+      const descendants = typeof button.querySelectorAll === "function"
+        ? button.querySelectorAll("*")
+        : (Array.isArray(button.children) ? button.children : []);
+      const limit = Math.min(descendants.length || 0, 12);
+      for (let i = 0; i < limit; i++) {
+        const node = descendants[i];
+        if (!node) continue;
+        const tag = String(node.tagName || "");
+        const ariaHidden = String(node.getAttribute?.("aria-hidden") ?? "");
+        const hidden = String(node.getAttribute?.("hidden") ?? "");
+        const cls = typeof node.className === "string" ? node.className.slice(0, 24) : "";
+        sig += `${tag}:${ariaHidden}:${hidden}:${cls}|`;
+      }
+    } catch {}
+    return { childCount, childSig: sig };
+  }
+
   function extractButtonLabelCandidates(button) {
     if (!button) return [];
     const rawText = String(button.textContent || "");
     const ariaLabel = String(button.getAttribute?.("aria-label") || "");
+    const { childCount, childSig } = computeButtonChildSignature(button);
     const cached = buttonLabelCache.get(button);
-    if (cached && cached.rawText === rawText && cached.ariaLabel === ariaLabel) {
+    if (
+      cached &&
+      cached.rawText === rawText &&
+      cached.ariaLabel === ariaLabel &&
+      cached.childCount === childCount &&
+      cached.childSig === childSig
+    ) {
       return cached.candidates;
     }
     const candidates = [];
@@ -492,7 +707,7 @@
     }
     push(rawText);
     push(ariaLabel);
-    try { buttonLabelCache.set(button, { rawText, ariaLabel, candidates }); } catch {}
+    try { buttonLabelCache.set(button, { rawText, ariaLabel, childCount, childSig, candidates }); } catch {}
     return candidates;
   }
 
@@ -522,7 +737,8 @@
     return isElementVisibleOrBackgroundLive(button, scanCache);
   }
 
-  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|运行命令|执行命令|请审核你认为可能敏感的操作和信息|了解相关风险|权限|是否继续|(?<![不未已]|不再|禁止|无法|不能|无权)允许[^。！？；\n]{0,40}使用|是否允许|不再询问|授权|上传到共享|運行命令|執行命令|請審核你認為可能敏感的操作和資訊|了解相關風險|權限|是否繼續|(?<![不未已]|不再|禁止|無法|不能|無權)允許[^。！？；\n]{0,40}使用|是否允許|不再詢問|授權|上傳到共享|确认|確認|\{"[a-z0-9_.-]+":)/i;
+  const genericToolConfirmHintRe = /(?:allow\s+gemini\s+to|allow\s+.*\s+to\s+use|allow\s+access|grant\s+access|authorize|do\s+you\s+want\s+to\s+(?:continue|proceed|allow)|upload\s+to\s+shared|shared\s+with\s+others|on\s+your\s+machine|run\s+[a-z0-9_.-]+\?|execute|permission|google\s+drive|gmail|google\s+calendar|google\s+docs|google\s+sheets|workspace|backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|failed\s+backups?|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行|バックアップ(?:の)?失敗|確認|許可しますか|許可を求める|使用を許可|接続を許可|アクセスを許可|実行を許可|このアプリでの操作を許可|次回以降は確認しない|続行してもよろしいですか|実行しますか|承認しますか|アクセスを求め|アップロードしますか|共有フォルダ|マシン上|ローカル|ツール|コマンド|运行命令|执行命令|请审核你认为可能敏感的操作和信息|了解相关风险|权限|是否继续|(?<![不未已]|不再|禁止|无法|不能|无权)允许[^。！？；\n]{0,40}使用|是否允许|不再询问|授权|上传到共享|運行命令|執行命令|請審核你認為可能敏感的操作和資訊|了解相關風險|權限|是否繼續|(?<![不未已]|不再|禁止|無法|不能|無權)允許[^。！？；\n]{0,40}使用|是否允許|不再詢問|授權|上傳到共享|确认|確認|\{"[a-z0-9_.-]+":)/i;
+  const generalSettingsModalTitlePattern = /^(?:設定|一般設定|環境設定|通知の設定|外観|テーマ|言語(?:設定)?|キーボード\s*ショートカット|カスタム指示|プライバシー|利用状況|プランを管理|settings|preferences|notification\s+settings|keyboard\s+shortcuts|appearance|theme|language|privacy(?:\s+settings)?|usage\s+limits|manage\s+plan)$/i;
   const approvalExcludedAreaSelector = [
     "nav",
     "bard-sidenav",
@@ -573,7 +789,25 @@
   const cardBoundarySelector = "model-response, message-content, [data-message-id], [data-response-id], response-container, .response-container, infinite-scroller, #chat-history, main, [role='main'], chat-window, .cdk-overlay-container";
   // Strict active step counter or explicit permission prompt ONLY (never bare nouns like "パソコン", "確認", "ツール")
   const activeStepProgressRe = /(?:ステップ\s*\d+\s*\/\s*\d+|步骤\s*\d+\s*\/\s*\d+|步驟\s*\d+\s*\/\s*\d+|\bstep\s+\d+\s*(?:\/|of)\s*\d+)/i;
-  const strictStepOrApprovalPromptRe = /(?:allow\s+gemini\s+to\b|allow\s+\S.*\s+to\s+use\b|do\s+you\s+want\s+to\s+(?:allow|proceed|continue)\b|このアプリでの操作を許可|使用を許可しますか|アクセスを許可しますか|実行を許可しますか|許可しますか|続行してもよろしいですか|(?<![不未已]|不再|禁止|无法|不能|无权)允许\s*gemini\s*(?:使用|访问|执行|调用|操作|读取|写入)|(?<![不未已]|不再|禁止|無法|不能|無權)允許\s*gemini\s*(?:使用|存取|訪問|執行|調用|操作|讀取|寫入)|(?<![不未已]|不再|禁止|无法|不能|无权)允许[^。！？；\n]{0,40}使用|(?<![不未已]|不再|禁止|無法|不能|無權)允許[^。！？；\n]{0,40}使用|是否允许|是否允許|是否继续|是否繼續|请审核你认为可能敏感的操作和信息|請審核你認為可能敏感的操作和資訊)/i;
+  const strictStepOrApprovalPromptRe = /(?:allow\s+gemini\s+to\b|allow\s+\S.*\s+to\s+use\b|do\s+you\s+want\s+to\s+(?:allow|proceed|continue)\b|このアプリでの操作を許可|使用を許可しますか|アクセスを許可しますか|実行を許可しますか|接続を許可しますか|許可しますか|続行してもよろしいですか|(?<![不未已]|不再|禁止|无法|不能|无权)允许\s*gemini\s*(?:使用|访问|执行|调用|操作|读取|写入)|(?<![不未已]|不再|禁止|無法|不能|無權)允許\s*gemini\s*(?:使用|存取|訪問|執行|調用|操作|讀取|寫入)|(?<![不未已]|不再|禁止|无法|不能|无权)允许[^。！？；\n]{0,40}使用|(?<![不未已]|不再|禁止|無法|不能|無權)允許[^。！？；\n]{0,40}使用|是否允许|是否允許|是否继续|是否繼續|请审核你认为可能敏感的操作和信息|請審核你認為可能敏感的操作和資訊)/i;
+
+  function getNonCodeTextLength(el) {
+    if (!el) return 0;
+    const rawLen = (el.textContent || "").trim().length;
+    if (rawLen <= 3500) return rawLen;
+    if (typeof el.cloneNode !== "function") return rawLen;
+    try {
+      const clone = el.cloneNode(true);
+      if (typeof clone.querySelectorAll === "function") {
+        for (const codeNode of clone.querySelectorAll("pre, code, code-block, .code-block")) {
+          codeNode.remove?.();
+        }
+      }
+      return (clone.textContent || "").replace(/\s+/g, " ").trim().length;
+    } catch {
+      return rawLen;
+    }
+  }
 
   function isPlausibleCardHeight(rect, minHeight, maxHeight = 680) {
     const h = Number(rect?.height) || 0;
@@ -581,6 +815,57 @@
     // 裏タブでの未レイアウト状態・content-visibility: auto スキップ・display: contents / inline ラッパー (height === 0) を弾かない
     if (h === 0) return true;
     return false;
+  }
+
+  function isPlausibleCardTextLength(el, txt, maxRawLen = 30000, maxNonCodeLen = 3500, minLen = 6) {
+    const len = txt.length;
+    if (len < minLen) return false;
+    if (len <= maxRawLen) return true;
+    return getNonCodeTextLength(el) <= maxNonCodeLen;
+  }
+
+  function isExcludedDeleteOrSettingsSurface(surfaceEl) {
+    if (!surfaceEl) return true;
+    const rawText = (surfaceEl.textContent || "").replace(/\s+/g, " ").trim();
+    if (!rawText) return true;
+    // 削除確認モーダルは専用フローに任せて自動承認から必ず除外する
+    if (deleteModalTitlePattern.test(rawText)) return true;
+    // 一般設定モーダルのタイトルと一致する場合も除外（ただしバックアップ上限警告は除外しない）
+    const hasBackupAlert = /backup\s+can['’]?t\s+be\s+completed|backup\s+limit|continue\s+without\s+(?:a\s+)?backup|バックアップを完了できません|バックアップ(?:の)?上限|バックアップ(?:なし|を行わず)に続行/i.test(rawText);
+    if (!hasBackupAlert && typeof surfaceEl.querySelectorAll === "function") {
+      const titles = surfaceEl.querySelectorAll("h1, h2, h3, [mat-dialog-title], .mat-mdc-dialog-title, .mdc-dialog__title, [class*='dialog-title']");
+      for (const t of titles) {
+        const titleTxt = (t.textContent || "").replace(/\s+/g, " ").trim();
+        if (titleTxt && generalSettingsModalTitlePattern.test(titleTxt)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function hasSelfContainedConfirmPairWithContext(surfaceEl) {
+    if (!surfaceEl || surfaceEl.closest?.(approvalExcludedAreaSelector)) return false;
+    if (typeof surfaceEl.querySelector === "function" && surfaceEl.querySelector("[role='menu'], [role='listbox'], .mat-mdc-menu-panel, mat-dialog-container, [role='dialog'], [role='alertdialog'], .mdc-dialog")) {
+      return false;
+    }
+    if (isExcludedDeleteOrSettingsSurface(surfaceEl)) return false;
+    const buttons = Array.from(surfaceEl.querySelectorAll("button, [role='button']"))
+      .filter((b) => isAvailable(b) && !b.closest?.(approvalExcludedAreaSelector));
+    if (buttons.length < 2 || buttons.length > 6) return false;
+    // 削除ボタンを含むモーダルは除外
+    if (buttons.some((b) => deleteBtnLabelPattern.test(buttonLabel(b)))) return false;
+    const rejectBtns = buttons.filter((b) => matchesButtonPattern(b, rejectLabelPattern));
+    if (rejectBtns.length === 0) return false;
+    const explicitAllowBtns = buttons.filter((b) => !rejectBtns.includes(b) && matchesButtonPattern(b, explicitPermissionLabelPattern));
+    if (!selectStrictExplicitAllowButton(explicitAllowBtns)) return false;
+    const contextText = extractOverlayNonButtonText(surfaceEl);
+    if (!contextText) return false;
+    return (
+      activeStepProgressRe.test(contextText) ||
+      strictStepOrApprovalPromptRe.test(contextText) ||
+      genericToolConfirmHintRe.test(contextText)
+    );
   }
 
   const explicitNonInheritingHideStyleRe = /(?:^|;)\s*(?:display\s*:\s*none|opacity\s*:\s*0(?:\.0+)?)\s*(?:;|$)/i;
@@ -785,8 +1070,12 @@
 
   function hasSelfContainedOverlayStepContext(paneEl) {
     if (!paneEl || paneEl.closest?.(approvalExcludedAreaSelector)) return false;
+    if (isExcludedDeleteOrSettingsSurface(paneEl)) return false;
     const cleanText = extractNonProseOwnText(paneEl);
-    return Boolean(cleanText) && (activeStepProgressRe.test(cleanText) || strictStepOrApprovalPromptRe.test(cleanText));
+    if (Boolean(cleanText) && (activeStepProgressRe.test(cleanText) || strictStepOrApprovalPromptRe.test(cleanText))) {
+      return true;
+    }
+    return hasSelfContainedConfirmPairWithContext(paneEl);
   }
 
   function hasAllowedOverlayStepContext(paneEl, chatRootEl = null) {
@@ -996,7 +1285,8 @@
           if (innerBtns.length >= 2 && innerBtns.length <= 6) {
             const rect = container.getBoundingClientRect();
             const txt = (container.textContent || "").trim();
-            if (isPlausibleCardHeight(rect, 36, 680) && txt.length >= 6 && txt.length <= 3500) {
+            const maxCardHeight = (inActiveChatThread || hasReject) ? 3200 : 680;
+            if (isPlausibleCardHeight(rect, 36, maxCardHeight) && isPlausibleCardTextLength(container, txt, 30000, 3500, 6)) {
               // テキストが十分にある親カード層（タイトルや引数を含む層）まで 1〜2 段だけ広げる（scopeRoot 境界は厳守）
               let best = container;
               for (let up = 0; up < 2 && ((best.textContent || "").trim().length < 100) && best.parentElement && best.parentElement !== root && best.parentElement !== document.body; up++) {
@@ -1010,7 +1300,7 @@
                   .filter(isWithinSameBoundaryScope);
                 // Never merge buttons across a nested header or .cdk-overlay-pane boundary into an outer card
                 if (!scopeRoot && pBtns.some((b) => Boolean(b.closest?.(overlayOrHeaderSurfaceSelector)))) break;
-                if ((Number(pRect?.height) || 0) <= 680 && pBtns.length <= 6) {
+                if (isPlausibleCardHeight(pRect, 0, maxCardHeight) && pBtns.length <= 6) {
                   best = parent;
                 } else {
                   break;
@@ -1036,6 +1326,7 @@
 
       // 会話スレッド内（<model-response> 確定前のストリーミング枠）または上部ステップバー / CDKオーバーレイに明確な許可ボタン（「許可する」「一度許可する」「常に許可」「Allow」等）が出現した場合も救済
       if (!matchedCard && (inActiveChatThread || inOverlayOrHeader) && matchesButtonPattern(btn, explicitPermissionLabelPattern)) {
+        const singleMaxHeight = inActiveChatThread ? 3200 : 680;
         let singleContainer = btn.parentElement;
         for (let depth = 0; depth < 6 && singleContainer && singleContainer !== root && singleContainer !== document.body; depth++) {
           if (scopeRoot && !scopeRoot.contains(singleContainer)) break;
@@ -1047,7 +1338,7 @@
           if (innerBtns.length >= 1 && innerBtns.length <= 5) {
             const rect = singleContainer.getBoundingClientRect();
             const txt = (singleContainer.textContent || "").trim();
-            if (isPlausibleCardHeight(rect, 24, 680) && txt.length >= 2 && txt.length <= 3500) {
+            if (isPlausibleCardHeight(rect, 24, singleMaxHeight) && isPlausibleCardTextLength(singleContainer, txt, inActiveChatThread ? 30000 : 3500, 3500, 2)) {
               matchedCard = singleContainer;
               if (txt.length >= 24 || (scopeRoot && singleContainer === scopeRoot) || singleContainer.matches?.(overlayOrHeaderSurfaceSelector)) break;
             }
@@ -1232,10 +1523,10 @@
     syncObserver(false);
   }
 
-  function setAutoApprovalConfig(next, wakeup = false) {
+  function normalizeAutoApprovalConfig(next) {
     const rawDa = next?.deleteAssist;
     const secs = Number(rawDa?.countdownSeconds);
-    autoApprovalConfig = next && typeof next === "object"
+    return next && typeof next === "object"
       ? {
           masterPaused: next.masterPaused === true,
           singleTabFocusMode: next.singleTabFocusMode !== false,
@@ -1253,6 +1544,10 @@
           deleteAssist: { autoConfirmEnabled: false, countdownSeconds: 3, shortcutsEnabled: true },
           targets: []
         };
+  }
+
+  function setAutoApprovalConfig(next, wakeup = false) {
+    autoApprovalConfig = normalizeAutoApprovalConfig(next);
     syncObserver(wakeup);
   }
 
@@ -1356,15 +1651,43 @@
   }
 
   function canAttemptButton(allow) {
-    if (approvedButtons.has(allow)) return false;
+    if (isButtonLockedAsApproved(allow)) return false;
     const prev = unconfirmedAttempts.get(allow);
     if (!prev) return true;
-    if (prev.count >= maxUnconfirmedRetries) return false;
-    return (Date.now() - prev.lastAt) >= retryCooldownMs;
+    const elapsed = Date.now() - prev.lastAt;
+    if (prev.count >= maxUnconfirmedRetries) {
+      if (elapsed >= unconfirmedResetAfterMs) {
+        unconfirmedAttempts.delete(allow);
+        return true;
+      }
+      return false;
+    }
+    return elapsed >= retryCooldownMs;
   }
 
   function triggerRealisticApprovalClick(allow) {
-    const eventInit = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, buttons: 1 };
+    let clientX = 0;
+    let clientY = 0;
+    try {
+      const rect = allow.getBoundingClientRect?.();
+      if (rect && (Number(rect.width) > 0 || Number(rect.height) > 0)) {
+        clientX = Math.round((Number(rect.left) || 0) + (Number(rect.width) || 0) / 2);
+        clientY = Math.round((Number(rect.top) || 0) + (Number(rect.height) || 0) / 2);
+      }
+    } catch {}
+    const eventInit = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      button: 0,
+      buttons: 1,
+      clientX,
+      clientY
+    };
+    try {
+      allow.focus?.({ preventScroll: true });
+    } catch {}
     try {
       allow.dispatchEvent(new PointerEvent("pointerdown", { ...eventInit, pointerId: 1, isPrimary: true }));
       allow.dispatchEvent(new MouseEvent("mousedown", eventInit));
@@ -1388,7 +1711,7 @@
         element,
         flagged: inspected.flagged,
         knownLabel: inspected.knownLabel,
-        requiresPage: !inspected.knownLabel || inspected.flagged || approvedButtons.has(inspected.allow)
+        requiresPage: !inspected.knownLabel || inspected.flagged || isButtonLockedAsApproved(inspected.allow)
       };
     }
   }
@@ -1411,12 +1734,24 @@
   }
 
   function reportDecision(payload) {
-    return chrome.runtime.sendMessage({
+    return safeRuntimeSendMessage({
       source: "gemini-auto-approval-content",
       type: "report-decision",
       at: Date.now(),
       ...payload
-    }).catch(() => null);
+    }).then((res) => (res === undefined ? null : res));
+  }
+
+  function reportDecisionWithWakeRetry(payload, retryDelays = wakeRetryDelays) {
+    return sendRuntimeMessageWithWakeRetry(
+      {
+        source: "gemini-auto-approval-content",
+        type: "report-decision",
+        at: Date.now(),
+        ...payload
+      },
+      retryDelays
+    ).then((res) => (res === undefined ? null : res));
   }
 
   function reportHeldOnce(element, reason, detail, url, command) {
@@ -1456,7 +1791,13 @@
         attributes: true,
         attributeFilter: observedAttributes
       });
-      const timeoutId = setTimeout(() => done(hasCardTransitioned(element, allow, hadDraftApproval)), timeoutMs);
+      const timeoutId = setTimeout(() => {
+        if (disposed) {
+          done(false);
+          return;
+        }
+        done(hasCardTransitioned(element, allow, hadDraftApproval));
+      }, timeoutMs);
     });
   }
 
@@ -1504,7 +1845,7 @@
           cardKey,
           command: initialCommand
         },
-        [140, 360],
+        wakeRetryDelays,
         {
           shouldContinueRetry: () => verifyClaimedCardIdentity(element, identitySpec).ok
         }
@@ -1516,11 +1857,20 @@
           return;
         }
         if (!claimResult || claimResult.reason === "state-unavailable") {
-          const prevTries = stateUnavailableAttempts.get(element) || 0;
+          const rawPrev = stateUnavailableAttempts.get(element);
+          const prev = typeof rawPrev === "number"
+            ? { count: rawPrev, lastAt: 0 }
+            : (rawPrev || { count: 0, lastAt: 0 });
+          const now = Date.now();
+          const expired = prev.lastAt > 0 && (now - prev.lastAt) >= stateUnavailableResetAfterMs;
+          const prevTries = expired ? 0 : prev.count;
+          if (expired) reportedHeldReasons.delete(element);
           if (prevTries < 3) {
-            stateUnavailableAttempts.set(element, prevTries + 1);
+            stateUnavailableAttempts.set(element, { count: prevTries + 1, lastAt: now });
             scheduleDelayedRetry(retryCooldownMs * (prevTries + 1));
           } else {
+            // 上限到達時刻を保持し、10,000ms 経過後に自動リセットできるようにする
+            if (!prev.lastAt) stateUnavailableAttempts.set(element, { count: prevTries, lastAt: now });
             reportHeldOnce(
               element,
               "state-unavailable",
@@ -1528,6 +1878,8 @@
               url,
               initialCommand
             );
+            const resetInMs = Math.max(250, stateUnavailableResetAfterMs - (now - (prev.lastAt || now)) + 80);
+            scheduleDelayedRetry(Math.min(resetInMs, stateUnavailableResetAfterMs + 100));
           }
         } else if (claimResult.reason === "retry-cooldown" || claimResult.reason === "in-flight") {
           scheduleDelayedRetry(claimResult.retryAfterMs ?? retryCooldownMs);
@@ -1538,7 +1890,7 @@
 
       const verified = verifyClaimedCardIdentity(element, identitySpec);
       if (!verified.ok) {
-        await reportDecision({
+        await reportDecisionWithWakeRetry({
           outcome: "held",
           reason: "changed-before-click",
           detail: verified.detail,
@@ -1558,7 +1910,7 @@
 
       const changed = await waitForCardTransition(element, recheck.allow, 900, hadDraftApproval);
       if (changed) {
-        approvedButtons.add(recheck.allow);
+        approvedButtons.set(recheck.allow, { approvedAt: Date.now() });
         unconfirmedAttempts.delete(recheck.allow);
         await reportDecision({
           outcome: "click-accepted",
@@ -1577,13 +1929,15 @@
           reason: "state-unchanged",
           detail: nextCount < maxUnconfirmedRetries
             ? `［許可］をクリックしましたが状態変化未確認のため、クールダウン後に再確認します（${nextCount}/${maxUnconfirmedRetries}）。`
-            : "［許可］をクリックしましたがカードの状態変化を確認できませんでした（再試行上限に達したため停止しました）。",
+            : `［許可］をクリックしましたがカードの状態変化を確認できませんでした（${Math.round(unconfirmedResetAfterMs / 1000)}秒後に再試行します）。`,
           url: liveUrl,
           command: recheck.command,
           cardKey
         });
         if (nextCount < maxUnconfirmedRetries) {
           scheduleDelayedRetry(retryCooldownMs + 150);
+        } else {
+          scheduleDelayedRetry(unconfirmedResetAfterMs + 120);
         }
       }
       scheduleReport();
@@ -1593,22 +1947,43 @@
   }
 
   function keepBackgroundChatPinnedToBottom(allowUnfocusedVisible = false) {
-    // フロント表示中（ユーザーが閲覧中）のスクロール位置は一切変更せず、非表示の裏タブ・巡回タブ・非フォーカスウィンドウ時のみ仮想スクローラ最下部を維持して最新カードを描画させる
-    const isUnfocusedWindow = allowUnfocusedVisible && typeof document.hasFocus === "function" && !document.hasFocus();
-    if (document.visibilityState === "visible" && !isPatrolWorkerTab && !isUnfocusedWindow) return;
-    if (!isTargetConversation() && !isPatrolWorkerTab) return;
+    // 非表示の裏タブまたは巡回ワーカータブは仮想スクローラ最下部を維持して最新カードを描画させる
+    const isBackgroundOrPatrol = document.visibilityState !== "visible" || isPatrolWorkerTab;
+    if (!isBackgroundOrPatrol) {
+      // 可視・非フォーカス通常タブは原則スクロール位置を奪わない。
+      // allowUnfocusedVisible 指定時（heartbeat）でもユーザー操作後30秒間および最下部から400px以上離れた過去ログ閲覧中は追従しない。
+      const isUnfocusedWindow = allowUnfocusedVisible && typeof document.hasFocus === "function" && !document.hasFocus();
+      if (!isUnfocusedWindow) return false;
+      if (lastUserScrollIntentAt > 0 && (Date.now() - lastUserScrollIntentAt) < 30_000) return false;
+      const scroller = findChatScrollContainer();
+      if (!scroller) return false;
+      const distanceFromBottom = (scroller.scrollHeight || 0) - (scroller.scrollTop || 0) - (scroller.clientHeight || 0);
+      if (distanceFromBottom >= 400) return false;
+    }
+    if (!isTargetConversation() && !isPatrolWorkerTab) return false;
     try {
-      scrollChatToLatestOnce();
-    } catch {}
+      const res = scrollChatToLatestOnce();
+      return Boolean(res?.clickedDownButton || res?.scrolledContainer);
+    } catch {
+      return false;
+    }
   }
 
   let lazyConfigFetchInFlight = false;
   async function evaluateAutoApproval() {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
     if (autoApprovalRevision === 0 && !lazyConfigFetchInFlight) {
       lazyConfigFetchInFlight = true;
-      const cfg = await sendRuntimeMessageWithWakeRetry({ source: "gemini-auto-approval-content", type: "get-config" }, [120, 320]);
+      const cfg = await sendRuntimeMessageWithWakeRetry({ source: "gemini-auto-approval-content", type: "get-config" }, wakeRetryDelays);
       lazyConfigFetchInFlight = false;
       if (autoApprovalRevision === 0 && cfg && typeof cfg === "object") {
+        if (typeof cfg.isPatrolWorker === "boolean") {
+          isPatrolWorkerTab = cfg.isPatrolWorker;
+          if (isPatrolWorkerTab) patrolHibernating = false;
+        }
         autoApprovalRevision += 1;
         setAutoApprovalConfig(cfg, false);
       }
@@ -1624,18 +1999,35 @@
       const conversationId = extractConversationId(url);
       if (!url || !conversationId) return;
 
+      const shouldPinBackground = document.visibilityState !== "visible" || isPatrolWorkerTab;
       let cards = collectPendingConfirmationCards();
-      if (cards.length === 0 && document.visibilityState !== "visible") {
-        keepBackgroundChatPinnedToBottom();
+      if (cards.length === 0 && shouldPinBackground) {
+        const didScroll = keepBackgroundChatPinnedToBottom(false);
         cards = collectPendingConfirmationCards();
+        if (cards.length === 0 && didScroll) {
+          const now = Date.now();
+          if ((now - lastVirtualScrollFollowupAt) >= 1200 && virtualScrollFollowupTimer === undefined) {
+            lastVirtualScrollFollowupAt = now;
+            virtualScrollFollowupTimer = trackTimeout(() => {
+              virtualScrollFollowupTimer = undefined;
+              if (isTargetConversation()) void evaluateAutoApproval();
+            }, 180);
+          }
+        }
       }
+      emitConversationLiveStatusIfChanged(cards.length);
       for (const element of cards) {
         const inspected = inspectCardElement(element);
         if (!inspected) continue;
         if (!canAttemptButton(inspected.allow)) {
           const attempt = unconfirmedAttempts.get(inspected.allow);
-          if (attempt && attempt.count < maxUnconfirmedRetries) {
-            scheduleDelayedRetry(Math.max(250, retryCooldownMs - (Date.now() - attempt.lastAt) + 100));
+          if (attempt) {
+            const elapsed = Date.now() - attempt.lastAt;
+            if (attempt.count < maxUnconfirmedRetries) {
+              scheduleDelayedRetry(Math.max(250, retryCooldownMs - elapsed + 100));
+            } else if (elapsed < unconfirmedResetAfterMs) {
+              scheduleDelayedRetry(Math.max(250, unconfirmedResetAfterMs - elapsed + 100));
+            }
           }
           continue;
         }
@@ -1760,9 +2152,14 @@
   };
   const reportedDeletedConvIds = new Set();
 
-  window.addEventListener("popstate", () => {
+  function onPopStateForHistoryNav() {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
     lastUserHistoryNavAt = Date.now();
-  });
+  }
+  window.addEventListener("popstate", onPopStateForHistoryNav);
 
   function getDeleteAssistConfig() {
     const da = autoApprovalConfig?.deleteAssist;
@@ -1900,7 +2297,7 @@
     };
 
     for (const delay of [90, 240, 520, 1000, 1800, 2900]) {
-      setTimeout(verifyStep, delay);
+      trackTimeout(verifyStep, delay);
     }
   }
 
@@ -2008,7 +2405,7 @@
   function scheduleNotFoundCheckForConversation(cid) {
     if (!cid) return;
     for (const delay of [1300, 2900]) {
-      setTimeout(() => {
+      trackTimeout(() => {
         if (reportedDeletedConvIds.has(cid)) return;
         const curCid = extractConversationId(location.href);
         if (curCid && curCid !== cid) return;
@@ -2600,7 +2997,7 @@
       if (card.id !== message.cardId) continue;
       if (card.command !== message.command) return { status: "changed" };
       if (requiresPage) return { status: "page-required" };
-      approvedButtons.add(allow);
+      approvedButtons.set(allow, { approvedAt: Date.now() });
       triggerRealisticApprovalClick(allow);
       logApproval(url, card.command);
       scheduleReport();
@@ -2734,7 +3131,7 @@
       const isOfficialDraftCard = Boolean(el.matches?.("remy-confirmation-card-v2.draft-approval, remy-confirmation-card.draft-approval"));
       const inMainThread = isOfficialDraftCard || Boolean(el.closest?.(activeChatThreadRootSelector));
       if (!inMainThread) continue;
-      if (approvedButtons.has(item.allow)) continue;
+      if (isButtonLockedAsApproved(item.allow)) continue;
       if (canAttemptButton(item.allow) || item.requiresPage) {
         return true;
       }
@@ -3162,7 +3559,7 @@
     } catch {
       return;
     }
-    timerId = setTimeout(cleanup, 4500);
+    timerId = trackTimeout(cleanup, 4500);
     activeHydrationWatchCleanup = cleanup;
   }
 
@@ -3962,10 +4359,24 @@
 
   // v4.18.0: Official Sidebar Archive Hiding (non-destructive CSS-only hiding)
   const ARCHIVED_STYLE_ID = "gemini-gravity-archived-style";
+  const ARCHIVED_ID_STYLE_ID = "gemini-gravity-archived-id-rules";
   const ARCHIVED_ROW_ATTR = "data-gemini-gravity-archived";
   const ARCHIVED_ROW_ID_ATTR = "data-gemini-gravity-archived-id";
-  const ARCHIVED_FORBIDDEN_CONTAINER_SEL = "nav, ul, ol, [role='navigation'], [role='list'], bard-sidenav, side-navigation-content, .conversations-container, .conversation-items-container";
+  const ARCHIVED_FORBIDDEN_CONTAINER_SEL = "nav, ul, ol, [role='navigation'], [role='list'], bard-sidenav, side-navigation-content, side-navigation-v2, conversations-list, .conversations-container, .conversation-items-container";
+  const SAFE_ARCHIVE_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
   const archivedConvIds = new Set();
+  let archivedIdsLoaded = false;
+  let archiveIdsLoadPromise = null;
+  let pendingScanAfterArchiveLoad = false;
+
+  function normalizeArchiveConvId(raw) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    const extracted = extractConversationId(trimmed) || trimmed;
+    const stripped = extracted.replace(/^c_(?=[0-9a-f]{12,32}$)/i, "");
+    return /^[0-9a-f]{12,32}$/i.test(stripped) ? stripped.toLowerCase() : stripped;
+  }
 
   function ensureOfficialSidebarArchiveStyle() {
     if (typeof document === "undefined" || !document.getElementById) return;
@@ -3974,6 +4385,38 @@
     style.id = ARCHIVED_STYLE_ID;
     style.textContent = `[${ARCHIVED_ROW_ATTR}="true"] { display: none !important; }`;
     (document.head || document.documentElement)?.appendChild(style);
+  }
+
+  function updateArchivedIdDynamicStyle() {
+    if (typeof document === "undefined" || !document.getElementById) return;
+    let style = document.getElementById(ARCHIVED_ID_STYLE_ID);
+    if (!style) {
+      style = document.createElement("style");
+      style.id = ARCHIVED_ID_STYLE_ID;
+      (document.head || document.documentElement)?.appendChild(style);
+    }
+    const selectors = [];
+    for (const rawId of archivedConvIds) {
+      const id = normalizeArchiveConvId(rawId);
+      if (!SAFE_ARCHIVE_ID_RE.test(id)) continue;
+      selectors.push(
+        `a[href$="/app/${id}"]`,
+        `a[href*="/app/${id}?"]`,
+        `a[href*="/app/${id}/"]`,
+        `a[href*="/app/${id}#"]`,
+        `a[href$="/gem/${id}"]`,
+        `a[href*="/gem/${id}?"]`,
+        `a[href*="/gem/${id}/"]`,
+        `a[href*="/gem/${id}#"]`,
+        `[data-conversation-id="${id}"]`,
+        `[data-conversation-id="c_${id}"]`,
+        `[data-conv-id="${id}"]`,
+        `[data-conv-id="c_${id}"]`
+      );
+    }
+    style.textContent = selectors.length > 0
+      ? `${selectors.join(",\n")} { display: none !important; }`
+      : "";
   }
 
   function getHideableSidebarRowContainer(a, id) {
@@ -3987,27 +4430,25 @@
 
   function applyOfficialSidebarArchiveVisibility() {
     ensureOfficialSidebarArchiveStyle();
+    if (!archivedIdsLoaded) return;
     const navRoot = resolveSidebarNavRoot();
     if (!navRoot) return;
 
     const currentlyHidden = navRoot.querySelectorAll(`[${ARCHIVED_ROW_ATTR}="true"]`);
     for (const el of currentlyHidden) {
-      const hiddenId = el.getAttribute(ARCHIVED_ROW_ID_ATTR) || "";
+      const hiddenId = normalizeArchiveConvId(el.getAttribute(ARCHIVED_ROW_ID_ATTR) || "");
       if (!hiddenId || !archivedConvIds.has(hiddenId)) {
         el.removeAttribute(ARCHIVED_ROW_ATTR);
         el.removeAttribute(ARCHIVED_ROW_ID_ATTR);
       }
     }
 
-    const links = navRoot.querySelectorAll(sidebarConvLinkSelector);
-    for (const a of links) {
-      const href = a.href || a.getAttribute("href") || "";
-      if (!href) continue;
-      let absUrl = href;
-      try { absUrl = new URL(href, location.origin).href; } catch { continue; }
-      const id = extractConversationId(absUrl);
+    const items = navRoot.querySelectorAll(sidebarConvItemSelector);
+    for (const node of items) {
+      const rawId = extractConversationIdFromSidebarNode(node).id;
+      const id = normalizeArchiveConvId(rawId);
       if (!id) continue;
-      const row = getHideableSidebarRowContainer(a, id);
+      const row = getHideableSidebarRowContainer(node, rawId);
       if (archivedConvIds.has(id)) {
         if (row.getAttribute(ARCHIVED_ROW_ATTR) !== "true") {
           row.setAttribute(ARCHIVED_ROW_ATTR, "true");
@@ -4020,9 +4461,9 @@
           row.removeAttribute(ARCHIVED_ROW_ATTR);
           row.removeAttribute(ARCHIVED_ROW_ID_ATTR);
         }
-        if (a !== row && a.hasAttribute(ARCHIVED_ROW_ATTR)) {
-          a.removeAttribute(ARCHIVED_ROW_ATTR);
-          a.removeAttribute(ARCHIVED_ROW_ID_ATTR);
+        if (node !== row && node.hasAttribute(ARCHIVED_ROW_ATTR)) {
+          node.removeAttribute(ARCHIVED_ROW_ATTR);
+          node.removeAttribute(ARCHIVED_ROW_ID_ATTR);
         }
       }
     }
@@ -4032,20 +4473,40 @@
     archivedConvIds.clear();
     const tax = taxonomyMap && typeof taxonomyMap === "object" ? taxonomyMap : {};
     const cat = catalogMap && typeof catalogMap === "object" ? catalogMap : {};
+    const seenTaxIds = new Set();
     for (const [id, entry] of Object.entries(tax)) {
-      if (entry && entry.archived === true) archivedConvIds.add(id);
+      const norm = normalizeArchiveConvId(id);
+      if (!norm) continue;
+      seenTaxIds.add(norm);
+      if (entry && entry.archived === true) archivedConvIds.add(norm);
     }
     for (const [id, entry] of Object.entries(cat)) {
-      if (!(id in tax) && entry && entry.archived === true) archivedConvIds.add(id);
+      const norm = normalizeArchiveConvId(id);
+      if (!norm || seenTaxIds.has(norm)) continue;
+      if (entry && entry.archived === true) archivedConvIds.add(norm);
     }
+    archivedIdsLoaded = true;
+    updateArchivedIdDynamicStyle();
     applyOfficialSidebarArchiveVisibility();
   }
 
   async function loadArchivedConvIdsFromStorage() {
+    const task = (async () => {
+      try {
+        const data = await chrome.storage.local.get(["geminiTaskTaxonomy", "geminiSidebarCatalog"]);
+        rebuildArchivedConvIds(data?.geminiTaskTaxonomy, data?.geminiSidebarCatalog);
+      } catch {}
+    })();
+    archiveIdsLoadPromise = task;
     try {
-      const data = await chrome.storage.local.get(["geminiTaskTaxonomy", "geminiSidebarCatalog"]);
-      rebuildArchivedConvIds(data?.geminiTaskTaxonomy, data?.geminiSidebarCatalog);
-    } catch {}
+      await task;
+    } finally {
+      if (archiveIdsLoadPromise === task) archiveIdsLoadPromise = null;
+      if (archivedIdsLoaded && pendingScanAfterArchiveLoad) {
+        pendingScanAfterArchiveLoad = false;
+        try { scanAndReportSidebarConversations(); } catch {}
+      }
+    }
   }
 
   function onStorageChangedForArchive(changes, areaName) {
@@ -4094,17 +4555,38 @@
     return false;
   }
 
+  function isElementHiddenForSidebarStatus(el, stopAt = null) {
+    let cur = el;
+    while (cur && cur !== stopAt) {
+      if (cur.matches?.("[hidden], [aria-hidden='true']")) return true;
+      const inlineStyle = cur.getAttribute?.("style") || "";
+      if (inlineStyle && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*(?:;|$)/i.test(inlineStyle)) {
+        return true;
+      }
+      if (typeof getComputedStyle === "function") {
+        try {
+          const cs = getComputedStyle(cur);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) {
+            return true;
+          }
+        } catch {}
+      }
+      cur = cur.parentElement || null;
+    }
+    return false;
+  }
+
   function detectSidebarNativeStatus(a, row) {
     const scope = row || a;
     if (!scope) return "";
-    if (scope.querySelector("mat-progress-spinner, [role='progressbar'], [aria-busy='true'], [class*='spinner' i], [class*='loading-indicator' i]")) {
-      return "running";
-    }
+    let hasRunningIcon = false;
+    // 1. 赤旗・要確認（attention）を running より最優先で判定する（非表示アイコンは除外）
     const icons = scope.querySelectorAll(
       "mat-icon, .google-symbols, .material-symbols-outlined, [fonticon], [data-mat-icon-name], [svgicon], [class*='flag' i], [class*='attention' i], [class*='alert' i], [data-test-id*='flag' i]"
     );
     for (const el of icons) {
-      if (el.closest("[role='menu'], [role='menuitem']")) continue;
+      if (el.closest?.("[role='menu'], [role='menuitem']")) continue;
+      if (isElementHiddenForSidebarStatus(el, scope.parentElement || null)) continue;
       const fontIcon = (
         el.getAttribute("fonticon") ||
         el.getAttribute("data-mat-icon-name") ||
@@ -4116,18 +4598,42 @@
         return "attention";
       }
       if (/^(?:progress_activity|sync|autorenew)$/.test(fontIcon)) {
-        return "running";
+        hasRunningIcon = true;
       }
       const cls = typeof el.className === "string" ? el.className.toLowerCase() : "";
       if (cls.includes("flag") || cls.includes("attention") || cls.includes("alert-icon")) {
         return "attention";
       }
     }
-    if (scope.querySelector("[aria-label*='確認待ち'], [aria-label*='承認待ち'], [aria-label*='要確認'], [aria-label*='許可が必要'], [aria-label*='入力待ち'], [aria-label*='action required' i], [aria-label*='waiting for confirmation' i], [aria-label*='needs approval' i]")) {
-      return "attention";
+    const attentionLabeled = scope.querySelectorAll(
+      "[aria-label*='確認待ち'], [aria-label*='承認待ち'], [aria-label*='要確認'], [aria-label*='許可が必要'], [aria-label*='入力待ち'], [aria-label*='action required' i], [aria-label*='waiting for confirmation' i], [aria-label*='needs approval' i]"
+    );
+    for (const el of attentionLabeled) {
+      if (el.closest?.("[role='menu'], [role='menuitem']")) continue;
+      if (!isElementHiddenForSidebarStatus(el, scope.parentElement || null)) {
+        return "attention";
+      }
     }
-    if (scope.querySelector("[class*='unread' i], [data-test-id*='unread' i], [aria-label*='unread' i], [aria-label*='未読']")) {
-      return "unread";
+    // 2. 非表示スピナーを除外して running を判定する
+    if (hasRunningIcon) return "running";
+    const spinners = scope.querySelectorAll(
+      "mat-progress-spinner, [role='progressbar'], [aria-busy='true'], [class*='spinner' i], [class*='loading-indicator' i]"
+    );
+    for (const el of spinners) {
+      if (el.closest?.("[role='menu'], [role='menuitem']")) continue;
+      if (!isElementHiddenForSidebarStatus(el, scope.parentElement || null)) {
+        return "running";
+      }
+    }
+    // 3. 未読
+    const unreads = scope.querySelectorAll(
+      "[class*='unread' i], [data-test-id*='unread' i], [aria-label*='unread' i], [aria-label*='未読']"
+    );
+    for (const el of unreads) {
+      if (el.closest?.("[role='menu'], [role='menuitem']")) continue;
+      if (!isElementHiddenForSidebarStatus(el, scope.parentElement || null)) {
+        return "unread";
+      }
     }
     return "";
   }
@@ -4136,14 +4642,12 @@
     const navRoot = resolveSidebarNavRoot();
     if (!navRoot) return [];
     const currentCid = extractConversationId(location.href);
-    const candidates = navRoot.querySelectorAll(
-      "a[href*='/app/'], [data-test-id='conversation'], .conversation-items-container [jslog*='c_'], .conversations-container [jslog*='c_']"
-    );
+    const candidates = navRoot.querySelectorAll(sidebarConvItemSelector);
     const items = [];
     const seen = new Set();
     for (const node of candidates) {
       if (!(node instanceof Element)) continue;
-      if (node.tagName !== "A" && node.querySelector("a[href*='/app/']")) continue;
+      if (node.tagName !== "A" && node.querySelector(sidebarConvLinkSelector)) continue;
       if (node.closest("[role='menu'], [data-test-id*='notebook' i], [class*='notebook-list' i], [class*='notebooks-section' i]")) continue;
       const { id, absUrl } = extractConversationIdFromSidebarNode(node);
       if (!id || !absUrl || seen.has(id)) continue;
@@ -4206,6 +4710,10 @@
   }
 
   function ensureSidebarObserver() {
+    if (observedSidebarRoot && !observedSidebarRoot.isConnected) {
+      cachedSidebarNavRoot = null;
+      observedSidebarRoot = null;
+    }
     const navRoot = resolveSidebarNavRoot();
     if (!navRoot) {
       if (!sidebarBootObserver && document.documentElement) {
@@ -4228,8 +4736,14 @@
       try { sidebarObserver.disconnect(); } catch {}
     }
     observedSidebarRoot = navRoot;
-    applyOfficialSidebarArchiveVisibility();
+    if (archivedIdsLoaded) applyOfficialSidebarArchiveVisibility();
     sidebarObserver = new MutationObserver(() => {
+      if (observedSidebarRoot && !observedSidebarRoot.isConnected) {
+        cachedSidebarNavRoot = null;
+        observedSidebarRoot = null;
+        ensureSidebarObserver();
+      }
+      if (archivedIdsLoaded) applyOfficialSidebarArchiveVisibility();
       scheduleSidebarCatalogScan(350);
     });
     try {
@@ -4269,6 +4783,11 @@
 
   function scanAndReportSidebarConversations(force = false) {
     ensureSidebarObserver();
+    if (!archivedIdsLoaded) {
+      pendingScanAfterArchiveLoad = true;
+      if (!archiveIdsLoadPromise) void loadArchivedConvIdsFromStorage();
+      return Promise.resolve(null);
+    }
     applyOfficialSidebarArchiveVisibility();
     const navRoot = resolveSidebarNavRoot();
     const items = extractSidebarConversations();
@@ -4773,20 +5292,29 @@
   const pendingSpaNavRequests = new Map();
 
   function buildAccountAwareAppPath(targetId, rawUrl = "") {
-    const curMatch = location.pathname.match(/^(\/u\/\d+)?\/app(?:\/|$)/);
-    if (curMatch) {
-      return `${curMatch[1] || ""}/app/${targetId}`;
-    }
+    const curAcct = location.pathname.match(/^(\/u\/\d+)\//)?.[1] || "";
     if (typeof rawUrl === "string" && rawUrl) {
       try {
         const u = new URL(rawUrl, location.origin);
         if (u.origin === location.origin) {
-          const m = u.pathname.match(/^(\/u\/\d+)?\/app\/[A-Za-z0-9_-]+/);
-          if (m) return `${m[1] || ""}/app/${targetId}`;
+          const gemMatch = u.pathname.match(/^(\/u\/\d+)?\/gem\/([A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+(?:\/|$)/);
+          if (gemMatch) {
+            const acct = curAcct || gemMatch[1] || "";
+            return `${acct}/gem/${gemMatch[2]}/${targetId}`;
+          }
+          const appMatch = u.pathname.match(/^(\/u\/\d+)?\/app\/[A-Za-z0-9_-]+(?:\/|$)/);
+          if (appMatch) {
+            const acct = curAcct || appMatch[1] || "";
+            return `${acct}/app/${targetId}`;
+          }
         }
       } catch {}
     }
-    return `/app/${targetId}`;
+    const curMatch = location.pathname.match(/^(\/u\/\d+)?\/app(?:\/|$)/);
+    if (curMatch) {
+      return `${curMatch[1] || ""}/app/${targetId}`;
+    }
+    return `${curAcct}/app/${targetId}`;
   }
 
   function nowPerfMs() {
@@ -4858,10 +5386,16 @@
   function scheduleSidebarStructureMetaRefresh() {
     if (sidebarStructureRefreshScheduled) return;
     sidebarStructureRefreshScheduled = true;
-    setTimeout(() => {
+    const run = () => {
       sidebarStructureRefreshScheduled = false;
       refreshSidebarStructureMetaNow();
-    }, 120);
+    };
+    // v4.20.4: Keep 700+ node sidebar structure scan completely clear of Angular's 120-365ms hydration window
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(run, { timeout: 600 });
+    } else {
+      trackTimeout(run, 450);
+    }
   }
 
   function probeContentLiveStructure(matchedNode = null) {
@@ -4945,8 +5479,26 @@
         if (extractConversationId(location.href) === cid) done(true);
       };
       const onNavChange = () => check();
+      let finalTimerId = null;
+      let extendedForNavigate = false;
+      const scheduleFinalTimeout = (waitMs) => {
+        if (finalTimerId !== null) clearTimeout(finalTimerId);
+        finalTimerId = setTimeout(() => {
+          if (disposed) {
+            done(false);
+            return;
+          }
+          done(extractConversationId(location.href) === cid);
+        }, Math.max(20, waitMs));
+        timers.push(finalTimerId);
+      };
       const onNavigate = (ev) => {
         if (ev?.destination?.url && extractConversationId(ev.destination.url) === cid) {
+          // v4.20.3: Positive Navigation API confirmation that Angular accepted the click — extend grace to avoid colliding spa-push-popstate fallback
+          if (!extendedForNavigate) {
+            extendedForNavigate = true;
+            scheduleFinalTimeout(Math.min(720, Math.max(240, maxWaitMs) + 240));
+          }
           queueMicrotask(check);
         }
         check();
@@ -4966,11 +5518,28 @@
       if (document.visibilityState === "visible" && typeof requestAnimationFrame === "function") {
         rafId = requestAnimationFrame(tickRaf);
       }
-      for (const stepMs of [4, 12, 22, 36, 54, 76, 100, 128, 160, 200]) {
-        if (stepMs < maxWaitMs) timers.push(setTimeout(check, stepMs));
+      for (const stepMs of [4, 12, 22, 36, 54, 76, 100, 128, 160, 200, 250, 310, 370]) {
+        if (stepMs < maxWaitMs) timers.push(setTimeout(() => {
+          if (disposed) {
+            done(false);
+            return;
+          }
+          check();
+        }, stepMs));
       }
-      timers.push(setTimeout(() => done(extractConversationId(location.href) === cid), Math.max(20, maxWaitMs)));
+      scheduleFinalTimeout(maxWaitMs);
     });
+  }
+
+  function releaseInFlightSpaNav(onLanded = null) {
+    inFlightSpaNavUntil = 0;
+    if (typeof onLanded === "function") {
+      onLanded();
+    }
+    scheduleReport();
+    if (isTargetConversation()) {
+      scheduleImmediateAutoApproval();
+    }
   }
 
   async function performInPageSpaNavigation({
@@ -4978,7 +5547,8 @@
     targetUrl = "",
     replaceHistory = false,
     expectedTitle = "",
-    verifyTimeoutMs = 420
+    verifyTimeoutMs = 420,
+    onAfterClick = null
   } = {}) {
     const startedAt = nowPerfMs();
     const cid = extractConversationId(targetId || targetUrl || "");
@@ -4989,7 +5559,7 @@
     }
 
     bypassSidebarInterceptUntil = Date.now() + 1200;
-    inFlightSpaNavUntil = Date.now() + 420;
+    inFlightSpaNavUntil = Date.now() + 650;
     const targetPath = buildAccountAwareAppPath(cid, targetUrl);
     const spaBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || "";
 
@@ -4999,19 +5569,25 @@
       try {
         // Click FIRST before building telemetry metadata so Angular router starts immediately
         dispatchFastSpaClick(directNode);
+        if (typeof onAfterClick === "function") {
+          try { onAfterClick(); } catch {}
+        }
         if (extractConversationId(location.href) !== cid && directNode.tagName !== "A" && typeof directNode.querySelector === "function") {
           const inner = directNode.querySelector("a[href], [role='link'], [role='button'], .conversation-title, [data-test-id*='title']");
           if (inner && inner !== directNode) dispatchFastSpaClick(inner);
         }
-        const matched = extractConversationId(location.href) === cid ? true : await waitForConversationUrlMatch(cid, replaceHistory ? 320 : 260);
+        // v4.20.3: 420ms Fast Lane 1 wait prevents premature spa-push-popstate fallback on heavy threads (zero penalty on fast clicks)
+        const matched = extractConversationId(location.href) === cid ? true : await waitForConversationUrlMatch(cid, 420);
         if (matched) {
           const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
           const structureSnap = probeContentLiveStructure(directNode);
           if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
-          setTimeout(() => {
+          trackTimeout(() => {
             inFlightSpaNavUntil = 0;
+            scheduleReport();
+            if (isTargetConversation()) scheduleImmediateAutoApproval();
             onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: true });
-          }, 32);
+          }, 120);
           return {
             ok: true,
             method: "spa-link",
@@ -5055,17 +5631,22 @@
             }
           } catch {}
         }
+        if (typeof onAfterClick === "function") {
+          try { onAfterClick(); } catch {}
+        }
         const syntheticMatched = extractConversationId(location.href) === cid
           ? true
-          : await waitForConversationUrlMatch(cid, replaceHistory ? 260 : 220);
+          : await waitForConversationUrlMatch(cid, 360);
         if (syntheticMatched) {
           const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
           const structureSnap = probeContentLiveStructure(null);
           if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
-          setTimeout(() => {
+          trackTimeout(() => {
             inFlightSpaNavUntil = 0;
+            scheduleReport();
+            if (isTargetConversation()) scheduleImmediateAutoApproval();
             onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: false });
-          }, 0);
+          }, 120);
           return {
             ok: true,
             method: "spa-synthetic-link",
@@ -5084,8 +5665,10 @@
     if (extractConversationId(location.href) === cid) {
       const routerSwitchMs = Math.max(0, Math.round(nowPerfMs() - startedAt));
       if (!replaceHistory && expectedTitle) armTitleGuardNonBlocking(cid, expectedTitle);
-      setTimeout(() => {
+      trackTimeout(() => {
         inFlightSpaNavUntil = 0;
+        scheduleReport();
+        if (isTargetConversation()) scheduleImmediateAutoApproval();
         onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: Boolean(directNode) });
       }, 0);
       return {
@@ -5135,10 +5718,13 @@
       }
     });
 
-    inFlightSpaNavUntil = 0;
+    releaseInFlightSpaNav();
     const latestBridgeAttr = document.documentElement?.getAttribute?.("data-gg-spa-bridge") || spaBridgeAttr;
     if (bridgeResult?.ok) {
       onUrlChanged({ deferSidebarScan: true, knownTitle: expectedTitle || "", knownInSidebar: Boolean(directNode) });
+      if (isTargetConversation()) {
+        scheduleImmediateAutoApproval();
+      }
       return {
         ...structureSnap,
         ...bridgeResult,
@@ -5686,7 +6272,7 @@
     const finalItems = extractSidebarConversations();
     lastSidebarCatalogFp = "";
     scanAndReportSidebarConversations();
-    setTimeout(() => {
+    trackTimeout(() => {
       try {
         lastSidebarCatalogFp = "";
         scanAndReportSidebarConversations();
@@ -5722,6 +6308,10 @@
   }
 
   const dashboardExtractTimer = setInterval(() => {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
     try { ensureSidebarObserver(); } catch {}
     try { ensureConversationContentObserver(); } catch {}
     try { extractDashboardJsonFromPage(); } catch {}
@@ -5729,6 +6319,7 @@
     try { res = scanAndReportConversationResources(); } catch {}
     try { scanAndReportConversationBody(false, res); } catch {}
     try { scanAndReportSidebarConversations(false); } catch {}
+    try { emitConversationLiveStatusIfChanged(); } catch {}
   }, 4000);
 
   const scrollDownExcludeSelector = "nav, bard-sidenav, side-navigation-content, [role='navigation'], header, [role='dialog'], [role='alertdialog'], mat-dialog-container, remy-confirmation-card, remy-confirmation-card-v2, input-area-v2, .input-area-container, model-response, message-content, .response-footer";
@@ -5905,6 +6496,7 @@
     }
     if (message?.source === "gemini-auto-approval" &&
         (message.type === "config" || message.type === "heartbeat")) {
+      stateUnavailableAttempts = new WeakMap();
       if (typeof message.isPatrolWorker === "boolean") {
         isPatrolWorkerTab = message.isPatrolWorker;
         if (isPatrolWorkerTab) patrolHibernating = false;
@@ -5920,7 +6512,7 @@
         void evaluateAutoApproval();
         const isUnfocusedWin = typeof document.hasFocus === "function" && !document.hasFocus();
         if (message.type === "heartbeat" && (document.visibilityState !== "visible" || isPatrolWorkerTab || isUnfocusedWin) && heartbeatFollowupTimer === undefined) {
-          heartbeatFollowupTimer = setTimeout(() => {
+          heartbeatFollowupTimer = trackTimeout(() => {
             heartbeatFollowupTimer = undefined;
             if (isTargetConversation()) void evaluateAutoApproval();
           }, 180);
@@ -5939,6 +6531,19 @@
     }
     if (message?.source === "gemini-auto-approval" && message.type === "open-usage-modal") {
       respond(openUsageModalInPage());
+      return;
+    }
+    if (message?.source === "gemini-auto-approval" && message.type === "sync-archived-ids") {
+      const nextIds = Array.isArray(message.archivedIds) ? message.archivedIds : [];
+      archivedConvIds.clear();
+      for (const rawId of nextIds) {
+        const norm = normalizeArchiveConvId(rawId);
+        if (norm) archivedConvIds.add(norm);
+      }
+      archivedIdsLoaded = true;
+      updateArchivedIdDynamicStyle();
+      applyOfficialSidebarArchiveVisibility();
+      respond({ ok: true, count: archivedConvIds.size });
       return;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "toggle-sidebar-pin") {
@@ -5970,14 +6575,16 @@
     }
     if (message?.source === "gemini-auto-approval" && message.type === "patrol-can-leave") {
       let hasActionableCard = false;
+      let pendingCardCount = 0;
       const turboTarget = isTargetConversation();
-      if (turboTarget && document.visibilityState !== "visible") {
-        keepBackgroundChatPinnedToBottom();
+      const currentCid = extractConversationId(location.href);
+      if (turboTarget && (document.visibilityState !== "visible" || isPatrolWorkerTab)) {
+        keepBackgroundChatPinnedToBottom(false);
       }
       for (const item of approvalCards()) {
+        pendingCardCount += 1;
         if ((turboTarget ? item.knownLabel : !item.requiresPage) && canAttemptButton(item.allow)) {
           hasActionableCard = true;
-          break;
         }
       }
       if (hasActionableCard && turboTarget) {
@@ -5987,13 +6594,23 @@
       const isHydratingFreshEntry = Boolean(
         turboTarget &&
         activeConvEntryWatch.cid &&
-        activeConvEntryWatch.cid === extractConversationId(location.href) &&
+        activeConvEntryWatch.cid === currentCid &&
         (Date.now() - activeConvEntryWatch.enteredAt) < 4200 &&
         !hasRenderedTurnsInMain()
       );
+      const elapsedSincePatrolNav = patrolNavState.startedAt > 0 ? (Date.now() - patrolNavState.startedAt) : Infinity;
+      const isHydratingTurnSwap = Boolean(
+        patrolNavState.targetCid &&
+        currentCid === patrolNavState.targetCid &&
+        patrolNavState.preNavTurnSig &&
+        elapsedSincePatrolNav < 5500 &&
+        captureRenderedTurnsSignature() === patrolNavState.preNavTurnSig
+      );
+      emitConversationLiveStatusIfChanged(pendingCardCount);
       respond({
         ok: true,
-        busy: Boolean(evaluating || inFlightKeys.size > 0 || hasActionableCard || isHydratingFreshEntry),
+        busy: Boolean(evaluating || inFlightKeys.size > 0 || hasActionableCard || isHydratingFreshEntry || isHydratingTurnSwap),
+        ...(isHydratingTurnSwap ? { reason: "hydrating-turn-swap" } : {}),
         streaming: isStreaming
       });
       return;
@@ -6001,25 +6618,26 @@
     if (message?.source === "gemini-auto-approval" && message.type === "patrol-navigate") {
       isPatrolWorkerTab = message.isPatrolWorker !== false;
       patrolHibernating = false;
+      clearPatrolNavigateTimers();
+      resetApprovalAttemptLocks();
       if (message.config && typeof message.config === "object") {
         autoApprovalRevision += 1;
-        // Apply config state without pre-click syncPageBridgeState wakeup (v4.20.1 latency rule)
-        const rawDa = message.config?.deleteAssist;
-        const secs = Number(rawDa?.countdownSeconds);
-        autoApprovalConfig = {
-          masterPaused: message.config.masterPaused === true,
-          singleTabFocusMode: message.config.singleTabFocusMode !== false,
-          watchStrategy: message.config.watchStrategy === "multi-tab" ? "multi-tab" : "patrol",
-          patrolAutoHibernate: message.config.patrolAutoHibernate === true,
-          deleteAssist: {
-            autoConfirmEnabled: rawDa?.autoConfirmEnabled === true,
-            countdownSeconds: Number.isFinite(secs) ? Math.min(10, Math.max(1, Math.round(secs))) : 3,
-            shortcutsEnabled: rawDa?.shortcutsEnabled !== false
-          },
-          targets: Array.isArray(message.config.targets) ? message.config.targets : []
-        };
+        autoApprovalConfig = normalizeAutoApprovalConfig(message.config);
+      }
+      // v4.20.1 の遅延回避のため wakeup イベントは飛ばさないが、裏タブ Angular Router 凍結を防ぐためアクティブ属性は SPA クリック前に即時セットする
+      if (document.documentElement) {
+        document.documentElement.setAttribute(gravityActiveAttr, "true");
+        document.documentElement.setAttribute(activeAttr, "true");
       }
       const patrolTargetCid = normalizeConversationId(message.id || message.url || "");
+      const currentCidBeforeNav = extractConversationId(location.href);
+      patrolNavState = {
+        targetCid: patrolTargetCid,
+        preNavTurnSig: (patrolTargetCid && currentCidBeforeNav && patrolTargetCid !== currentCidBeforeNav)
+          ? captureRenderedTurnsSignature()
+          : "",
+        startedAt: Date.now()
+      };
       void performInPageSpaNavigation({
         targetId: message.id || "",
         targetUrl: message.url || "",
@@ -6027,26 +6645,37 @@
         expectedTitle: "",
         verifyTimeoutMs: 560
       }).then((res) => {
+        if (disposed || !isExtensionContextValid()) {
+          dispose();
+          return;
+        }
         if (res?.ok) {
           syncObserver(false);
           for (const delay of [250, 700, 1500, 2800, 4500, 6200]) {
-            setTimeout(() => {
+            const tid = trackTimeout(() => {
+              patrolNavigateTimers.delete(tid);
               if (patrolTargetCid && extractConversationId(location.href) !== patrolTargetCid) return;
               syncPageBridgeState(true);
-              keepBackgroundChatPinnedToBottom();
+              keepBackgroundChatPinnedToBottom(false);
               if (isTargetConversation()) void evaluateAutoApproval();
             }, delay);
+            if (tid !== undefined) patrolNavigateTimers.add(tid);
           }
+        } else {
+          syncObserver(true);
+          syncPageBridgeState(true);
         }
         respond(res || { ok: false, reason: "no-response" });
       }).catch((err) => {
+        syncObserver(true);
+        syncPageBridgeState(true);
         respond({ ok: false, reason: err?.message || "patrol-spa-error" });
       });
       return true;
     }
     if (message?.source === "gemini-auto-approval" && message.type === "human-spa-navigate") {
       const targetCid = normalizeConversationId(message.id || message.url || "");
-      const preNavTurnSig = message.navId ? captureRenderedTurnsSignature() : "";
+      let preNavTurnSig = "";
       if (targetCid) {
         activeConvEntryWatch = { cid: targetCid, enteredAt: Date.now() };
       }
@@ -6055,7 +6684,10 @@
         targetUrl: message.url || "",
         replaceHistory: false,
         expectedTitle: message.expectedTitle || "",
-        verifyTimeoutMs: 550
+        verifyTimeoutMs: 550,
+        onAfterClick: message.navId
+          ? () => { if (!preNavTurnSig) preNavTurnSig = captureRenderedTurnsSignature(); }
+          : null
       }).then((res) => {
         respond(res || { ok: false, reason: "no-response" });
         if (res?.ok) {
@@ -6063,7 +6695,7 @@
             scheduleHydrationTelemetry(targetCid, String(message.navId), preNavTurnSig);
           }
           if (message.scrollToBottom !== false) {
-            setTimeout(() => scheduleScrollChatToLatest(targetCid), 0);
+            trackTimeout(() => scheduleScrollChatToLatest(targetCid), 0);
           }
         }
       }).catch((err) => {
@@ -6167,59 +6799,108 @@
     }
   }
 
+  function onVisibilityChangeForSidebar() {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
+    if (document.visibilityState === "visible") {
+      scheduleSidebarCatalogScan(60);
+    }
+  }
+
+  function onWindowFocusForSidebar() {
+    if (disposed || !isExtensionContextValid()) {
+      dispose();
+      return;
+    }
+    scheduleSidebarCatalogScan(60);
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    clearPatrolNavigateTimers();
+    for (const tid of trackedTimers) {
+      clearTimeout(tid);
+    }
+    trackedTimers.clear();
+    clearTimeout(timer);
+    timer = undefined;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    clearTimeout(immediateEvalTimer);
+    immediateEvalTimer = undefined;
+    clearTimeout(deleteModalCheckTimer);
+    deleteModalCheckTimer = undefined;
+    clearTimeout(heartbeatFollowupTimer);
+    heartbeatFollowupTimer = undefined;
+    clearTimeout(virtualScrollFollowupTimer);
+    virtualScrollFollowupTimer = undefined;
+    clearTimeout(sidebarScanDebounceTimer);
+    sidebarScanDebounceTimer = undefined;
+    clearTimeout(resourceScanTimer);
+    resourceScanTimer = undefined;
+    clearTimeout(msgTsRenderTimer);
+    msgTsRenderTimer = undefined;
+    clearTimeout(msgTsPersistTimer);
+    msgTsPersistTimer = undefined;
+    if (fallbackScanInterval !== undefined) {
+      clearInterval(fallbackScanInterval);
+      fallbackScanInterval = undefined;
+    }
+    clearInterval(dashboardExtractTimer);
+    if (typeof activeHydrationWatchCleanup === "function") {
+      try { activeHydrationWatchCleanup(); } catch {}
+      activeHydrationWatchCleanup = null;
+    }
+    setDashboardMonitoring(false);
+    setAutoApprovalConfig(null, false);
+    try { observer?.disconnect(); } catch {}
+    try { sidebarObserver?.disconnect(); } catch {}
+    try { sidebarBootObserver?.disconnect(); } catch {}
+    try { conversationContentObserver?.disconnect(); } catch {}
+    for (const [, entry] of pendingSpaNavRequests) {
+      try { entry.resolve({ ok: false, reason: "disposed" }); } catch {}
+    }
+    pendingSpaNavRequests.clear();
+    window.removeEventListener("message", onPageBridgeRpcMessage);
+    document.removeEventListener("click", handleOfficialSidebarClick, true);
+    document.removeEventListener("pointerdown", onDocumentPointerDownForDeleteSync, true);
+    document.removeEventListener("click", onDocumentClickForDeleteSync, true);
+    clearActiveDeleteCountdown("");
+    cancelScheduledScrollToLatest();
+    window.removeEventListener("popstate", onUrlChanged);
+    window.removeEventListener("popstate", onPopStateForHistoryNav);
+    window.removeEventListener("keydown", onGlobalKeyDown, true);
+    window.removeEventListener("wheel", onGlobalUserScrollIntent, true);
+    window.removeEventListener("touchmove", onGlobalUserScrollIntent, true);
+    window.removeEventListener("keydown", onGlobalUserScrollIntent, true);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    document.removeEventListener("visibilitychange", onVisibilityChangeForSidebar);
+    window.removeEventListener("focus", onWindowFocusForSidebar);
+    globalThis.navigation?.removeEventListener("navigatesuccess", onUrlChanged);
+    try {
+      chrome.runtime.onMessage.removeListener(handleMessage);
+    } catch {
+      // 旧コンテキストは拡張の再読み込みで無効化される。
+    }
+    try {
+      chrome.storage?.onChanged?.removeListener(onStorageChangedForArchive);
+    } catch {}
+  }
+
   globalThis[instanceKey] = {
     version,
     isAlive() {
+      if (disposed || !isExtensionContextValid()) return false;
       try {
         return chrome.runtime.getManifest().version === version;
       } catch {
         return false;
       }
     },
-    dispose() {
-      setDashboardMonitoring(false);
-      setAutoApprovalConfig(null, false);
-      if (fallbackScanInterval !== undefined) {
-        clearInterval(fallbackScanInterval);
-        fallbackScanInterval = undefined;
-      }
-      clearTimeout(retryTimer);
-      retryTimer = undefined;
-      clearTimeout(sidebarScanDebounceTimer);
-      sidebarScanDebounceTimer = undefined;
-      clearTimeout(resourceScanTimer);
-      resourceScanTimer = undefined;
-      clearTimeout(msgTsRenderTimer);
-      msgTsRenderTimer = undefined;
-      clearTimeout(msgTsPersistTimer);
-      msgTsPersistTimer = undefined;
-      clearInterval(dashboardExtractTimer);
-      try { sidebarObserver?.disconnect(); } catch {}
-      try { sidebarBootObserver?.disconnect(); } catch {}
-      try { conversationContentObserver?.disconnect(); } catch {}
-      for (const [, entry] of pendingSpaNavRequests) {
-        try { entry.resolve({ ok: false, reason: "disposed" }); } catch {}
-      }
-      pendingSpaNavRequests.clear();
-      window.removeEventListener("message", onPageBridgeRpcMessage);
-      document.removeEventListener("click", handleOfficialSidebarClick, true);
-      document.removeEventListener("pointerdown", onDocumentPointerDownForDeleteSync, true);
-      document.removeEventListener("click", onDocumentClickForDeleteSync, true);
-      clearActiveDeleteCountdown("");
-      cancelScheduledScrollToLatest();
-      window.removeEventListener("popstate", onUrlChanged);
-      window.removeEventListener("keydown", onGlobalKeyDown, true);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      globalThis.navigation?.removeEventListener("navigatesuccess", onUrlChanged);
-      try {
-        chrome.runtime.onMessage.removeListener(handleMessage);
-      } catch {
-        // 旧コンテキストは拡張の再読み込みで無効化される。
-      }
-      try {
-        chrome.storage?.onChanged?.removeListener(onStorageChangedForArchive);
-      } catch {}
-    }
+    dispose
   };
   chrome.runtime.onMessage.addListener(handleMessage);
   try {
@@ -6229,11 +6910,19 @@
   window.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("visibilitychange", onVisibilityChange);
   globalThis.navigation?.addEventListener("navigatesuccess", onUrlChanged);
-  void chrome.runtime.sendMessage({ source: "gemini-dashboard-content", type: "settings" })
-    .then((enabled) => { if (monitorRevision === 0) setDashboardMonitoring(enabled === true); }).catch(() => {});
+  void safeRuntimeSendMessage({ source: "gemini-dashboard-content", type: "settings" })
+    .then((enabled) => { if (!disposed && monitorRevision === 0) setDashboardMonitoring(enabled === true); });
   void sendRuntimeMessageWithWakeRetry({ source: "gemini-auto-approval-content", type: "get-config" })
     .then((config) => {
+      if (disposed || !isExtensionContextValid()) {
+        dispose();
+        return;
+      }
       if (autoApprovalRevision === 0 && config && typeof config === "object") {
+        if (typeof config.isPatrolWorker === "boolean") {
+          isPatrolWorkerTab = config.isPatrolWorker;
+          if (isPatrolWorkerTab) patrolHibernating = false;
+        }
         autoApprovalRevision += 1;
         setAutoApprovalConfig(config, true);
       }
@@ -6244,14 +6933,11 @@
   if (activeConvEntryWatch.cid) {
     scheduleNotFoundCheckForConversation(activeConvEntryWatch.cid);
   }
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      scheduleSidebarCatalogScan(60);
-    }
-  });
-  window.addEventListener("focus", () => {
-    scheduleSidebarCatalogScan(60);
-  });
+  document.addEventListener("visibilitychange", onVisibilityChangeForSidebar);
+  window.addEventListener("focus", onWindowFocusForSidebar);
+  window.addEventListener("wheel", onGlobalUserScrollIntent, { passive: true, capture: true });
+  window.addEventListener("touchmove", onGlobalUserScrollIntent, { passive: true, capture: true });
+  window.addEventListener("keydown", onGlobalUserScrollIntent, true);
   scheduleSidebarCatalogScan(150);
   scheduleResourceScan(600);
   void loadMessageTimestampStore();

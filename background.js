@@ -56,9 +56,19 @@ const computeUsagePaceMetrics = typeof UsageMeterMod.computeUsagePaceMetrics ===
   ? UsageMeterMod.computeUsagePaceMetrics : () => null;
 
 const PATROL_BASE_TIMINGS = PatrolThrottleMod.PATROL_BASE_TIMINGS ?? Object.freeze({
-  dwellMs: 1300,
-  nextCandidateDelayMs: 900,
-  slowStartMultiplier: 1.8
+  hotTtlMs: 10 * 60_000,
+  attentionCooldownMs: 7_000,
+  hotCooldownMs: 50_000,
+  manualSweepCooldownMs: 5_000,
+  sweepCooldownMs: 120_000,
+  minDwellMs: 4_000,
+  postApprovalDwellMs: 6_000,
+  nextCandidateDelayMs: 3_500,
+  hibernateIdleMs: 3 * 60_000,
+  slowStartDurationMs: 10 * 60_000,
+  slowStartMultiplier: 1.75,
+  maxHotAdaptiveCooldownMs: 300_000,
+  maxSweepAdaptiveCooldownMs: 900_000
 });
 const applyTriangularJitter = typeof PatrolThrottleMod.applyTriangularJitter === "function"
   ? PatrolThrottleMod.applyTriangularJitter : (ms) => ms;
@@ -104,7 +114,7 @@ const appendTransitionSample = typeof SmoothLoopMod.appendTransitionSample === "
   : (samples, sample) => [...(Array.isArray(samples) ? samples : []), sample].slice(-160);
 const attachHydrationToSample = typeof SmoothLoopMod.attachHydrationToSample === "function"
   ? SmoothLoopMod.attachHydrationToSample
-  : (samples) => ({ samples: Array.isArray(samples) ? samples : [], updated: false });
+  : (existingSamples) => (Array.isArray(existingSamples) ? existingSamples : []);
 const summarizeSmoothTelemetry = typeof SmoothLoopMod.summarizeSmoothTelemetry === "function"
   ? SmoothLoopMod.summarizeSmoothTelemetry
   : () => ({ sampleCount: 0, tier1Rate: 1, p50SwitchMs: null, p95SwitchMs: null, regressionDetected: false, reasons: [] });
@@ -113,7 +123,7 @@ const getLocalDayKey = typeof SmoothLoopMod.getLocalDayKey === "function"
   : (ts = Date.now()) => new Date(ts).toISOString().slice(0, 10);
 const evaluateGuardedAutoGate = typeof SmoothLoopMod.evaluateGuardedAutoGate === "function"
   ? SmoothLoopMod.evaluateGuardedAutoGate
-  : () => ({ eligible: false, reason: "module-sync-pending" });
+  : () => ({ allowed: false, reason: "module-sync-pending" });
 const buildSmoothLoopReportPrompt = typeof SmoothLoopMod.buildSmoothLoopReportPrompt === "function"
   ? SmoothLoopMod.buildSmoothLoopReportPrompt
   : () => "";
@@ -451,6 +461,7 @@ async function probeTabBusyForReload(tabId, timeoutMs = 1200) {
 }
 
 async function checkSafeAutoReloadGate() {
+  await ensurePatrolRuntimeHydrated();
   if (patrolRuntime.tickInFlight) {
     return {
       safe: false,
@@ -459,16 +470,58 @@ async function checkSafeAutoReloadGate() {
       busyTabCount: 1
     };
   }
-  const tabs = await queryGeminiTasks().catch(() => []);
+  if (Array.isArray(patrolRuntime.priorityQueue) && patrolRuntime.priorityQueue.length > 0) {
+    return {
+      safe: false,
+      reason: "priority-queue-active",
+      reasonLabel: "緊急巡回キュー待機中",
+      busyTabCount: patrolRuntime.priorityQueue.length
+    };
+  }
+  const [config, sidebarCatalog, tabs] = await Promise.all([
+    getFastAutoApprovalConfig().catch(() => defaultAutoApprovalConfig()),
+    getSidebarCatalog().catch(() => ({})),
+    queryGeminiTasks().catch(() => [])
+  ]);
+  const watchedIds = new Set(
+    (config.targets || []).filter((t) => t.mode === "turbo" || t.watching === true).map((t) => t.id)
+  );
+  const catalogMap = indexSidebarCatalogById(sidebarCatalog);
+  let attentionPendingCount = 0;
+  for (const wid of watchedIds) {
+    if (
+      catalogMap.get(wid)?.nativeStatus === "attention" ||
+      getFreshLiveStatus(wid) === "pending"
+    ) {
+      attentionPendingCount += 1;
+    }
+  }
+  if (attentionPendingCount > 0) {
+    return {
+      safe: false,
+      reason: "attention-pending",
+      reasonLabel: "承認待ちタスクあり",
+      busyTabCount: attentionPendingCount
+    };
+  }
   const liveTabs = tabs.filter((tab) => tab?.id !== undefined && !tab.discarded);
   if (liveTabs.length === 0) {
     return { safe: true, reason: "", reasonLabel: "", busyTabCount: 0 };
   }
-  const probes = await Promise.all(liveTabs.map((tab) => probeTabBusyForReload(tab.id)));
+  const probes = await Promise.all(
+    liveTabs.map(async (tab) => ({ tab, res: await probeTabBusyForReload(tab.id) }))
+  );
   let approvalBusyCount = 0;
   let streamingCount = 0;
-  for (const res of probes) {
-    if (!res) continue;
+  let probeTimeoutCount = 0;
+  for (const { tab, res } of probes) {
+    if (!res) {
+      const cid = extractConversationId(tab.url || tab.pendingUrl || "");
+      if (cid && watchedIds.has(cid)) {
+        probeTimeoutCount += 1;
+      }
+      continue;
+    }
     if (res.busy) approvalBusyCount += 1;
     else if (res.streaming) streamingCount += 1;
   }
@@ -477,7 +530,15 @@ async function checkSafeAutoReloadGate() {
       safe: false,
       reason: "approval-active",
       reasonLabel: "自動承認・処理中",
-      busyTabCount: approvalBusyCount + streamingCount
+      busyTabCount: approvalBusyCount + streamingCount + probeTimeoutCount
+    };
+  }
+  if (probeTimeoutCount > 0) {
+    return {
+      safe: false,
+      reason: "probe-timeout",
+      reasonLabel: "監視タブ応答確認中",
+      busyTabCount: probeTimeoutCount + streamingCount
     };
   }
   if (streamingCount > 0) {
@@ -529,15 +590,24 @@ async function checkLocalBuild({ force = false } = {}) {
       const gate = await checkSafeAutoReloadGate();
       if (!gate.safe) {
         const now = Date.now();
+        const prevPending = state.pendingReload;
         const pendingReload = {
           version: marker.version,
-          detectedAt: state.pendingReload?.version === marker.version ? state.pendingReload.detectedAt : now,
+          detectedAt: prevPending?.version === marker.version ? prevPending.detectedAt : now,
           deferredAt: now,
           reason: gate.reason,
           reasonLabel: gate.reasonLabel,
           busyTabCount: gate.busyTabCount
         };
-        await chrome.storage.local.set({ pendingReload });
+        const isSamePending = Boolean(
+          prevPending &&
+          prevPending.version === pendingReload.version &&
+          prevPending.reason === pendingReload.reason &&
+          prevPending.busyTabCount === pendingReload.busyTabCount
+        );
+        if (!isSamePending) {
+          await chrome.storage.local.set({ pendingReload });
+        }
         return {
           message: `v${marker.version} の更新待機中（${gate.reasonLabel}・アイドル時に自動適用）`,
           deferred: true,
@@ -546,6 +616,7 @@ async function checkLocalBuild({ force = false } = {}) {
       }
     }
 
+    await saveReloadHandoffSnapshot().catch(() => {});
     await chrome.storage.local.remove("pendingReload");
     await chrome.storage.local.set({
       lastReload: { version: marker.version, at: Date.now() }
@@ -598,12 +669,13 @@ async function activateOpenTabs() {
 }
 
 async function recoverTurboAfterLifecycle({ triggerReason = "installed" } = {}) {
+  await ensurePatrolRuntimeHydrated();
   await syncProjectDefaultModesInStorage({ notifyEnvironment: false }).catch(() => {});
   const config = await getAutoApprovalConfig();
   await syncWatchedEnvironment(config, { deliveryType: "heartbeat" });
-  if (config.masterPaused || patrolRuntime.circuitBreaker.blocked) return;
-  const hasActiveTurbo = config.targets.some((target) => target.mode === "turbo" || target.watching === true);
-  if (hasActiveTurbo && config.watchStrategy !== "multi-tab") {
+  if (config.masterPaused) return;
+  if (patrolRuntime.circuitBreaker.blocked) { void scheduleCircuitBreakerProbeAlarm(); return; }
+  if (config.targets.some((t) => t.mode === "turbo" || t.watching) && config.watchStrategy !== "multi-tab") {
     schedulePatrolTick(450);
   }
 }
@@ -648,6 +720,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
   if (alarm.name === smoothLoopPeriodicAlarm) {
     void maybeRunGuardedAutoSmoothDispatch({ triggerSource: "periodic" }).catch(console.error);
+    return;
+  }
+  if (alarm.name === circuitBreakerProbeAlarm) {
+    void runCircuitBreakerAutoProbe().catch(console.error);
   }
 });
 
@@ -752,13 +828,31 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.tabs.onRemoved.addListener((id) => {
   verifiedSpaBridgeTabs.delete(id);
   injectedPageBridgeTabs.delete(id);
-  if (id === patrolRuntime.patrolTabId) {
-    patrolRuntime.patrolTabId = null;
-    patrolRuntime.hibernated = false;
-    schedulePersistPatrolRuntime();
-    schedulePatrolTick(700);
-  }
+  const removedIntentCid = recentTabConversationIntents.get(id)?.cid || "";
+  recentTabConversationIntents.delete(id);
   void (async () => {
+    await ensurePatrolRuntimeHydrated();
+    const isPatrolRemoved = id === patrolRuntime.patrolTabId;
+    const prevPatrolCid = isPatrolRemoved ? patrolRuntime.currentConvId : "";
+    if (isPatrolRemoved) {
+      patrolRuntime.patrolTabId = null;
+      patrolRuntime.hibernated = false;
+      schedulePersistPatrolRuntime();
+      schedulePatrolTick(700);
+    }
+    const candidateCids = [removedIntentCid, prevPatrolCid].filter(Boolean);
+    if (candidateCids.length > 0) {
+      const remainingTabs = await queryGeminiOriginTabs().catch(() => []);
+      const openCids = new Set(
+        remainingTabs
+          .filter((t) => t?.id !== id)
+          .map((t) => extractConversationId(t.url || t.pendingUrl || ""))
+          .filter(Boolean)
+      );
+      for (const oldCid of candidateCids) {
+        if (!openCids.has(oldCid)) clearLiveStatus(oldCid);
+      }
+    }
     await chrome.storage.session.remove([
       dashboardKey(id, "status"),
       dashboardKey(id, "approval"),
@@ -982,6 +1076,14 @@ function extractConversationId(value) {
   return match ? (match[1] || match[2] || "") : "";
 }
 
+function extractAccountPrefix(value) {
+  if (typeof value !== "string" || !URL.canParse(value.trim())) return "";
+  const url = new URL(value.trim());
+  if (url.origin !== geminiOrigin) return "";
+  const m = url.pathname.match(/^(\/u\/\d+)(?:\/|$)/);
+  return m ? m[1] : "";
+}
+
 function normalizeTargetUrl(value, id) {
   if (typeof value === "string" && URL.canParse(value.trim())) {
     const url = new URL(value.trim());
@@ -990,6 +1092,24 @@ function normalizeTargetUrl(value, id) {
     }
   }
   return `${geminiOrigin}/app/${id}`;
+}
+
+function preserveAccountPrefixUrl(incomingUrl, fallbackUrl, id) {
+  const incomingNormalized = typeof incomingUrl === "string" && incomingUrl ? normalizeTargetUrl(incomingUrl, id) : "";
+  if (incomingNormalized && extractAccountPrefix(incomingNormalized)) {
+    return incomingNormalized;
+  }
+  const fallbackPrefix = extractAccountPrefix(fallbackUrl);
+  if (fallbackPrefix) {
+    if (typeof fallbackUrl === "string" && URL.canParse(fallbackUrl.trim())) {
+      const fb = new URL(fallbackUrl.trim());
+      if (fb.origin === geminiOrigin && extractConversationId(fb.href) === id) {
+        return fb.origin + fb.pathname;
+      }
+    }
+    return `${geminiOrigin}${fallbackPrefix}/app/${id}`;
+  }
+  return incomingNormalized || normalizeTargetUrl(fallbackUrl, id);
 }
 
 function normalizePermissionMode(rawMode, fallbackWatching = false) {
@@ -1121,6 +1241,11 @@ const PATROL_MIN_DWELL_MS = PATROL_BASE_TIMINGS.minDwellMs;
 const PATROL_POST_APPROVAL_DWELL_MS = PATROL_BASE_TIMINGS.postApprovalDwellMs;
 const PATROL_HIBERNATE_IDLE_MS = PATROL_BASE_TIMINGS.hibernateIdleMs;
 const patrolRuntimeSessionKey = "gemini-patrol-runtime-v1";
+const reloadHandoffStorageKey = "geminiReloadHandoffV1";
+const RELOAD_HANDOFF_TTL_MS = 120_000;
+const circuitBreakerProbeAlarm = "gemini-circuit-breaker-probe";
+const LIVE_STATUS_PENDING_TTL_MS = 3 * 60_000;
+const LIVE_STATUS_STREAMING_TTL_MS = 10 * 60_000;
 
 const patrolRuntime = {
   patrolTabId: null,
@@ -1130,6 +1255,7 @@ const patrolRuntime = {
   lastActiveSignalAt: Date.now(),
   hibernated: false,
   tickTimer: null,
+  nextTickDueAt: 0,
   tickInFlight: false,
   hydrated: false,
   persistTimer: null,
@@ -1137,6 +1263,10 @@ const patrolRuntime = {
   hotUntilByConv: {},
   emptyVisitsByConv: {},
   jitterFactorByConv: {},
+  spaFailuresByConv: {},
+  unfocusedPulseFailuresByConv: {},
+  liveStatusByConv: {},
+  liveStatusAtByConv: {},
   rateHistory: [],
   slowStartUntil: 0,
   circuitBreaker: {
@@ -1147,23 +1277,76 @@ const patrolRuntime = {
     lastProbeAt: 0,
     lastClearedAt: 0,
     probeUrl: "https://gemini.google.com/app",
-    anomalyCount: 0
+    anomalyCount: 0,
+    consecutiveRedirectFailures: 0,
+    probeAttempts: 0
   },
   priorityQueue: []
 };
 
 let patrolHydratePromise = null;
+let reloadHandoffRestored = false;
 
-async function ensurePatrolRuntimeHydrated() {
-  if (patrolRuntime.hydrated) return;
-  if (patrolHydratePromise) return patrolHydratePromise;
-  patrolHydratePromise = (async () => {
-    try {
-      if (!chrome.storage?.session?.get) return;
-      const data = await chrome.storage.session.get(patrolRuntimeSessionKey);
-      const saved = data?.[patrolRuntimeSessionKey];
-      if (!saved || typeof saved !== "object") return;
-      if (patrolRuntime.patrolTabId === null && Number.isInteger(saved.patrolTabId)) {
+async function saveReloadHandoffSnapshot() {
+  if (!chrome.storage?.local?.set) return;
+  await ensurePatrolRuntimeHydrated();
+  let sessionData = {};
+  try {
+    if (chrome.storage?.session?.get) {
+      sessionData = await chrome.storage.session.get([
+        extensionCreatedTabsSessionKey,
+        protectedTabsSessionKey,
+        watchedGroupsSessionKey
+      ]);
+    }
+  } catch {}
+  const snapshot = {
+    savedAt: Date.now(),
+    patrolRuntime: {
+      patrolTabId: patrolRuntime.patrolTabId,
+      currentConvId: patrolRuntime.currentConvId,
+      lastNavigatedAt: patrolRuntime.lastNavigatedAt,
+      lastApprovalAt: patrolRuntime.lastApprovalAt,
+      lastActiveSignalAt: patrolRuntime.lastActiveSignalAt,
+      hibernated: patrolRuntime.hibernated,
+      visitedAtByConv: patrolRuntime.visitedAtByConv,
+      hotUntilByConv: patrolRuntime.hotUntilByConv,
+      emptyVisitsByConv: patrolRuntime.emptyVisitsByConv,
+      spaFailuresByConv: patrolRuntime.spaFailuresByConv,
+      rateHistory: patrolRuntime.rateHistory,
+      slowStartUntil: patrolRuntime.slowStartUntil,
+      circuitBreaker: patrolRuntime.circuitBreaker,
+      priorityQueue: patrolRuntime.priorityQueue
+    },
+    extensionCreatedTabs: sessionData?.[extensionCreatedTabsSessionKey] ?? {},
+    protectedTabs: Array.isArray(sessionData?.[protectedTabsSessionKey]) ? sessionData[protectedTabsSessionKey] : [],
+    watchedGroups: sessionData?.[watchedGroupsSessionKey] ?? {}
+  };
+  await chrome.storage.local.set({ [reloadHandoffStorageKey]: snapshot });
+}
+
+async function restoreReloadHandoffIfPresent() {
+  if (reloadHandoffRestored) return;
+  reloadHandoffRestored = true;
+  if (!chrome.storage?.local?.get) return;
+  try {
+    const data = await chrome.storage.local.get(reloadHandoffStorageKey);
+    const handoff = data?.[reloadHandoffStorageKey];
+    if (!handoff || typeof handoff !== "object") return;
+    await chrome.storage.local.remove(reloadHandoffStorageKey).catch(() => {});
+    const savedAt = Number(handoff.savedAt) || 0;
+    if (savedAt <= 0 || (Date.now() - savedAt) > RELOAD_HANDOFF_TTL_MS) return;
+
+    const liveTabs = chrome.tabs?.query ? await chrome.tabs.query({}).catch(() => []) : [];
+    const liveTabIds = new Set(
+      (Array.isArray(liveTabs) ? liveTabs : [])
+        .map((t) => t?.id)
+        .filter((id) => Number.isInteger(id))
+    );
+
+    const saved = handoff.patrolRuntime;
+    if (saved && typeof saved === "object") {
+      if (patrolRuntime.patrolTabId === null && Number.isInteger(saved.patrolTabId) && liveTabIds.has(saved.patrolTabId)) {
         patrolRuntime.patrolTabId = saved.patrolTabId;
       }
       if (!patrolRuntime.currentConvId && typeof saved.currentConvId === "string") {
@@ -1175,10 +1358,10 @@ async function ensurePatrolRuntimeHydrated() {
       if (Number.isFinite(saved.lastApprovalAt) && saved.lastApprovalAt > patrolRuntime.lastApprovalAt) {
         patrolRuntime.lastApprovalAt = saved.lastApprovalAt;
       }
-      if (Number.isFinite(saved.lastActiveSignalAt) && saved.lastActiveSignalAt > 0) {
+      if (Number.isFinite(saved.lastActiveSignalAt) && saved.lastActiveSignalAt > patrolRuntime.lastActiveSignalAt) {
         patrolRuntime.lastActiveSignalAt = saved.lastActiveSignalAt;
       }
-      if (typeof saved.hibernated === "boolean") {
+      if (typeof saved.hibernated === "boolean" && patrolRuntime.patrolTabId !== null) {
         patrolRuntime.hibernated = saved.hibernated;
       }
       if (saved.visitedAtByConv && typeof saved.visitedAtByConv === "object") {
@@ -1189,6 +1372,9 @@ async function ensurePatrolRuntimeHydrated() {
       }
       if (saved.emptyVisitsByConv && typeof saved.emptyVisitsByConv === "object") {
         patrolRuntime.emptyVisitsByConv = { ...saved.emptyVisitsByConv, ...patrolRuntime.emptyVisitsByConv };
+      }
+      if (saved.spaFailuresByConv && typeof saved.spaFailuresByConv === "object") {
+        patrolRuntime.spaFailuresByConv = { ...saved.spaFailuresByConv, ...patrolRuntime.spaFailuresByConv };
       }
       if (Array.isArray(saved.rateHistory) && patrolRuntime.rateHistory.length === 0) {
         patrolRuntime.rateHistory = saved.rateHistory;
@@ -1210,6 +1396,100 @@ async function ensurePatrolRuntimeHydrated() {
         }
         patrolRuntime.priorityQueue = mergedQueue.slice(0, 40);
       }
+    }
+
+    if (chrome.storage?.session?.set) {
+      const sessionUpdates = {};
+      if (handoff.extensionCreatedTabs && typeof handoff.extensionCreatedTabs === "object") {
+        const filteredCreated = {};
+        for (const [tidStr, meta] of Object.entries(handoff.extensionCreatedTabs)) {
+          if (liveTabIds.has(Number(tidStr))) filteredCreated[tidStr] = meta;
+        }
+        if (Object.keys(filteredCreated).length > 0) {
+          sessionUpdates[extensionCreatedTabsSessionKey] = filteredCreated;
+        }
+      }
+      if (Array.isArray(handoff.protectedTabs)) {
+        const filteredProtected = handoff.protectedTabs.filter((id) => Number.isInteger(id) && liveTabIds.has(id));
+        if (filteredProtected.length > 0) {
+          sessionUpdates[protectedTabsSessionKey] = filteredProtected;
+        }
+      }
+      if (handoff.watchedGroups && typeof handoff.watchedGroups === "object" && Object.keys(handoff.watchedGroups).length > 0) {
+        sessionUpdates[watchedGroupsSessionKey] = handoff.watchedGroups;
+      }
+      if (Object.keys(sessionUpdates).length > 0) {
+        await chrome.storage.session.set(sessionUpdates).catch(() => {});
+      }
+    }
+    schedulePersistPatrolRuntime();
+  } catch {
+    // ハンドオフ復元失敗時は通常の session 復元へフォールバック
+  }
+}
+
+async function ensurePatrolRuntimeHydrated() {
+  if (patrolRuntime.hydrated) return;
+  if (patrolHydratePromise) return patrolHydratePromise;
+  patrolHydratePromise = (async () => {
+    try {
+      if (chrome.storage?.session?.get) {
+        const data = await chrome.storage.session.get(patrolRuntimeSessionKey);
+        const saved = data?.[patrolRuntimeSessionKey];
+        if (saved && typeof saved === "object") {
+          if (patrolRuntime.patrolTabId === null && Number.isInteger(saved.patrolTabId)) {
+            patrolRuntime.patrolTabId = saved.patrolTabId;
+          }
+          if (!patrolRuntime.currentConvId && typeof saved.currentConvId === "string") {
+            patrolRuntime.currentConvId = saved.currentConvId;
+          }
+          if (Number.isFinite(saved.lastNavigatedAt) && saved.lastNavigatedAt > patrolRuntime.lastNavigatedAt) {
+            patrolRuntime.lastNavigatedAt = saved.lastNavigatedAt;
+          }
+          if (Number.isFinite(saved.lastApprovalAt) && saved.lastApprovalAt > patrolRuntime.lastApprovalAt) {
+            patrolRuntime.lastApprovalAt = saved.lastApprovalAt;
+          }
+          if (Number.isFinite(saved.lastActiveSignalAt) && saved.lastActiveSignalAt > patrolRuntime.lastActiveSignalAt) {
+            patrolRuntime.lastActiveSignalAt = saved.lastActiveSignalAt;
+          }
+          if (typeof saved.hibernated === "boolean") {
+            patrolRuntime.hibernated = saved.hibernated;
+          }
+          if (saved.visitedAtByConv && typeof saved.visitedAtByConv === "object") {
+            patrolRuntime.visitedAtByConv = { ...saved.visitedAtByConv, ...patrolRuntime.visitedAtByConv };
+          }
+          if (saved.hotUntilByConv && typeof saved.hotUntilByConv === "object") {
+            patrolRuntime.hotUntilByConv = { ...saved.hotUntilByConv, ...patrolRuntime.hotUntilByConv };
+          }
+          if (saved.emptyVisitsByConv && typeof saved.emptyVisitsByConv === "object") {
+            patrolRuntime.emptyVisitsByConv = { ...saved.emptyVisitsByConv, ...patrolRuntime.emptyVisitsByConv };
+          }
+          if (saved.spaFailuresByConv && typeof saved.spaFailuresByConv === "object") {
+            patrolRuntime.spaFailuresByConv = { ...saved.spaFailuresByConv, ...patrolRuntime.spaFailuresByConv };
+          }
+          if (Array.isArray(saved.rateHistory) && patrolRuntime.rateHistory.length === 0) {
+            patrolRuntime.rateHistory = saved.rateHistory;
+          }
+          if (Number.isFinite(saved.slowStartUntil) && saved.slowStartUntil > patrolRuntime.slowStartUntil) {
+            patrolRuntime.slowStartUntil = saved.slowStartUntil;
+          }
+          if (saved.circuitBreaker && typeof saved.circuitBreaker === "object" && !patrolRuntime.circuitBreaker.blocked) {
+            patrolRuntime.circuitBreaker = {
+              ...patrolRuntime.circuitBreaker,
+              ...saved.circuitBreaker,
+              blocked: saved.circuitBreaker.blocked === true
+            };
+          }
+          if (Array.isArray(saved.priorityQueue) && saved.priorityQueue.length > 0) {
+            const mergedQueue = [...patrolRuntime.priorityQueue];
+            for (const cid of saved.priorityQueue) {
+              if (typeof cid === "string" && cid && !mergedQueue.includes(cid)) mergedQueue.push(cid);
+            }
+            patrolRuntime.priorityQueue = mergedQueue.slice(0, 40);
+          }
+        }
+      }
+      await restoreReloadHandoffIfPresent();
     } catch {
       // session storage unavailable in test or restricted context
     } finally {
@@ -1224,26 +1504,77 @@ function schedulePersistPatrolRuntime() {
   if (patrolRuntime.persistTimer !== null) return;
   patrolRuntime.persistTimer = setTimeout(() => {
     patrolRuntime.persistTimer = null;
-    try {
-      void chrome.storage.session.set({
-        [patrolRuntimeSessionKey]: {
-          patrolTabId: patrolRuntime.patrolTabId,
-          currentConvId: patrolRuntime.currentConvId,
-          lastNavigatedAt: patrolRuntime.lastNavigatedAt,
-          lastApprovalAt: patrolRuntime.lastApprovalAt,
-          lastActiveSignalAt: patrolRuntime.lastActiveSignalAt,
-          hibernated: patrolRuntime.hibernated,
-          visitedAtByConv: patrolRuntime.visitedAtByConv,
-          hotUntilByConv: patrolRuntime.hotUntilByConv,
-          emptyVisitsByConv: patrolRuntime.emptyVisitsByConv,
-          rateHistory: patrolRuntime.rateHistory,
-          slowStartUntil: patrolRuntime.slowStartUntil,
-          circuitBreaker: patrolRuntime.circuitBreaker,
-          priorityQueue: patrolRuntime.priorityQueue
+    void (async () => {
+      try {
+        if (!patrolRuntime.hydrated) {
+          await ensurePatrolRuntimeHydrated();
         }
-      }).catch(() => {});
-    } catch {}
+        pruneExpiredLiveStatuses();
+        await chrome.storage.session.set({
+          [patrolRuntimeSessionKey]: {
+            patrolTabId: patrolRuntime.patrolTabId,
+            currentConvId: patrolRuntime.currentConvId,
+            lastNavigatedAt: patrolRuntime.lastNavigatedAt,
+            lastApprovalAt: patrolRuntime.lastApprovalAt,
+            lastActiveSignalAt: patrolRuntime.lastActiveSignalAt,
+            hibernated: patrolRuntime.hibernated,
+            visitedAtByConv: patrolRuntime.visitedAtByConv,
+            hotUntilByConv: patrolRuntime.hotUntilByConv,
+            emptyVisitsByConv: patrolRuntime.emptyVisitsByConv,
+            spaFailuresByConv: patrolRuntime.spaFailuresByConv,
+            rateHistory: patrolRuntime.rateHistory,
+            slowStartUntil: patrolRuntime.slowStartUntil,
+            circuitBreaker: patrolRuntime.circuitBreaker,
+            priorityQueue: patrolRuntime.priorityQueue
+          }
+        });
+      } catch {}
+    })();
   }, 250);
+}
+
+function getFreshLiveStatus(cid, now = Date.now()) {
+  if (!cid) return "";
+  const state = patrolRuntime.liveStatusByConv?.[cid] || "";
+  if (!state) return "";
+  const updatedAt = Number(patrolRuntime.liveStatusAtByConv?.[cid]) || 0;
+  const ttl = state === "pending"
+    ? LIVE_STATUS_PENDING_TTL_MS
+    : (state === "streaming" ? LIVE_STATUS_STREAMING_TTL_MS : 0);
+  if (ttl <= 0 || updatedAt <= 0 || (now - updatedAt) >= ttl) {
+    delete patrolRuntime.liveStatusByConv[cid];
+    if (patrolRuntime.liveStatusAtByConv) delete patrolRuntime.liveStatusAtByConv[cid];
+    return "";
+  }
+  return state;
+}
+
+function setLiveStatus(cid, state, now = Date.now()) {
+  if (!cid) return "";
+  if (!patrolRuntime.liveStatusByConv) patrolRuntime.liveStatusByConv = {};
+  if (!patrolRuntime.liveStatusAtByConv) patrolRuntime.liveStatusAtByConv = {};
+  const prev = getFreshLiveStatus(cid, now);
+  if (state === "pending" || state === "streaming") {
+    patrolRuntime.liveStatusByConv[cid] = state;
+    patrolRuntime.liveStatusAtByConv[cid] = now;
+  } else {
+    delete patrolRuntime.liveStatusByConv[cid];
+    delete patrolRuntime.liveStatusAtByConv[cid];
+  }
+  return prev;
+}
+
+function clearLiveStatus(cid) {
+  if (!cid) return;
+  if (patrolRuntime.liveStatusByConv) delete patrolRuntime.liveStatusByConv[cid];
+  if (patrolRuntime.liveStatusAtByConv) delete patrolRuntime.liveStatusAtByConv[cid];
+}
+
+function pruneExpiredLiveStatuses(now = Date.now()) {
+  if (!patrolRuntime.liveStatusByConv) return;
+  for (const cid of Object.keys(patrolRuntime.liveStatusByConv)) {
+    getFreshLiveStatus(cid, now);
+  }
 }
 
 function resetConversationPatrolBackoff(cid) {
@@ -1252,10 +1583,13 @@ function resetConversationPatrolBackoff(cid) {
   schedulePersistPatrolRuntime();
 }
 
-function recordPatrolVisitOutcome(cid, cost = 1, now = Date.now()) {
+function recordPatrolVisitOutcome(cid, cost = 1, now = Date.now(), { preserveBackoff = false } = {}) {
   if (cid) {
     patrolRuntime.visitedAtByConv[cid] = now;
-    patrolRuntime.emptyVisitsByConv[cid] = (patrolRuntime.emptyVisitsByConv[cid] || 0) + 1;
+    const isLiveStreaming = getFreshLiveStatus(cid, now) === "streaming";
+    if (!preserveBackoff && !isLiveStreaming) {
+      patrolRuntime.emptyVisitsByConv[cid] = (patrolRuntime.emptyVisitsByConv[cid] || 0) + 1;
+    }
     patrolRuntime.jitterFactorByConv[cid] = rollTriangularFactor(0.25);
   }
   patrolRuntime.rateHistory = recordPatrolRateConsumption(patrolRuntime.rateHistory, { now, cost });
@@ -1266,6 +1600,36 @@ function isPatrolSlowStartActive(now = Date.now()) {
   return patrolRuntime.slowStartUntil > now;
 }
 
+async function scheduleCircuitBreakerProbeAlarm({ force = false } = {}) {
+  if (!chrome.alarms?.create) return;
+  if (!force) {
+    const existing = await Promise.resolve(chrome.alarms.get?.(circuitBreakerProbeAlarm)).catch(() => null);
+    if (existing) return;
+  }
+  const attempts = Math.max(0, Number(patrolRuntime.circuitBreaker.probeAttempts) || 0);
+  const delayInMinutes = Math.min(5, Math.max(2, 2 + attempts));
+  try {
+    await chrome.alarms.create(circuitBreakerProbeAlarm, { delayInMinutes });
+  } catch {}
+}
+
+async function runCircuitBreakerAutoProbe() {
+  await ensurePatrolRuntimeHydrated();
+  if (!patrolRuntime.circuitBreaker.blocked) {
+    await Promise.resolve(chrome.alarms?.clear?.(circuitBreakerProbeAlarm)).catch(() => {});
+    return { skipped: true, blocked: false };
+  }
+  const probe = await probeGeminiBackendHealth(patrolRuntime.circuitBreaker.probeUrl, true);
+  if (probe.healthy) {
+    clearPatrolCircuitBreaker("auto-probe-recovered");
+    return { ok: true, blocked: false, recovered: true };
+  }
+  patrolRuntime.circuitBreaker.probeAttempts = (patrolRuntime.circuitBreaker.probeAttempts || 0) + 1;
+  schedulePersistPatrolRuntime();
+  await scheduleCircuitBreakerProbeAlarm({ force: true });
+  return { ok: true, blocked: true, recovered: false, reason: probe.reason };
+}
+
 function tripPatrolCircuitBreaker(reason, detail = "", hintUrl = "") {
   const now = Date.now();
   const prevBlocked = patrolRuntime.circuitBreaker.blocked;
@@ -1274,6 +1638,7 @@ function tripPatrolCircuitBreaker(reason, detail = "", hintUrl = "") {
   patrolRuntime.circuitBreaker.detail = String(detail || "バックエンド通信制限を検知したため自動巡回を一時停止しました。");
   if (!prevBlocked) {
     patrolRuntime.circuitBreaker.blockedAt = now;
+    patrolRuntime.circuitBreaker.probeAttempts = 0;
   }
   if (hintUrl) {
     patrolRuntime.circuitBreaker.probeUrl = resolveGeminiProbeUrl(hintUrl);
@@ -1282,7 +1647,9 @@ function tripPatrolCircuitBreaker(reason, detail = "", hintUrl = "") {
     clearTimeout(patrolRuntime.tickTimer);
     patrolRuntime.tickTimer = null;
   }
+  patrolRuntime.nextTickDueAt = 0;
   schedulePersistPatrolRuntime();
+  void scheduleCircuitBreakerProbeAlarm().catch(() => {});
   broadcastRealtimeSync("patrol_circuit_breaker", {
     blocked: true,
     reason: patrolRuntime.circuitBreaker.reason,
@@ -1298,7 +1665,10 @@ function clearPatrolCircuitBreaker(source = "manual") {
   patrolRuntime.circuitBreaker.reason = "";
   patrolRuntime.circuitBreaker.detail = "";
   patrolRuntime.circuitBreaker.anomalyCount = 0;
+  patrolRuntime.circuitBreaker.consecutiveRedirectFailures = 0;
+  patrolRuntime.circuitBreaker.probeAttempts = 0;
   patrolRuntime.circuitBreaker.lastClearedAt = now;
+  void Promise.resolve(chrome.alarms?.clear?.(circuitBreakerProbeAlarm)).catch(() => {});
   schedulePersistPatrolRuntime();
   if (wasBlocked) {
     patrolRuntime.slowStartUntil = now + PATROL_BASE_TIMINGS.slowStartDurationMs;
@@ -1312,6 +1682,7 @@ function clearPatrolCircuitBreaker(source = "manual") {
 }
 
 async function probeGeminiBackendHealth(hintUrl = "", force = false) {
+  await ensurePatrolRuntimeHydrated();
   const now = Date.now();
   const targetUrl = resolveGeminiProbeUrl(hintUrl || patrolRuntime.circuitBreaker.probeUrl);
   patrolRuntime.circuitBreaker.probeUrl = targetUrl;
@@ -1329,27 +1700,43 @@ async function probeGeminiBackendHealth(hintUrl = "", force = false) {
       cache: "no-store",
       signal: ac.signal
     });
-    return classifyGeminiProbeOutcome({
+    const outcome = classifyGeminiProbeOutcome({
       ok: res.ok,
       status: res.status,
       url: res.url || "",
       online: globalThis.navigator?.onLine !== false
     });
+    if (outcome.healthy) {
+      patrolRuntime.circuitBreaker.consecutiveRedirectFailures = 0;
+      schedulePersistPatrolRuntime();
+    }
+    return outcome;
   } catch (err) {
     const isAbort = err && (err.name === "AbortError" || /\babort/i.test(String(err.message || "")));
     if (isAbort) {
       return { blocked: false, healthy: false, reason: "timeout" };
     }
-    return classifyGeminiProbeOutcome({
+    const outcome = classifyGeminiProbeOutcome({
       error: true,
       online: globalThis.navigator?.onLine !== false
     });
+    if (outcome.reason === "cross-origin-redirect") {
+      const nextCount = (patrolRuntime.circuitBreaker.consecutiveRedirectFailures || 0) + 1;
+      patrolRuntime.circuitBreaker.consecutiveRedirectFailures = nextCount;
+      schedulePersistPatrolRuntime();
+      if (nextCount < 2) {
+        // 単発の cross-origin-redirect はネットワーク瞬断でも起きるため即トリップしない
+        return { blocked: false, healthy: false, reason: "cross-origin-redirect", transientRedirect: true, count: nextCount };
+      }
+    }
+    return outcome;
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function handleObservedRpcAnomaly(message) {
+  await ensurePatrolRuntimeHydrated();
   const kind = String(message?.kind || "");
   const senderUrl = String(message?.url || "");
   if (senderUrl) {
@@ -1367,6 +1754,25 @@ async function handleObservedRpcAnomaly(message) {
 
   patrolRuntime.circuitBreaker.anomalyCount = (patrolRuntime.circuitBreaker.anomalyCount || 0) + 1;
   const probe = await probeGeminiBackendHealth(senderUrl, false);
+  if (probe.transientRedirect && !probe.blocked) {
+    // 短い間隔をおいて確認再プローブを行い、2回連続失敗したときのみサーキットブレーカーを発動する
+    setTimeout(() => {
+      void (async () => {
+        try {
+          if (patrolRuntime.circuitBreaker.blocked) return;
+          const retryProbe = await probeGeminiBackendHealth(senderUrl, true);
+          if (retryProbe.blocked) {
+            tripPatrolCircuitBreaker(
+              retryProbe.reason || "cross-origin-redirect",
+              "バックエンド通信エラーを検知し、連続した確認プローブで制限リダイレクトを確認したため自動巡回を一時停止しました。",
+              senderUrl
+            );
+          }
+        } catch {}
+      })();
+    }, 3_000);
+    return { ok: true, blocked: false, reason: "cross-origin-redirect-recheck" };
+  }
   if (probe.blocked) {
     tripPatrolCircuitBreaker(
       probe.reason || "cross-origin-redirect",
@@ -1401,12 +1807,25 @@ function markConversationHotForPatrol(cid, urgent = false) {
 function schedulePatrolTick(delayMs = 500, opts = {}) {
   if (opts.forceOpen) patrolRuntime.forceNextOpen = true;
   if (patrolRuntime.circuitBreaker.blocked && !opts.ignoreCircuitBreaker) return;
+  const jitteredDelay = opts.noJitter ? Math.max(80, delayMs) : applyTriangularJitter(Math.max(80, delayMs), 0.18);
+  const now = Date.now();
+  const targetDueAt = now + jitteredDelay;
+  // 既にそれより早い時刻の Tick が予約済みなら遅い遅延で上書きしない
+  if (
+    !opts.forceOpen &&
+    patrolRuntime.tickTimer !== null &&
+    patrolRuntime.nextTickDueAt > now &&
+    targetDueAt >= patrolRuntime.nextTickDueAt
+  ) {
+    return;
+  }
   if (patrolRuntime.tickTimer !== null) {
     clearTimeout(patrolRuntime.tickTimer);
   }
-  const jitteredDelay = opts.noJitter ? Math.max(80, delayMs) : applyTriangularJitter(Math.max(80, delayMs), 0.18);
+  patrolRuntime.nextTickDueAt = targetDueAt;
   patrolRuntime.tickTimer = setTimeout(() => {
     patrolRuntime.tickTimer = null;
+    patrolRuntime.nextTickDueAt = 0;
     void runPatrolTick().catch(() => {});
   }, jitteredDelay);
 }
@@ -1858,6 +2277,34 @@ async function runPatrolTick() {
 
     const chosen = candidates[0];
     const nextTarget = chosen.target;
+    const chosenCat = sidebarCatalogMap.get(nextTarget.id);
+    const chosenIsRunningOrStreaming =
+      chosen.reason === "running" ||
+      chosenCat?.nativeStatus === "running" ||
+      getFreshLiveStatus(nextTarget.id, now) === "streaming";
+    const scheduleNextPatrolAfterVisit = (visitedAt = now) => {
+      if (candidates.length > 1) {
+        const nextDelayBase = Math.round(
+          PATROL_BASE_TIMINGS.nextCandidateDelayMs * (slowStartActive ? PATROL_BASE_TIMINGS.slowStartMultiplier : 1)
+        );
+        schedulePatrolTick(applyTriangularJitter(nextDelayBase, 0.28), { noJitter: true });
+        return;
+      }
+      if (Number.isFinite(nearestCooldownWaitMs) && nearestCooldownWaitMs > 0) {
+        schedulePatrolTick(Math.min(60_000, Math.max(400, nearestCooldownWaitMs + 250)));
+        return;
+      }
+      if (!config.patrolAutoHibernate || chosen.tier <= 2) {
+        const nextCooldown = computeRequiredPatrolCooldownMs({
+          tier: chosen.tier === 0 ? 2 : chosen.tier,
+          emptyVisits: patrolRuntime.emptyVisitsByConv[nextTarget.id] || 0,
+          slowStartActive,
+          jitterFactor: patrolRuntime.jitterFactorByConv[nextTarget.id] || 1
+        });
+        const elapsedSinceVisit = Math.max(0, Date.now() - visitedAt);
+        schedulePatrolTick(Math.min(60_000, Math.max(2_000, nextCooldown - elapsedSinceVisit)));
+      }
+    };
     if (chosen.tier <= 2) {
       patrolRuntime.lastActiveSignalAt = now;
     }
@@ -1883,16 +2330,13 @@ async function runPatrolTick() {
       if (delivered) {
         delete patrolRuntime.unfocusedPulseFailuresByConv[nextTarget.id];
         patrolRuntime.visitedAtByConv[nextTarget.id] = now;
-        patrolRuntime.emptyVisitsByConv[nextTarget.id] = (patrolRuntime.emptyVisitsByConv[nextTarget.id] || 0) + 1;
+        if (!chosenIsRunningOrStreaming) {
+          patrolRuntime.emptyVisitsByConv[nextTarget.id] = (patrolRuntime.emptyVisitsByConv[nextTarget.id] || 0) + 1;
+        }
         patrolRuntime.jitterFactorByConv[nextTarget.id] = rollTriangularFactor(0.25);
         if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
-        if (candidates.length > 1) {
-          schedulePatrolTick(
-            Math.round(PATROL_BASE_TIMINGS.nextCandidateDelayMs * (slowStartActive ? PATROL_BASE_TIMINGS.slowStartMultiplier : 1))
-          );
-        } else if (Number.isFinite(nearestCooldownWaitMs) && nearestCooldownWaitMs > 0) {
-          schedulePatrolTick(Math.min(60_000, Math.max(400, nearestCooldownWaitMs + 250)));
-        }
+        schedulePersistPatrolRuntime();
+        scheduleNextPatrolAfterVisit(now);
         return;
       }
       const nextFails = priorUnfocusedFails + 1;
@@ -1927,12 +2371,13 @@ async function runPatrolTick() {
         patrolRuntime.patrolTabId = created.id;
         patrolRuntime.currentConvId = nextTarget.id;
         patrolRuntime.lastNavigatedAt = now;
-        recordPatrolVisitOutcome(nextTarget.id, 2, now);
+        recordPatrolVisitOutcome(nextTarget.id, 2, now, { preserveBackoff: chosenIsRunningOrStreaming });
         if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
         createdMap[String(created.id)] = { conversationId: nextTarget.id, createdAt: now };
         await chrome.storage.session.set({ [extensionCreatedTabsSessionKey]: createdMap });
         await reconcileWatchedTabsAndGroupsInternal(config);
         schedulePostOpenHeartbeats(created.id);
+        scheduleNextPatrolAfterVisit(now);
       }
       return;
     }
@@ -1950,9 +2395,10 @@ async function runPatrolTick() {
       });
       patrolRuntime.currentConvId = nextTarget.id;
       patrolRuntime.lastNavigatedAt = now;
-      recordPatrolVisitOutcome(nextTarget.id, 2, now);
+      recordPatrolVisitOutcome(nextTarget.id, 2, now, { preserveBackoff: chosenIsRunningOrStreaming });
       if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
       schedulePostOpenHeartbeats(patrolTab.id);
+      scheduleNextPatrolAfterVisit(now);
       return;
     }
 
@@ -1960,17 +2406,14 @@ async function runPatrolTick() {
     if (currentCid === nextTarget.id) {
       patrolRuntime.currentConvId = nextTarget.id;
       patrolRuntime.visitedAtByConv[nextTarget.id] = now;
-      patrolRuntime.emptyVisitsByConv[nextTarget.id] = (patrolRuntime.emptyVisitsByConv[nextTarget.id] || 0) + 1;
+      if (!chosenIsRunningOrStreaming) {
+        patrolRuntime.emptyVisitsByConv[nextTarget.id] = (patrolRuntime.emptyVisitsByConv[nextTarget.id] || 0) + 1;
+      }
       patrolRuntime.jitterFactorByConv[nextTarget.id] = rollTriangularFactor(0.25);
       if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
+      schedulePersistPatrolRuntime();
       await deliverAutoApprovalToTab(patrolTab, config, "heartbeat");
-      if (candidates.length > 1) {
-        schedulePatrolTick(
-          Math.round(PATROL_BASE_TIMINGS.nextCandidateDelayMs * (slowStartActive ? PATROL_BASE_TIMINGS.slowStartMultiplier : 1))
-        );
-      } else if (Number.isFinite(nearestCooldownWaitMs) && nearestCooldownWaitMs > 0) {
-        schedulePatrolTick(Math.min(60_000, Math.max(400, nearestCooldownWaitMs + 250)));
-      }
+      scheduleNextPatrolAfterVisit(now);
       return;
     }
 
@@ -1986,8 +2429,8 @@ async function runPatrolTick() {
       return;
     }
 
-    // Soft transition rate budget check (prevents burst navigation spikes)
-    const navBudget = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now, tier: chosen.tier, cost: 1 });
+    // Soft transition rate budget check (same-origin lightweight SPA navigation uses cost 0.5)
+    const navBudget = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now, tier: chosen.tier, cost: 0.5 });
     if (!navBudget.allowed) {
       schedulePatrolTick(navBudget.retryAfterMs);
       return;
@@ -2003,7 +2446,14 @@ async function runPatrolTick() {
       return;
     }
     await ensureSmoothLoopHydrated();
-    if (canLeaveRes?.streaming && smoothLoopConfig.targetConvId && currentCid === smoothLoopConfig.targetConvId) {
+    // ストリーミング待機にも上限（20秒超または Tier <= 1 はブロックしない）を入れてライブロックを防ぐ
+    if (
+      canLeaveRes?.streaming &&
+      smoothLoopConfig.targetConvId &&
+      currentCid === smoothLoopConfig.targetConvId &&
+      chosen.tier > 1 &&
+      sinceNav < 20_000
+    ) {
       schedulePatrolTick(4500);
       return;
     }
@@ -2055,8 +2505,11 @@ async function runPatrolTick() {
       spaRes = await chrome.tabs.sendMessage(patrolTab.id, patrolNavPayload).catch(() => null);
     }
 
-    let navCost = 1;
+    let navCost = 0.5;
     if (spaRes?.ok) {
+      if (patrolRuntime.spaFailuresByConv) {
+        delete patrolRuntime.spaFailuresByConv[nextTarget.id];
+      }
       if (spaRes.spaBridgeVersionAttr === "3" || typeof spaRes.routerSwitchMs === "number") {
         verifiedSpaBridgeTabs.set(patrolTab.id, 3);
       }
@@ -2079,10 +2532,19 @@ async function runPatrolTick() {
         routerCaps: spaRes.routerCaps
       });
     } else {
-      // v4.19.11: router-unresponsive on a non-urgent background sweep tick -> defer & retry SPA instead of destructive full reload
+      if (!patrolRuntime.spaFailuresByConv) patrolRuntime.spaFailuresByConv = {};
+      // v4.19.11: router-unresponsive on a non-urgent background sweep tick -> 1st failure retries SPA, 2nd consecutive falls back to tabs.update
       if (spaRes?.reason === "router-unresponsive" && chosen.tier > 1) {
-        schedulePatrolTick(4500);
-        return;
+        const spaFails = (patrolRuntime.spaFailuresByConv[nextTarget.id] || 0) + 1;
+        patrolRuntime.spaFailuresByConv[nextTarget.id] = spaFails;
+        schedulePersistPatrolRuntime();
+        if (spaFails < 2) {
+          schedulePatrolTick(4500);
+          return;
+        }
+        delete patrolRuntime.spaFailuresByConv[nextTarget.id];
+      } else {
+        delete patrolRuntime.spaFailuresByConv[nextTarget.id];
       }
       verifiedSpaBridgeTabs.delete(patrolTab.id);
       const fullNavBudget = evaluatePatrolRateBudget(patrolRuntime.rateHistory, { now, tier: chosen.tier, cost: 2 });
@@ -2113,19 +2575,21 @@ async function runPatrolTick() {
     }
 
     const finishedAt = Date.now();
+    const prevPatrolConvId = patrolRuntime.currentConvId;
     patrolRuntime.hibernated = false;
     patrolRuntime.currentConvId = nextTarget.id;
     patrolRuntime.lastNavigatedAt = finishedAt;
-    recordPatrolVisitOutcome(nextTarget.id, navCost, finishedAt);
+    if (prevPatrolConvId && prevPatrolConvId !== nextTarget.id) {
+      const stillOpenElsewhere = allTabs.some(
+        (t) => t?.id !== patrolTab.id && extractConversationId(t.url || t.pendingUrl || "") === prevPatrolConvId
+      );
+      if (!stillOpenElsewhere) clearLiveStatus(prevPatrolConvId);
+    }
+    recordPatrolVisitOutcome(nextTarget.id, navCost, finishedAt, { preserveBackoff: chosenIsRunningOrStreaming });
     if (patrolRuntime.priorityQueue[0] === nextTarget.id) patrolRuntime.priorityQueue.shift();
     schedulePostOpenHeartbeats(patrolTab.id);
 
-    if (candidates.length > 1) {
-      const nextDelayBase = Math.round(
-        PATROL_BASE_TIMINGS.nextCandidateDelayMs * (slowStartActive ? PATROL_BASE_TIMINGS.slowStartMultiplier : 1)
-      );
-      schedulePatrolTick(applyTriangularJitter(nextDelayBase, 0.28), { noJitter: true });
-    }
+    scheduleNextPatrolAfterVisit(finishedAt);
   } finally {
     patrolRuntime.tickInFlight = false;
   }
@@ -3116,12 +3580,17 @@ async function deliverAutoApprovalToTab(tab, config, type = "config") {
 }
 
 async function runWatchHeartbeat() {
+  await ensurePatrolRuntimeHydrated();
   const config = await getAutoApprovalConfig();
   await reconcileWatchHeartbeatAlarm(config);
   await reconcileWatchedTabsAndGroups(config);
-  if (config.masterPaused || patrolRuntime.circuitBreaker.blocked) return;
+  if (config.masterPaused) return;
 
-  if (config.watchStrategy !== "multi-tab") {
+  if (patrolRuntime.circuitBreaker.blocked) {
+    // サーキットブレーカー発動中は新規ナビゲーションを伴う巡回のみ停止し、
+    // 既に開いているタブへのローカル承認 heartbeat 配信と自動復旧アラーム確認は継続する
+    void scheduleCircuitBreakerProbeAlarm().catch(() => {});
+  } else if (config.watchStrategy !== "multi-tab") {
     schedulePatrolTick(180);
   }
 
@@ -3375,11 +3844,27 @@ async function handleReportDecision(message, senderTab) {
       }).catch(() => {});
     }
     if (decision.outcome === "click-accepted" || decision.outcome === "click-unconfirmed") {
+      await ensurePatrolRuntimeHydrated();
       patrolRuntime.lastApprovalAt = at;
       if (conversationId) {
         resetConversationPatrolBackoff(conversationId);
         markConversationHotForPatrol(conversationId, false);
+        const rawRemaining = message.remainingPending ?? message.pendingCount;
+        const remainingCount = rawRemaining === "" || rawRemaining === null || rawRemaining === undefined || typeof rawRemaining === "boolean"
+          ? NaN
+          : Number(rawRemaining);
+        if (Number.isFinite(remainingCount) && remainingCount > 0) {
+          // 残件がある場合は承認待ち (Tier1/attention) を維持し、streaming へ降格させない
+          void applyConversationLiveStatus({ id: conversationId, liveState: "pending", pendingCount: remainingCount, url, title }).catch(() => {});
+        } else if (Number.isFinite(remainingCount) && remainingCount === 0) {
+          void applyConversationLiveStatus({ id: conversationId, liveState: "idle", url, title }).catch(() => {});
+        } else if (decision.outcome === "click-accepted" && message.remainingPending !== true) {
+          void applyConversationLiveStatus({ id: conversationId, liveState: "streaming", url, title }).catch(() => {});
+        }
       }
+    } else if (decision.outcome === "held" && conversationId) {
+      await ensurePatrolRuntimeHydrated();
+      void applyConversationLiveStatus({ id: conversationId, liveState: "pending", url, title }).catch(() => {});
     }
     if (decision.outcome === "click-accepted") {
       broadcastSoundCue("approved");
@@ -3586,6 +4071,15 @@ function normalizeTagName(raw) {
   return raw.trim().replace(/^#+/, "").replace(/\s+/g, "-").toLowerCase().slice(0, 24);
 }
 
+function normalizeCanonicalConvId(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const extracted = extractConversationId(trimmed) || trimmed;
+  const stripped = extracted.replace(/^c_(?=[0-9a-f]{12,32}$)/i, "");
+  return /^[0-9a-f]{12,32}$/i.test(stripped) ? stripped.toLowerCase() : stripped;
+}
+
 function normalizeTaskTaxonomyEntry(raw) {
   if (!raw || typeof raw !== "object") {
     return {
@@ -3594,6 +4088,9 @@ function normalizeTaskTaxonomyEntry(raw) {
       archivedAt: null,
       archivedTitle: "",
       archivedUrl: "",
+      archivedNativeStatus: "",
+      manualArchive: false,
+      autoUnarchiveOnSchedule: false,
       category: "auto",
       tags: [],
       projectId: null
@@ -3612,12 +4109,18 @@ function normalizeTaskTaxonomyEntry(raw) {
   const archivedUrl = typeof raw.archivedUrl === "string" && isGeminiOriginUrl(raw.archivedUrl)
     ? raw.archivedUrl.slice(0, 320)
     : "";
+  const archivedNativeStatus = archived ? normalizeNativeStatus(raw.archivedNativeStatus) : "";
+  const manualArchive = archived ? raw.manualArchive !== false : false;
+  const autoUnarchiveOnSchedule = archived ? raw.autoUnarchiveOnSchedule === true : false;
   return {
     pinned: raw.pinned === true,
     archived,
     archivedAt,
     archivedTitle,
     archivedUrl,
+    archivedNativeStatus,
+    manualArchive,
+    autoUnarchiveOnSchedule,
     category: (typeof raw.category === "string" && raw.category.trim()) ? (validTaskCategories.has(raw.category.trim()) ? raw.category.trim() : raw.category.trim().slice(0, 24)) : "auto",
     tags,
     projectId: normalizeProjectIdRef(raw.projectId)
@@ -3691,6 +4194,162 @@ async function syncProjectDefaultModesInStorage({ notifyEnvironment = true } = {
     await syncWatchedEnvironment(config).catch(() => {});
   }
   return reconciled;
+}
+
+let taskTaxonomyMutationQueue = Promise.resolve();
+
+// 全 taskTaxonomyKey 更新を直列化するキュー（ロック階層最下位：内部から他キューを絶対に呼ばない）
+function enqueueTaskTaxonomyMutation(mutator) {
+  const run = async () => {
+    const taxonomy = await getTaskTaxonomy();
+    const outcome = await mutator(taxonomy);
+    if (outcome && outcome.persist === false) {
+      return { ...outcome, taxonomy, persisted: false };
+    }
+    const normalized = {};
+    for (const [cid, entry] of Object.entries(taxonomy)) {
+      if (typeof cid !== "string" || !cid) continue;
+      normalized[cid] = normalizeTaskTaxonomyEntry(entry);
+    }
+    await chrome.storage.local.set({ [taskTaxonomyKey]: normalized });
+    return { ...(outcome && typeof outcome === "object" ? outcome : {}), taxonomy: normalized, persisted: true };
+  };
+  const next = taskTaxonomyMutationQueue.then(run, run);
+  taskTaxonomyMutationQueue = next.catch(() => {});
+  return next;
+}
+
+function collectArchivedIdsFromTaxonomy(taxonomyMap) {
+  const out = [];
+  if (!taxonomyMap || typeof taxonomyMap !== "object") return out;
+  for (const [cid, entry] of Object.entries(taxonomyMap)) {
+    if (entry?.archived === true) out.push(cid);
+  }
+  return out;
+}
+
+async function applyConversationsArchivedState(cids, desiredArchived, { singleTitle = "", singleUrl = "" } = {}) {
+  const now = Date.now();
+  return enqueueAutoApprovalConfigMutation(async () => {
+    const [freshConfig, catalogData] = await Promise.all([
+      getAutoApprovalConfig(),
+      chrome.storage.local.get(sidebarCatalogKey)
+    ]);
+    const catalogRaw = catalogData[sidebarCatalogKey] && typeof catalogData[sidebarCatalogKey] === "object"
+      ? catalogData[sidebarCatalogKey]
+      : {};
+    let cfgChanged = false;
+    let wChanged = false;
+
+    const { taxonomy: updatedTax } = await enqueueTaskTaxonomyMutation((taxMap) => {
+      for (const cid of cids) {
+        const current = taxMap[cid] ?? {};
+        const catEntry = catalogRaw[cid];
+        const targetIdx = freshConfig.targets.findIndex((t) => t.id === cid);
+        const targetEntry = targetIdx >= 0 ? freshConfig.targets[targetIdx] : null;
+        const resolvedTitle = cleanGeminiTitle(
+          singleTitle ||
+          catEntry?.title ||
+          targetEntry?.title ||
+          current.archivedTitle ||
+          ""
+        );
+        const resolvedUrl = normalizeTargetUrl(
+          singleUrl ||
+          catEntry?.url ||
+          targetEntry?.url ||
+          current.archivedUrl ||
+          "",
+          cid
+        );
+
+        taxMap[cid] = normalizeTaskTaxonomyEntry({
+          ...current,
+          archived: desiredArchived,
+          archivedAt: desiredArchived ? now : null,
+          archivedTitle: resolvedTitle || current.archivedTitle || "",
+          archivedUrl: resolvedUrl,
+          archivedNativeStatus: desiredArchived ? normalizeNativeStatus(catEntry?.nativeStatus) : "",
+          manualArchive: desiredArchived,
+          autoUnarchiveOnSchedule: false
+        });
+
+        if (desiredArchived) {
+          if (targetIdx >= 0 && (freshConfig.targets[targetIdx].mode !== "review" || freshConfig.targets[targetIdx].watching === true)) {
+            const wasWatching = freshConfig.targets[targetIdx].watching === true;
+            freshConfig.targets[targetIdx] = {
+              ...freshConfig.targets[targetIdx],
+              mode: "review",
+              watching: false
+            };
+            cfgChanged = true;
+            if (wasWatching) wChanged = true;
+          }
+          delete patrolRuntime.hotUntilByConv[cid];
+          if (Array.isArray(patrolRuntime.priorityQueue)) {
+            patrolRuntime.priorityQueue = patrolRuntime.priorityQueue.filter((x) => x !== cid);
+          }
+          clearLiveStatus(cid);
+        }
+      }
+      return { persist: true };
+    });
+
+    if (cfgChanged) {
+      hotAutoApprovalConfigCache = freshConfig;
+      hotAutoApprovalConfigAt = Date.now();
+      await chrome.storage.local.set({ [autoApprovalConfigKey]: freshConfig });
+    }
+    return { taxonomy: updatedTax, config: freshConfig, watchedChanged: wChanged };
+  });
+}
+
+async function broadcastArchivedIdsToTabs(taxonomyMap) {
+  const archivedIds = collectArchivedIdsFromTaxonomy(taxonomyMap);
+  const tabs = await queryGeminiOriginTabs().catch(() => []);
+  await Promise.all(
+    tabs
+      .filter((t) => t?.id !== undefined)
+      .map((t) => chrome.tabs.sendMessage(t.id, {
+        source: "gemini-auto-approval",
+        type: "sync-archived-ids",
+        archivedIds
+      }).catch(() => {}))
+  );
+  return archivedIds;
+}
+
+async function getStoredActiveScheduleConversationIds() {
+  try {
+    const data = await chrome.storage.local.get(DASHBOARD_SYNC_STORAGE_KEY);
+    const stored = data?.[DASHBOARD_SYNC_STORAGE_KEY];
+    if (!stored || typeof stored !== "object" || !stored.data || stored.lastSyncSource === "initial_seed") {
+      return new Set();
+    }
+    const spark = stored.data.spark_snapshot;
+    const rawSchedules = Array.isArray(spark?.schedules)
+      ? spark.schedules
+      : (Array.isArray(stored.data.schedules) ? stored.data.schedules : []);
+    const defaultScheduleIds = new Set(
+      (DASHBOARD_DEFAULT_DATA?.spark_snapshot?.schedules || [])
+        .map((s) => normalizeCanonicalConvId(s?.channel_conversation_id || ""))
+        .filter(Boolean)
+    );
+    const inactiveStatuses = new Set(["STATUS_PAUSED", "STATUS_DISABLED", "STATUS_INACTIVE", "STATUS_COMPLETED", "STATUS_DELETED"]);
+    const out = new Set();
+    for (const s of rawSchedules) {
+      if (!s || typeof s !== "object") continue;
+      const st = typeof s.status === "string" ? s.status.trim().toUpperCase() : "";
+      if (st && inactiveStatuses.has(st)) continue;
+      const cid = normalizeCanonicalConvId(s.channel_conversation_id || "");
+      if (!cid) continue;
+      if (stored.lastSyncSource === "saved" && defaultScheduleIds.has(cid)) continue;
+      out.add(cid);
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
 }
 
 async function getTaskTaxonomy() {
@@ -3971,8 +4630,6 @@ async function markConversationsDeleted(cids, options = {}) {
     const keys = [
       deletedConversationsKey,
       sidebarCatalogKey,
-      autoApprovalConfigKey,
-      taskTaxonomyKey,
       conversationBodiesKey,
       conversationResourcesKey
     ];
@@ -3989,15 +4646,10 @@ async function markConversationsDeleted(cids, options = {}) {
     const resourcesMap = data[conversationResourcesKey] && typeof data[conversationResourcesKey] === "object"
       ? { ...data[conversationResourcesKey] }
       : {};
-    const taxonomyMap = data[taskTaxonomyKey] && typeof data[taskTaxonomyKey] === "object"
-      ? { ...data[taskTaxonomyKey] }
-      : {};
-    const config = normalizeAutoApprovalConfig(data[autoApprovalConfigKey]);
 
     let catalogChanged = false;
     let bodiesChanged = false;
     let resourcesChanged = false;
-    let taxonomyChanged = false;
     let configChanged = false;
     let watchedChanged = false;
 
@@ -4015,12 +4667,12 @@ async function markConversationsDeleted(cids, options = {}) {
         delete resourcesMap[id];
         resourcesChanged = true;
       }
-      if (taxonomyMap[id]?.archived) {
-        taxonomyMap[id] = { ...taxonomyMap[id], archived: false, archivedAt: null };
-        taxonomyChanged = true;
-      }
       delete patrolRuntime.hotUntilByConv[id];
       delete patrolRuntime.visitedAtByConv[id];
+      if (Array.isArray(patrolRuntime.priorityQueue)) {
+        patrolRuntime.priorityQueue = patrolRuntime.priorityQueue.filter((x) => x !== id);
+      }
+      clearLiveStatus(id);
     }
 
     const trimmedDeleted = Object.entries(deletedMap)
@@ -4033,9 +4685,25 @@ async function markConversationsDeleted(cids, options = {}) {
     if (catalogChanged) updates[sidebarCatalogKey] = catalogMap;
     if (bodiesChanged) updates[conversationBodiesKey] = bodiesMap;
     if (resourcesChanged) updates[conversationResourcesKey] = resourcesMap;
-    if (taxonomyChanged) updates[taskTaxonomyKey] = taxonomyMap;
 
     await chrome.storage.local.set(updates);
+    const taxResult = await enqueueTaskTaxonomyMutation((taxMap) => {
+      let changed = false;
+      for (const id of validIds) {
+        if (taxMap[id]?.archived) {
+          taxMap[id] = {
+            ...taxMap[id],
+            archived: false,
+            archivedAt: null,
+            archivedNativeStatus: "",
+            manualArchive: false,
+            autoUnarchiveOnSchedule: false
+          };
+          changed = true;
+        }
+      }
+      return { persist: changed };
+    });
     const mutated = await mutateAutoApprovalConfig((freshCfg) => {
       const beforeLen = freshCfg.targets.length;
       const removedWatched = freshCfg.targets.some((t) => validIds.includes(t.id) && t.watching === true);
@@ -4047,7 +4715,13 @@ async function markConversationsDeleted(cids, options = {}) {
     });
     configChanged = Boolean(mutated.configChanged);
     watchedChanged = Boolean(mutated.watchedChanged);
-    return { config: mutated.config, configChanged, watchedChanged };
+    return {
+      config: mutated.config,
+      configChanged,
+      watchedChanged,
+      taxonomyChanged: taxResult.persisted,
+      taxonomy: taxResult.taxonomy
+    };
   });
 
   try {
@@ -4068,6 +4742,9 @@ async function markConversationsDeleted(cids, options = {}) {
 
   if (result.configChanged || result.watchedChanged) {
     await syncWatchedEnvironment(result.config).catch(() => {});
+  }
+  if (result.taxonomyChanged) {
+    void broadcastArchivedIdsToTabs(result.taxonomy);
   }
 
   await recordIngestAndNotify("conversation_deleted", {
@@ -4124,19 +4801,23 @@ function upsertSidebarCatalog(items, options = {}) {
   if (!Array.isArray(items) || items.length === 0) return Promise.resolve({ ok: false, count: 0 });
   const fromRpc = options.fromRpc === true;
   const preserveOrder = options.preserveOrder === true || fromRpc;
-  const partialScan = options.partialScan === true || preserveOrder;
-  const exhaustiveScan = options.exhaustiveScan === true && !partialScan;
+  // preserveOrder と partialScan を分離し、先頭からのフルスキャン時は preserveOrder: true でも残留ステータスの掃除を有効化
+  const partialScan = options.partialScan === true || fromRpc;
+  const exhaustiveScan = options.exhaustiveScan === true && !partialScan && !preserveOrder;
   const observedAt = Number.isFinite(options.observedAt) ? options.observedAt : Date.now();
   if (options.fromActiveTab === true && !preserveOrder) {
     lastActiveTabSidebarSyncAt = Math.max(lastActiveTabSidebarSyncAt, observedAt);
   }
   return enqueueSidebarCatalogOp(async () => {
-    const data = await chrome.storage.local.get([
-      sidebarCatalogKey,
-      deletedConversationsKey,
-      notebookConversationsKey,
-      taskTaxonomyKey,
-      autoApprovalConfigKey
+    const [data, taxonomyMap, activeScheduleConvIds] = await Promise.all([
+      chrome.storage.local.get([
+        sidebarCatalogKey,
+        deletedConversationsKey,
+        notebookConversationsKey,
+        autoApprovalConfigKey
+      ]),
+      getTaskTaxonomy(),
+      getStoredActiveScheduleConversationIds()
     ]);
     const raw = data[sidebarCatalogKey];
     const deletedMap = data[deletedConversationsKey] && typeof data[deletedConversationsKey] === "object"
@@ -4145,15 +4826,13 @@ function upsertSidebarCatalog(items, options = {}) {
     const notebookMap = data[notebookConversationsKey] && typeof data[notebookConversationsKey] === "object"
       ? { ...data[notebookConversationsKey] }
       : {};
-    const taxonomyMap = data[taskTaxonomyKey] && typeof data[taskTaxonomyKey] === "object"
-      ? { ...data[taskTaxonomyKey] }
-      : {};
     const map = raw && typeof raw === "object" ? { ...raw } : {};
     const now = observedAt;
     const freshIds = new Set();
     const revivedDeletedIds = new Set();
     const revivedNotebookIds = new Set();
     const revivedArchivedIds = new Set();
+    const revivedArchivedMeta = new Map();
     const normalizedForIdb = [];
     let updated = 0;
 
@@ -4199,7 +4878,7 @@ function upsertSidebarCatalog(items, options = {}) {
       if (!title) continue;
       freshIds.add(id);
       const prev = map[id];
-      const nextUrl = normalizeTargetUrl(item.url || prev?.url, id);
+      const nextUrl = preserveAccountPrefixUrl(item.url, prev?.url, id);
       const liveDomItem = !fromRpc && item.inLiveDom !== false;
       const nextIndex = preserveOrder
         ? (Number.isInteger(prev?.sidebarIndex)
@@ -4243,14 +4922,17 @@ function upsertSidebarCatalog(items, options = {}) {
         const tax = taxonomyMap[id];
         if (tax?.archived === true) {
           const archAt = Number(tax.archivedAt) || 0;
-          if (archAt <= 0 || (now - archAt) >= RECENT_MANUAL_ARCHIVE_GRACE_MS) {
-            taxonomyMap[id] = {
-              ...tax,
-              archived: false,
-              archivedAt: null,
-              archivedTitle: title || tax.archivedTitle || ""
-            };
+          const prevArchivedStatus = normalizeNativeStatus(tax.archivedNativeStatus);
+          const normalizedId = normalizeCanonicalConvId(id);
+          const isEligibleScheduled = tax.autoUnarchiveOnSchedule === true ||
+            (tax.manualArchive === false && activeScheduleConvIds.has(normalizedId));
+          const transitionedToActive = prevArchivedStatus === "" && (nextStatus === "attention" || nextStatus === "running");
+          if (isEligibleScheduled && archAt > 0 && (now - archAt) >= RECENT_MANUAL_ARCHIVE_GRACE_MS && transitionedToActive) {
             revivedArchivedIds.add(id);
+            revivedArchivedMeta.set(id, {
+              expectedArchivedAt: archAt,
+              title: title || tax.archivedTitle || ""
+            });
           }
         }
       }
@@ -4307,15 +4989,31 @@ function upsertSidebarCatalog(items, options = {}) {
           updated += 1;
           continue;
         }
-        if (prev.inLatestScan !== false || prev.sidebarIndex !== null || prev.nativeStatus || prev.isActiveDom) {
-          map[cid] = {
-            ...prev,
-            inLatestScan: false,
-            sidebarIndex: null,
-            nativeStatus: "",
-            isActiveDom: false
-          };
-          updated += 1;
+        const live = getFreshLiveStatus(cid, now);
+        const hasLiveSignal = live === "pending" || live === "streaming";
+        if (preserveOrder) {
+          // ライブ検知済みの pending/streaming は消去せず保護し、それ以外の残留ステータスだけ解除する
+          if (hasLiveSignal) continue;
+          if (prev.nativeStatus || prev.isActiveDom) {
+            map[cid] = {
+              ...prev,
+              nativeStatus: "",
+              isActiveDom: false
+            };
+            updated += 1;
+          }
+        } else {
+          const nextClearedStatus = hasLiveSignal ? prev.nativeStatus : "";
+          if (prev.inLatestScan !== false || prev.sidebarIndex !== null || prev.nativeStatus !== nextClearedStatus || prev.isActiveDom) {
+            map[cid] = {
+              ...prev,
+              inLatestScan: false,
+              sidebarIndex: null,
+              nativeStatus: nextClearedStatus,
+              isActiveDom: false
+            };
+            updated += 1;
+          }
         }
       }
     }
@@ -4344,19 +5042,52 @@ function upsertSidebarCatalog(items, options = {}) {
         }
         return { persist: changed };
       });
-      let taxonomyHealed = revivedArchivedIds.size > 0;
+      const titlePatchMap = new Map();
       for (const cid of freshIds) {
         const tax = taxonomyMap[cid];
         const entry = map[cid];
         if (tax && entry?.title && isPlaceholderConversationTitle(tax.archivedTitle)) {
-          taxonomyMap[cid] = { ...tax, archivedTitle: entry.title };
-          taxonomyHealed = true;
+          titlePatchMap.set(cid, entry.title);
         }
       }
-      if (taxonomyHealed) {
-        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomyMap });
-        for (const cid of revivedArchivedIds) {
-          void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomyMap[cid] }, { conversationId: cid });
+      if (revivedArchivedIds.size > 0 || titlePatchMap.size > 0) {
+        const taxOutcome = await enqueueTaskTaxonomyMutation((latestTax) => {
+          const actuallyRevived = [];
+          let changed = false;
+          for (const cid of revivedArchivedIds) {
+            const cur = latestTax[cid];
+            const meta = revivedArchivedMeta.get(cid);
+            if (!cur || cur.archived !== true || !meta) continue;
+            if ((Number(cur.archivedAt) || 0) !== meta.expectedArchivedAt) continue;
+            const prevArchivedStatus = normalizeNativeStatus(cur.archivedNativeStatus);
+            const isEligibleScheduled = cur.autoUnarchiveOnSchedule === true ||
+              (cur.manualArchive === false && activeScheduleConvIds.has(normalizeCanonicalConvId(cid)));
+            if (!isEligibleScheduled || prevArchivedStatus !== "") continue;
+            latestTax[cid] = {
+              ...cur,
+              archived: false,
+              archivedAt: null,
+              archivedNativeStatus: "",
+              manualArchive: false,
+              autoUnarchiveOnSchedule: false,
+              archivedTitle: meta.title || cur.archivedTitle || ""
+            };
+            actuallyRevived.push(cid);
+            changed = true;
+          }
+          for (const [cid, freshTitle] of titlePatchMap.entries()) {
+            const cur = latestTax[cid];
+            if (!cur || !isPlaceholderConversationTitle(cur.archivedTitle)) continue;
+            latestTax[cid] = { ...cur, archivedTitle: freshTitle };
+            changed = true;
+          }
+          return { persist: changed, actuallyRevived };
+        });
+        if (Array.isArray(taxOutcome.actuallyRevived) && taxOutcome.actuallyRevived.length > 0) {
+          for (const cid of taxOutcome.actuallyRevived) {
+            void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxOutcome.taxonomy[cid] }, { conversationId: cid });
+          }
+          void broadcastArchivedIdsToTabs(taxOutcome.taxonomy);
         }
       }
     }
@@ -4410,7 +5141,7 @@ function upsertSidebarCatalog(items, options = {}) {
         let hasUrgent = false;
         let hasRunning = false;
         for (const entry of normalizedForIdb) {
-          if (!watchedSet.has(entry.id)) continue;
+          if (!watchedSet.has(entry.id) || taxonomyMap[entry.id]?.archived === true) continue;
           if (entry.nativeStatus === "attention") {
             resetConversationPatrolBackoff(entry.id);
             const elapsed = Date.now() - (patrolRuntime.visitedAtByConv[entry.id] || 0);
@@ -4494,11 +5225,100 @@ async function backfillServerStartTimesOnce() {
   } catch {}
 }
 
-async function handleObservedRpcResponse(rawText, observedAt = Date.now()) {
+async function applyConversationLiveStatus({ id, liveState, pendingCount = 0, url = "", title = "" } = {}) {
+  const cid = extractConversationId(id || url);
+  if (!cid) return { ok: false };
+  const normalizedLive = liveState === "pending"
+    ? "pending"
+    : (liveState === "streaming" ? "streaming" : "idle");
+  const nextNativeStatus = normalizedLive === "pending"
+    ? "attention"
+    : (normalizedLive === "streaming" ? "running" : "");
+
+  await ensurePatrolRuntimeHydrated();
+  const prevLive = setLiveStatus(cid, normalizedLive);
+
+  const catalogChanged = await enqueueSidebarCatalogOp(async () => {
+    const data = await chrome.storage.local.get(sidebarCatalogKey);
+    const raw = data[sidebarCatalogKey];
+    const map = raw && typeof raw === "object" ? { ...raw } : {};
+    const prev = map[cid];
+    const cleanTitle = cleanGeminiTitle(title);
+    const nextUrl = preserveAccountPrefixUrl(url, prev?.url, cid);
+    if (!prev) {
+      if (!nextNativeStatus && !cleanTitle) return false;
+      map[cid] = {
+        id: cid,
+        url: nextUrl,
+        title: cleanTitle || `会話 ${cid.slice(0, 8)}`,
+        sidebarIndex: null,
+        nativePinned: false,
+        nativeStatus: nextNativeStatus,
+        isActiveDom: false,
+        inLatestScan: false,
+        firstSeenAt: Date.now(),
+        seenAt: Date.now()
+      };
+      await chrome.storage.local.set({ [sidebarCatalogKey]: map });
+      return true;
+    }
+    const prevStatus = normalizeNativeStatus(prev.nativeStatus);
+    const nextTitle = (cleanTitle && isPlaceholderConversationTitle(prev.title)) ? cleanTitle : prev.title;
+    if (prevStatus === nextNativeStatus && prev.url === nextUrl && prev.title === nextTitle) {
+      return false;
+    }
+    map[cid] = {
+      ...prev,
+      url: nextUrl,
+      title: nextTitle,
+      nativeStatus: nextNativeStatus
+    };
+    await chrome.storage.local.set({ [sidebarCatalogKey]: map });
+    return true;
+  });
+
+  if (normalizedLive === "pending") {
+    const cfg = await getFastAutoApprovalConfig().catch(() => null);
+    if (cfg && isTargetWatching(cfg, cid)) {
+      const tax = await getTaskTaxonomy().catch(() => ({}));
+      if (tax[cid]?.archived !== true) {
+        resetConversationPatrolBackoff(cid);
+        markConversationHotForPatrol(cid, true);
+        if (!cfg.masterPaused && cfg.watchStrategy !== "multi-tab" && !patrolRuntime.circuitBreaker.blocked) {
+          schedulePatrolTick(200);
+        }
+      }
+    }
+  } else if (normalizedLive === "streaming") {
+    const cfg = await getFastAutoApprovalConfig().catch(() => null);
+    if (cfg && isTargetWatching(cfg, cid)) {
+      const tax = await getTaskTaxonomy().catch(() => ({}));
+      if (tax[cid]?.archived !== true) {
+        markConversationHotForPatrol(cid, false);
+      }
+    }
+  }
+
+  if (catalogChanged || prevLive !== normalizedLive || normalizedLive === "pending") {
+    broadcastRealtimeSync("live_status_changed", {
+      id: cid,
+      liveState: normalizedLive,
+      pendingCount: Number.isFinite(Number(pendingCount)) ? Math.max(0, Number(pendingCount)) : 0
+    });
+  }
+  return { ok: true, id: cid, liveState: normalizedLive, nativeStatus: nextNativeStatus, changed: catalogChanged };
+}
+
+async function handleObservedRpcResponse(rawText, observedAt = Date.now(), sourceTabUrl = "") {
   if (typeof rawText !== "string" || rawText.length < 32) return { ok: false };
+  await ensurePatrolRuntimeHydrated();
   if (patrolRuntime.circuitBreaker.blocked && Date.now() - patrolRuntime.circuitBreaker.blockedAt >= 5_000) {
     clearPatrolCircuitBreaker("rpc-recovered");
   }
+  const accountPrefix = extractAccountPrefix(sourceTabUrl);
+  const buildRpcConvUrl = (convId) => accountPrefix
+    ? `${geminiOrigin}${accountPrefix}/app/${convId}`
+    : normalizeTargetUrl("", convId);
   const extracted = extractBatchexecuteData(rawText);
   let sidebarUpdated = 0;
   let convsIngested = 0;
@@ -4507,7 +5327,7 @@ async function handleObservedRpcResponse(rawText, observedAt = Date.now()) {
     const res = await upsertSidebarCatalog(
       extracted.sidebarItems.map((item) => ({
         id: item.id,
-        url: normalizeTargetUrl("", item.id),
+        url: buildRpcConvUrl(item.id),
         title: item.title,
         nativePinned: item.nativePinned === true,
         nativeStatus: "",
@@ -4535,7 +5355,7 @@ async function handleObservedRpcResponse(rawText, observedAt = Date.now()) {
     const charCount = normalizedTurns.reduce((sum, t) => sum + t.text.length, 0);
     await recordIngestAndNotify("conversation_snapshot", {
       conversationId: conv.conversationId,
-      url: normalizeTargetUrl("", conv.conversationId),
+      url: buildRpcConvUrl(conv.conversationId),
       startedAt,
       turns: normalizedTurns,
       turnCount: normalizedTurns.length,
@@ -4771,12 +5591,22 @@ async function handleQuotaStatusUpdate(message) {
   const now = Date.now();
   const cid = extractConversationId(message.conversationId || message.url);
 
-  const nextDrafts = { ...(state.draftConversations || {}) };
+  const prevDrafts = state.draftConversations && typeof state.draftConversations === "object"
+    ? state.draftConversations
+    : {};
+  const nextDrafts = { ...prevDrafts };
+  let draftChanged = false;
   if (cid) {
     if (message.hasDraft && message.draftPreview) {
-      nextDrafts[cid] = { hasDraft: true, draftPreview: String(message.draftPreview).slice(0, 60), at: now };
-    } else {
+      const nextPreview = String(message.draftPreview).slice(0, 60);
+      const prevEntry = prevDrafts[cid];
+      if (!prevEntry || prevEntry.hasDraft !== true || prevEntry.draftPreview !== nextPreview) {
+        nextDrafts[cid] = { hasDraft: true, draftPreview: nextPreview, at: now };
+        draftChanged = true;
+      }
+    } else if (Object.hasOwn(prevDrafts, cid)) {
       delete nextDrafts[cid];
+      draftChanged = true;
     }
   }
 
@@ -4810,6 +5640,21 @@ async function handleQuotaStatusUpdate(message) {
         retryCount: 0
       };
     }
+  }
+
+  const stateChanged = draftChanged ||
+    nextState.hasUsageButton !== state.hasUsageButton ||
+    nextState.modelLabel !== state.modelLabel ||
+    nextState.limited !== state.limited ||
+    nextState.resetAt !== state.resetAt ||
+    nextState.resetLabel !== state.resetLabel ||
+    nextState.detectedAt !== state.detectedAt ||
+    nextState.rawText !== state.rawText ||
+    nextState.retryCount !== state.retryCount ||
+    nextState.lastClearedAt !== state.lastClearedAt;
+
+  if (!stateChanged) {
+    return state;
   }
 
   await chrome.storage.local.set({ [quotaStateKey]: nextState });
@@ -5038,7 +5883,7 @@ async function autoApprovalPanelState(options = {}) {
     }
   }
 
-  const healedTitles = new Map();
+  // 読み取り専用 status 内での storage.local.set による自己再描画ループを防ぐため、インメモリ補正のみ行う
   for (const target of config.targets) {
     const cat = sidebarCatalogMap.get(target.id);
     const open = openByConv.get(target.id);
@@ -5048,22 +5893,7 @@ async function autoApprovalPanelState(options = {}) {
       (open && open.reliableTitle && open.title && !isPlaceholderConversationTitle(open.title) ? open.title : "");
     if (bestTitle && (isPlaceholderConversationTitle(target.title) || target.title !== bestTitle)) {
       target.title = bestTitle;
-      healedTitles.set(target.id, bestTitle);
     }
-  }
-  if (healedTitles.size > 0) {
-    const healed = await mutateAutoApprovalConfig((freshCfg) => {
-      let changed = false;
-      for (const t of freshCfg.targets) {
-        const nextTitle = healedTitles.get(t.id);
-        if (nextTitle && (isPlaceholderConversationTitle(t.title) || t.title !== nextTitle)) {
-          t.title = nextTitle;
-          changed = true;
-        }
-      }
-      return { persist: changed };
-    });
-    config.targets = healed.config.targets;
   }
 
   const focused =
@@ -5159,13 +5989,21 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
 
   if (message?.source === "gemini-auto-approval-content") {
-    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "human-left-conversation", "rpc-observed", "rpc-anomaly", "wake-watched-tabs", "conversation-deleted", "notebook-membership", "smooth-hydration-metric"]);
+    const appLevelTypes = new Set(["get-config", "sidebar-conversations", "sidebar-link-click", "human-left-conversation", "conversation-live-status", "rpc-observed", "rpc-anomaly", "wake-watched-tabs", "conversation-deleted", "notebook-membership", "smooth-hydration-metric"]);
     const trusted = appLevelTypes.has(message.type)
       ? isTrustedGeminiAppSender(sender, message.url)
       : isTrustedGeminiTaskSender(sender, message.url);
     if (!trusted) return;
     const run = async () => {
-      if (message.type === "get-config") return await getAutoApprovalConfig();
+      if (message.type === "get-config") {
+        await ensurePatrolRuntimeHydrated();
+        const cfg = await getAutoApprovalConfig();
+        const senderTabId = typeof sender.tab?.id === "number" ? sender.tab.id : null;
+        return {
+          ...cfg,
+          isPatrolWorker: senderTabId !== null && senderTabId === patrolRuntime.patrolTabId
+        };
+      }
       if (message.type === "claim") return await handleClaim(message);
       if (message.type === "report-decision") return await handleReportDecision(message, sender.tab);
       if (message.type === "quota-status") {
@@ -5209,12 +6047,22 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         return { ok: true, conversationId: cid };
       }
       if (message.type === "rpc-observed") {
-        return await handleObservedRpcResponse(message.text, message.observedAt);
+        return await handleObservedRpcResponse(message.text, message.observedAt, sender.tab?.url || message.url || "");
       }
       if (message.type === "rpc-anomaly") {
         return await handleObservedRpcAnomaly(message);
       }
+      if (message.type === "conversation-live-status") {
+        return await applyConversationLiveStatus({
+          id: message.id,
+          liveState: message.liveState,
+          pendingCount: message.pendingCount,
+          url: message.url || sender.tab?.url || "",
+          title: message.title || sender.tab?.title || ""
+        });
+      }
       if (message.type === "sidebar-conversations") {
+        await ensurePatrolRuntimeHydrated();
         const isPatrolSender = typeof sender.tab?.id === "number" && sender.tab.id === patrolRuntime.patrolTabId;
         const fromActiveTab = Boolean(sender.tab?.active) || message.fromActivePage === true;
         const recentActiveSync = (Date.now() - lastActiveTabSidebarSyncAt) < 90_000;
@@ -5283,12 +6131,32 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
             tabId: sender.tab.id,
             conversationId: cid
           });
+          // 新規会話 /app → /app/<id> でプロジェクト既定 Turbo 等を即時評価し、対象なら設定を配信
+          await syncProjectDefaultModesInStorage({ notifyEnvironment: false }).catch(() => {});
+          const cfg = await getAutoApprovalConfig();
+          if (isTargetWatching(cfg, cid) && sender.tab) {
+            await deliverAutoApprovalToTab(sender.tab, cfg, "config");
+            if (!cfg.masterPaused && cfg.watchStrategy !== "multi-tab") {
+              markConversationHotForPatrol(cid, true);
+              schedulePatrolTick(350);
+            }
+          }
         }
         return { ok: true };
       }
       if (message.type === "pending-detected") {
         if (!message.isTurbo) {
           broadcastSoundCue("pending");
+        }
+        const cid = extractConversationId(message.id || message.url || sender.tab?.url || "");
+        if (cid) {
+          await applyConversationLiveStatus({
+            id: cid,
+            liveState: "pending",
+            pendingCount: message.pendingCount || 1,
+            url: message.url || sender.tab?.url || "",
+            title: message.title || sender.tab?.title || ""
+          });
         }
         return { ok: true };
       }
@@ -5587,13 +6455,31 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (message.type === "update-task-taxonomy") {
         const cid = extractConversationId(message.id || "");
         if (!cid) throw new Error("会話 ID が不正です。");
-        const taxonomy = await getTaskTaxonomy();
-        const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
         const patch = message.patch && typeof message.patch === "object" ? message.patch : {};
-        taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, ...patch });
-        await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+        const hasExplicitArchived = Object.prototype.hasOwnProperty.call(patch, "archived");
+        const { taxonomy } = await enqueueTaskTaxonomyMutation((taxMap) => {
+          const current = taxMap[cid] ?? { pinned: false, category: "auto", tags: [] };
+          const nextEntry = hasExplicitArchived
+            ? { ...current, ...patch }
+            : {
+              ...current,
+              ...patch,
+              archived: current.archived === true,
+              archivedAt: current.archivedAt ?? null,
+              archivedTitle: current.archivedTitle || "",
+              archivedUrl: current.archivedUrl || "",
+              archivedNativeStatus: current.archivedNativeStatus || "",
+              manualArchive: current.manualArchive === true,
+              autoUnarchiveOnSchedule: current.autoUnarchiveOnSchedule === true
+            };
+          taxMap[cid] = normalizeTaskTaxonomyEntry(nextEntry);
+          return { persist: true };
+        });
         await syncProjectDefaultModesInStorage().catch(() => {});
         void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
+        if (hasExplicitArchived) {
+          void broadcastArchivedIdsToTabs(taxonomy);
+        }
         return await autoApprovalPanelState(stateOpts);
       }
       if (message.type === "set-conversation-archived") {
@@ -5601,67 +6487,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         const cids = Array.from(new Set(rawIds.map((x) => extractConversationId(x)).filter(Boolean)));
         if (cids.length === 0) throw new Error("会話 ID が不正です。");
         const desiredArchived = message.archived === true;
-        const now = Date.now();
-        const { taxonomy, config, watchedChanged } = await enqueueAutoApprovalConfigMutation(async () => {
-          const [taxMap, freshConfig, catalogData] = await Promise.all([
-            getTaskTaxonomy(),
-            getAutoApprovalConfig(),
-            chrome.storage.local.get(sidebarCatalogKey)
-          ]);
-          const catalogRaw = catalogData[sidebarCatalogKey] && typeof catalogData[sidebarCatalogKey] === "object"
-            ? catalogData[sidebarCatalogKey]
-            : {};
-          let cfgChanged = false;
-          let wChanged = false;
-
-          for (const cid of cids) {
-            const current = taxMap[cid] ?? {};
-            const catEntry = catalogRaw[cid];
-            const targetIdx = freshConfig.targets.findIndex((t) => t.id === cid);
-            const targetEntry = targetIdx >= 0 ? freshConfig.targets[targetIdx] : null;
-            const resolvedTitle = cleanGeminiTitle(
-              (cids.length === 1 ? message.title : "") ||
-              catEntry?.title ||
-              targetEntry?.title ||
-              current.archivedTitle ||
-              ""
-            );
-            const resolvedUrl = normalizeTargetUrl(
-              (cids.length === 1 ? message.url : "") ||
-              catEntry?.url ||
-              targetEntry?.url ||
-              current.archivedUrl ||
-              "",
-              cid
-            );
-
-            taxMap[cid] = normalizeTaskTaxonomyEntry({
-              ...current,
-              archived: desiredArchived,
-              archivedAt: desiredArchived ? now : null,
-              archivedTitle: resolvedTitle || current.archivedTitle || "",
-              archivedUrl: resolvedUrl
-            });
-
-            if (desiredArchived && targetIdx >= 0 && freshConfig.targets[targetIdx].watching === true) {
-              freshConfig.targets[targetIdx] = {
-                ...freshConfig.targets[targetIdx],
-                mode: "review",
-                watching: false
-              };
-              delete patrolRuntime.hotUntilByConv[cid];
-              cfgChanged = true;
-              wChanged = true;
-            }
-          }
-
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxMap });
-          if (cfgChanged) {
-            hotAutoApprovalConfigCache = freshConfig;
-            hotAutoApprovalConfigAt = Date.now();
-            await chrome.storage.local.set({ [autoApprovalConfigKey]: freshConfig });
-          }
-          return { taxonomy: taxMap, config: freshConfig, watchedChanged: wChanged };
+        const { taxonomy, config, watchedChanged } = await applyConversationsArchivedState(cids, desiredArchived, {
+          singleTitle: cids.length === 1 ? message.title : "",
+          singleUrl: cids.length === 1 ? message.url : ""
         });
 
         await clearDeletedConversationTombstones(cids);
@@ -5670,6 +6498,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (watchedChanged && !reconciled?.changed) {
           await syncWatchedEnvironment(config).catch(() => {});
         }
+        await broadcastArchivedIdsToTabs(taxonomy);
         for (const cid of cids) {
           void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
         }
@@ -5709,16 +6538,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           }
         });
         if (message.wasArchived === true) {
-          const taxonomy = await getTaskTaxonomy();
-          taxonomy[cid] = normalizeTaskTaxonomyEntry({
-            ...(taxonomy[cid] || {}),
-            archived: true,
-            archivedAt: Date.now(),
-            archivedTitle: title,
-            archivedUrl: url
+          const { taxonomy } = await enqueueTaskTaxonomyMutation((taxMap) => {
+            taxMap[cid] = normalizeTaskTaxonomyEntry({
+              ...(taxMap[cid] || {}),
+              archived: true, archivedAt: Date.now(), archivedTitle: title, archivedUrl: url,
+              archivedNativeStatus: "", manualArchive: true, autoUnarchiveOnSchedule: false
+            });
+            return { persist: true };
           });
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
           void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
+          void broadcastArchivedIdsToTabs(taxonomy);
         }
         await syncProjectDefaultModesInStorage().catch(() => {});
         return await autoApprovalPanelState(stateOpts);
@@ -5770,10 +6599,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           (officialRes.reason === "not-found-in-sidebar" || officialRes.reason === "no-gemini-tab");
 
         if (officialRes.syncedOfficial || canApplyLocalFallback) {
-          const taxonomy = await getTaskTaxonomy();
-          const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [] };
-          taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, pinned: desiredPinned });
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
+          const { taxonomy } = await enqueueTaskTaxonomyMutation((taxMap) => {
+            const current = taxMap[cid] ?? { pinned: false, category: "auto", tags: [] };
+            taxMap[cid] = normalizeTaskTaxonomyEntry({ ...current, pinned: desiredPinned });
+            return { persist: true };
+          });
           void recordIngestAndNotify("taxonomy_sync", { conversationId: cid, taxonomy: taxonomy[cid] }, { conversationId: cid });
         }
 
@@ -5858,17 +6688,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           const nextProjects = projects.filter((p) => p.id !== targetId);
           await saveProjects(nextProjects);
         });
-        const taxonomy = await getTaskTaxonomy();
-        let taxChanged = false;
-        for (const [cid, entry] of Object.entries(taxonomy)) {
-          if (entry.projectId === targetId) {
-            taxonomy[cid] = { ...entry, projectId: null };
-            taxChanged = true;
+        await enqueueTaskTaxonomyMutation((taxMap) => {
+          let taxChanged = false;
+          for (const [cid, entry] of Object.entries(taxMap)) {
+            if (entry.projectId === targetId) {
+              taxMap[cid] = { ...entry, projectId: null };
+              taxChanged = true;
+            }
           }
-        }
-        if (taxChanged) {
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
-        }
+          return { persist: taxChanged };
+        });
         await syncProjectDefaultModesInStorage().catch(() => {});
         const prefs = await getWatchViewPrefs();
         if (prefs.selectedProjectId === targetId) {
@@ -5881,18 +6710,19 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (assignments.length === 0) return await autoApprovalPanelState(stateOpts);
         const projects = await getProjects();
         const validProjectIds = new Set(projects.map((p) => p.id));
-        const taxonomy = await getTaskTaxonomy();
-        let updatedCount = 0;
-        for (const item of assignments) {
-          const cid = extractConversationId(item?.id || "");
-          const pid = normalizeProjectIdRef(item?.projectId);
-          if (!cid || (pid && !validProjectIds.has(pid))) continue;
-          const current = taxonomy[cid] ?? { pinned: false, category: "auto", tags: [], projectId: null };
-          taxonomy[cid] = normalizeTaskTaxonomyEntry({ ...current, projectId: pid });
-          updatedCount += 1;
-        }
+        const { updatedCount } = await enqueueTaskTaxonomyMutation((taxMap) => {
+          let count = 0;
+          for (const item of assignments) {
+            const cid = extractConversationId(item?.id || "");
+            const pid = normalizeProjectIdRef(item?.projectId);
+            if (!cid || (pid && !validProjectIds.has(pid))) continue;
+            const current = taxMap[cid] ?? { pinned: false, category: "auto", tags: [], projectId: null };
+            taxMap[cid] = normalizeTaskTaxonomyEntry({ ...current, projectId: pid });
+            count += 1;
+          }
+          return { persist: count > 0, updatedCount: count };
+        });
         if (updatedCount > 0) {
-          await chrome.storage.local.set({ [taskTaxonomyKey]: taxonomy });
           await syncProjectDefaultModesInStorage().catch(() => {});
           broadcastRealtimeSync("taxonomy_sync", { bulkCount: updatedCount });
         }
@@ -6056,20 +6886,22 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.tabs.onActivated.addListener((activeInfo) => {
   broadcastRealtimeSync("tab_activated", { tabId: activeInfo?.tabId ?? null });
   if (typeof activeInfo?.tabId === "number") {
-    if (activeInfo.tabId === patrolRuntime.patrolTabId) {
-      patrolRuntime.patrolTabId = null;
-      patrolRuntime.hibernated = false;
-      schedulePersistPatrolRuntime();
-      schedulePatrolTick(650);
-    }
-    void chrome.tabs.get(activeInfo.tabId).then((tab) => {
+    void (async () => {
+      await ensurePatrolRuntimeHydrated();
+      if (activeInfo.tabId === patrolRuntime.patrolTabId) {
+        patrolRuntime.patrolTabId = null;
+        patrolRuntime.hibernated = false;
+        schedulePersistPatrolRuntime();
+        schedulePatrolTick(650);
+      }
+      const tab = await chrome.tabs.get(activeInfo.tabId).catch(() => null);
       if (tab && isGeminiOriginUrl(tab.url || "")) {
-        return chrome.tabs.sendMessage(tab.id, {
+        await chrome.tabs.sendMessage(tab.id, {
           source: "gemini-auto-approval",
           type: "scan-sidebar-now"
         }).catch(() => {});
       }
-    }).catch(() => {});
+    })().catch(() => {});
   }
   if (Date.now() < suppressActivatedReconcileUntil) return;
   void getFastAutoApprovalConfig().then((config) => {
@@ -6147,11 +6979,23 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       return;
     }
     if (!isGeminiTaskUrl(tabUrl)) return;
+    await ensurePatrolRuntimeHydrated();
+    const config = await getFastAutoApprovalConfig();
     const cid = extractConversationId(tabUrl);
+    if (changeInfo.url) {
+      const prevIntentCid = recentTabConversationIntents.get(tabId)?.cid || "";
+      if (prevIntentCid && prevIntentCid !== cid) {
+        const remainingTabs = await queryGeminiOriginTabs().catch(() => []);
+        const stillOpenElsewhere = remainingTabs.some(
+          (t) => t?.id !== tabId && extractConversationId(t.url || t.pendingUrl || "") === prevIntentCid
+        );
+        if (!stillOpenElsewhere) clearLiveStatus(prevIntentCid);
+      }
+    }
     if (cid && tabId !== patrolRuntime.patrolTabId) {
       recentTabConversationIntents.set(tabId, { cid, at: Date.now() });
     }
-    const isWatched = config.targets.some((t) => t.id === cid && t.watching === true);
+    const isWatched = config.targets.some((t) => t.id === cid && (t.mode === "turbo" || t.watching === true));
     if (!isWatched) return;
 
     if (becameDiscarded && !config.masterPaused) {
@@ -6172,28 +7016,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     await injectPageBridgeIntoTab(tabId);
     if (changeInfo.status === "loading") return;
 
-    try {
-      await chrome.tabs.sendMessage(tabId, {
-        source: "gemini-auto-approval",
-        type: "config",
-        config
-      });
-    } catch {
-      try {
-        await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
-        await chrome.tabs.sendMessage(tabId, {
-          source: "gemini-auto-approval",
-          type: "config",
-          config
-        });
-      } catch {
-        const key = autoReloadCooldownKey(tabId);
-        const lastAttempt = (await chrome.storage.session.get(key))[key] ?? 0;
-        if (Date.now() - lastAttempt < crashReloadCooldownMs) return;
-        await chrome.storage.session.set({ [key]: Date.now() });
-        await chrome.tabs.reload(tabId);
-        await recordRecoveryReload(tabUrl, "tab-unresponsive", "対象会話タブへ接続できないため再読み込みを試行しました。");
-      }
+    const delivered = await deliverAutoApprovalToTab(tab, config, "config");
+    if (!delivered) {
+      const key = autoReloadCooldownKey(tabId);
+      const lastAttempt = (await chrome.storage.session.get(key))[key] ?? 0;
+      if (Date.now() - lastAttempt < crashReloadCooldownMs) return;
+      await chrome.storage.session.set({ [key]: Date.now() });
+      await chrome.tabs.reload(tabId);
+      await recordRecoveryReload(tabUrl, "tab-unresponsive", "対象会話タブへ接続できないため再読み込みを試行しました。");
     }
   })().catch(() => {});
 });

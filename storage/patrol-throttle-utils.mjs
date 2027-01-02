@@ -23,9 +23,9 @@ export const PATROL_BUDGET_LIMITS = Object.freeze({
   window1mMs: 60_000,
   window10mMs: 10 * 60_000,
   normalMax1m: 4,
-  normalMax10m: 20,
+  normalMax10m: 40,
   urgentMax1m: 6,
-  urgentMax10m: 28,
+  urgentMax10m: 60,
   urgentOverBudgetSpacingMs: 10_000
 });
 
@@ -112,12 +112,13 @@ export function prunePatrolRateHistory(history, now = Date.now()) {
 }
 
 /**
- * Evaluates whether a patrol transition of `cost` (1 = SPA click, 2 = full tabs.update)
- * is permitted within the 1-minute and 10-minute sliding-window budgets.
+ * Evaluates whether a patrol transition of `cost` (0.5 = lightweight same-origin SPA click,
+ * 1 = standard transition, 2 = full tabs.update) is permitted within the 1-minute and
+ * 10-minute sliding-window budgets.
  */
 export function evaluatePatrolRateBudget(history, { now = Date.now(), tier = 2, cost = 1 } = {}) {
   const clean = prunePatrolRateHistory(history, now);
-  const reqCost = Math.max(1, Number(cost) || 1);
+  const reqCost = Math.max(0.5, Number(cost) || 1);
   const isUrgent = tier <= 1;
 
   const entries1m = clean.filter((e) => now - e.at < PATROL_BUDGET_LIMITS.window1mMs);
@@ -196,7 +197,7 @@ export function evaluatePatrolRateBudget(history, { now = Date.now(), tier = 2, 
  */
 export function recordPatrolRateConsumption(history, { now = Date.now(), cost = 1 } = {}) {
   const clean = prunePatrolRateHistory(history, now);
-  clean.push({ at: now, cost: Math.max(1, Number(cost) || 1) });
+  clean.push({ at: now, cost: Math.max(0.5, Number(cost) || 1) });
   return clean;
 }
 

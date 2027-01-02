@@ -108,7 +108,7 @@ const UI_THEME_OPTIONS = [
   { id: "dark", label: "Gemini Dark", swatchBg: "#131314", accent: "#a8c7fa" }
 ];
 const VALID_UI_THEME_IDS = new Set(UI_THEME_OPTIONS.map((o) => o.id));
-const themeUiState = { popoverOpen: false, activeTheme: "system" };
+const themeUiState = { popoverOpen: false, activeTheme: "system", initialized: false };
 
 function normalizeUiTheme(raw) {
   const key = typeof raw === "string" ? raw.trim().toLowerCase() : "";
@@ -172,7 +172,9 @@ function renderThemeSwitchers() {
 
 function applyUiTheme(rawTheme, { persistLocal = true } = {}) {
   const nextTheme = normalizeUiTheme(rawTheme);
+  const changed = !themeUiState.initialized || themeUiState.activeTheme !== nextTheme;
   themeUiState.activeTheme = nextTheme;
+  themeUiState.initialized = true;
   if (document.documentElement) {
     if (document.documentElement.dataset) {
       document.documentElement.dataset.ggTheme = nextTheme;
@@ -184,7 +186,9 @@ function applyUiTheme(rawTheme, { persistLocal = true } = {}) {
       localStorage.setItem(UI_THEME_STORAGE_KEY, nextTheme);
     } catch {}
   }
-  renderThemeSwitchers();
+  if (changed) {
+    renderThemeSwitchers();
+  }
   return nextTheme;
 }
 
@@ -456,20 +460,14 @@ openGemini.addEventListener("click", async () => {
 chrome.tabs.onActivated.addListener(async ({ windowId: id }) => {
   if (id === await windowId) {
     await sync(true);
-    void refreshAutoApproval();
-  }
-});
-chrome.tabs.onUpdated.addListener(async (_tabId, change, tab) => {
-  if (tab.active && tab.windowId === await windowId && (change.url || change.status === "complete")) {
-    await sync(Boolean(change.url));
-    void refreshAutoApproval();
+    scheduleAutoApprovalRefresh();
   }
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     void sync();
     queueDashboardRefresh();
-    void pollWatchedConversations();
+    scheduleAutoApprovalRefresh();
     void developerAction("status").then((s) => renderBuild(s)).catch(() => {});
   }
 });
@@ -798,7 +796,6 @@ monitorTasks.addEventListener("change", async () => {
     await refreshDashboard(monitorTasks.checked);
   } finally {
     monitorTasks.disabled = false;
-    queueDashboardRefresh();
   }
 });
 let dashboardFrame = null;
@@ -811,13 +808,33 @@ function queueDashboardRefresh() {
   });
 }
 
-let autoApprovalStorageRefreshTimer = null;
-function queueSidebarAwareAutoApprovalRefresh() {
-  if (autoApprovalStorageRefreshTimer !== null) return;
-  autoApprovalStorageRefreshTimer = setTimeout(() => {
-    autoApprovalStorageRefreshTimer = null;
+// 単一の single-flight + 60ms デバウンス付きリフレッシュスケジューラ
+const autoApprovalRefreshState = {
+  timer: null,
+  inFlight: false,
+  rerunRequested: false
+};
+function scheduleAutoApprovalRefresh({ delayMs = 60, immediate = false } = {}) {
+  if (autoApprovalRefreshState.inFlight) {
+    autoApprovalRefreshState.rerunRequested = true;
+    return;
+  }
+  if (immediate) {
+    if (autoApprovalRefreshState.timer !== null) {
+      clearTimeout(autoApprovalRefreshState.timer);
+      autoApprovalRefreshState.timer = null;
+    }
     void refreshAutoApproval();
-  }, 60);
+    return;
+  }
+  if (autoApprovalRefreshState.timer !== null) return;
+  autoApprovalRefreshState.timer = setTimeout(() => {
+    autoApprovalRefreshState.timer = null;
+    void refreshAutoApproval();
+  }, delayMs);
+}
+function queueSidebarAwareAutoApprovalRefresh() {
+  scheduleAutoApprovalRefresh({ delayMs: 60 });
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -848,12 +865,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 chrome.tabs.onRemoved.addListener(() => {
   queueDashboardRefresh();
-  void refreshAutoApproval();
+  scheduleAutoApprovalRefresh();
 });
-chrome.tabs.onUpdated.addListener((_id, change, tab) => {
-  if (change.url || (tab.url?.startsWith(geminiUrl) && (change.title || "discarded" in change || "groupId" in change))) {
+chrome.tabs.onUpdated.addListener(async (_id, change, tab) => {
+  const isActiveInCurrentWindow = Boolean(tab?.active && tab.windowId === await windowId && (change.url || change.status === "complete"));
+  const isGeminiStateChange = Boolean(change.url || (tab?.url?.startsWith(geminiUrl) && (change.title || "discarded" in change || "groupId" in change)));
+  if (isActiveInCurrentWindow) {
+    await sync(Boolean(change.url));
+  }
+  if (isGeminiStateChange) {
     queueDashboardRefresh();
-    void refreshAutoApproval();
+  }
+  if (isActiveInCurrentWindow || isGeminiStateChange) {
+    scheduleAutoApprovalRefresh();
   }
 });
 
@@ -964,8 +988,19 @@ const uiState = {
   filterQuery: "",
   watchFilterQuery: "",
   expandedConvIds: new Set(),
+  expandedHistoryKeys: new Set(),
   usagePanelOpen: true,
-  lastPayload: null
+  lastPayload: null,
+  historyDirty: false,
+  dashboardDirty: false,
+  lastHistoryRenderSig: "",
+  lastDashboardRenderSig: "",
+  lastCurrentRowSig: "",
+  lastWatchViewControlsSig: "",
+  lastObjectBarRenderSig: "",
+  lastProjectsModalSig: "",
+  lastTagsModalSig: "",
+  lastHoverCardSig: ""
 };
 
 function renderMasterPauseButton(paused) {
@@ -1001,6 +1036,47 @@ const sqliteUiState = {
 };
 
 const SW_UNRESPONSIVE_ERROR_MSG = "拡張機能のバックグラウンドが応答しません。chrome://extensions/ で再読み込みしてください。";
+
+// 読み取り専用以外のアクションはミューテーション世代を進め、古い status/poll-watched 応答の巻き戻りを防ぐ
+const READ_ONLY_AUTO_APPROVAL_ACTIONS = new Set([
+  "status",
+  "poll-watched",
+  "sync-official-sidebar-now",
+  "get-legacy-seed-data"
+]);
+let autoApprovalRenderSeq = 0;
+let inFlightMutations = 0;
+let pollWatchedInFlight = false;
+let pendingFocusConvId = "";
+let pendingFocusExpiresAt = 0;
+
+function markPendingFocus(convId, ttlMs = 2500) {
+  const id = typeof convId === "string" ? convId.trim() : "";
+  if (!id) {
+    pendingFocusConvId = "";
+    pendingFocusExpiresAt = 0;
+    return;
+  }
+  pendingFocusConvId = id;
+  pendingFocusExpiresAt = Date.now() + ttlMs;
+}
+
+function getActivePendingFocusConvId() {
+  if (!pendingFocusConvId) return "";
+  if (Date.now() >= pendingFocusExpiresAt) {
+    pendingFocusConvId = "";
+    pendingFocusExpiresAt = 0;
+    return "";
+  }
+  return pendingFocusConvId;
+}
+
+function clearPendingFocusIfMatched(activeTabId) {
+  if (pendingFocusConvId && activeTabId && activeTabId === pendingFocusConvId) {
+    pendingFocusConvId = "";
+    pendingFocusExpiresAt = 0;
+  }
+}
 
 const SAFE_RETRY_AUTO_APPROVAL_ACTIONS = new Set([
   "status",
@@ -1092,72 +1168,84 @@ async function recoverVerifiedMutationAfterResponseLoss(type, payload, currentWi
 }
 
 async function autoApprovalAction(type, details = {}) {
-  const currentWinId = await windowId.catch(() => null);
-  const clientRequestId = typeof details?.clientRequestId === "string" && details.clientRequestId
-    ? details.clientRequestId
-    : generateClientRequestId();
-  const payload = {
-    source: "gemini-auto-approval-panel",
-    type,
-    clientRequestId,
-    includeLegacyBodies: false,
-    windowId: Number.isInteger(currentWinId) ? currentWinId : undefined,
-    ...details
-  };
-  const retryDelaysMs = [0, 200, 520];
-  let response = null;
-  let lastTransientErr = null;
-  for (let i = 0; i < retryDelaysMs.length; i++) {
-    if (retryDelaysMs[i] > 0) {
-      if (!panelKeepalivePort) connectPanelKeepalive();
-      await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[i]));
-    }
-    try {
-      response = await chrome.runtime.sendMessage(payload);
-      lastTransientErr = null;
-    } catch (err) {
-      if (canRetryAutoApprovalAction(type, err) && i < retryDelaysMs.length - 1) {
-        lastTransientErr = err;
+  const isMutation = !READ_ONLY_AUTO_APPROVAL_ACTIONS.has(type);
+  if (isMutation) {
+    // 変更開始時点で世代を進め、飛行中の古い status/poll-watched 応答を無効化する
+    autoApprovalRenderSeq += 1;
+    inFlightMutations += 1;
+  }
+  try {
+    const currentWinId = await windowId.catch(() => null);
+    const clientRequestId = typeof details?.clientRequestId === "string" && details.clientRequestId
+      ? details.clientRequestId
+      : generateClientRequestId();
+    const payload = {
+      source: "gemini-auto-approval-panel",
+      type,
+      clientRequestId,
+      includeLegacyBodies: false,
+      windowId: Number.isInteger(currentWinId) ? currentWinId : undefined,
+      ...details
+    };
+    const retryDelaysMs = [0, 200, 520];
+    let response = null;
+    let lastTransientErr = null;
+    for (let i = 0; i < retryDelaysMs.length; i++) {
+      if (retryDelaysMs[i] > 0) {
+        if (!panelKeepalivePort) connectPanelKeepalive();
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[i]));
+      }
+      try {
+        response = await chrome.runtime.sendMessage(payload);
+        lastTransientErr = null;
+      } catch (err) {
+        if (canRetryAutoApprovalAction(type, err) && i < retryDelaysMs.length - 1) {
+          lastTransientErr = err;
+          continue;
+        }
+        if (isTransientSwWakeError(err)) {
+          if (!SAFE_RETRY_AUTO_APPROVAL_ACTIONS.has(type) && !isReceiverNotReadySwError(err)) {
+            const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
+            if (verified) {
+              if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
+                showText(autoFeedback, "");
+              }
+              return verified;
+            }
+          }
+          throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
+        }
+        throw err;
+      }
+      if (response?.error) throw new Error(response.error);
+      if (isCompleteAutoApprovalResponse(type, response)) {
+        if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
+          showText(autoFeedback, "");
+        }
+        return response;
+      }
+      // Empty / undefined / incomplete response (e.g. create-project missing createdProject.id): apply retry / clientRequestId verification!
+      if (SAFE_RETRY_AUTO_APPROVAL_ACTIONS.has(type) && i < retryDelaysMs.length - 1) {
         continue;
       }
-      if (isTransientSwWakeError(err)) {
-        if (!SAFE_RETRY_AUTO_APPROVAL_ACTIONS.has(type) && !isReceiverNotReadySwError(err)) {
-          const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
-          if (verified) {
-            if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
-              showText(autoFeedback, "");
-            }
-            return verified;
-          }
+      const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
+      if (verified) {
+        if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
+          showText(autoFeedback, "");
         }
-        throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
+        return verified;
       }
-      throw err;
+      throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
     }
-    if (response?.error) throw new Error(response.error);
-    if (isCompleteAutoApprovalResponse(type, response)) {
-      if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
-        showText(autoFeedback, "");
-      }
-      return response;
+    if (lastTransientErr || !isCompleteAutoApprovalResponse(type, response)) {
+      throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
     }
-    // Empty / undefined / incomplete response (e.g. create-project missing createdProject.id): apply retry / clientRequestId verification!
-    if (SAFE_RETRY_AUTO_APPROVAL_ACTIONS.has(type) && i < retryDelaysMs.length - 1) {
-      continue;
+    return response;
+  } finally {
+    if (isMutation) {
+      inFlightMutations = Math.max(0, inFlightMutations - 1);
     }
-    const verified = await recoverVerifiedMutationAfterResponseLoss(type, payload, currentWinId);
-    if (verified) {
-      if (autoFeedback?.textContent === SW_UNRESPONSIVE_ERROR_MSG || autoFeedback?.textContent === "自動承認の状態を取得できませんでした。") {
-        showText(autoFeedback, "");
-      }
-      return verified;
-    }
-    throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
   }
-  if (lastTransientErr || !isCompleteAutoApprovalResponse(type, response)) {
-    throw new Error(SW_UNRESPONSIVE_ERROR_MSG);
-  }
-  return response;
 }
 
 function closeModeMenu() {
@@ -1614,6 +1702,9 @@ function setUiTab(tab) {
   tabDashboardBtn?.setAttribute("aria-selected", String(isDashboard));
   tabLogsBtn.setAttribute("aria-selected", String(isLogs));
   tabSettingsBtn?.setAttribute("aria-selected", String(isSettings));
+  if (isLogs && uiState.historyDirty && uiState.lastPayload) {
+    renderHistory(uiState.lastPayload);
+  }
   if (isDashboard) renderDashboardTab();
   if (isSettings && typeof refreshAgyState === "function") void refreshAgyState();
 }
@@ -1915,7 +2006,6 @@ async function toggleAttributeFilter(type, value, label = "") {
     const nextPayload = await autoApprovalAction("update-watch-view-prefs", {
       prefs: { activeFilters: next }
     });
-    listInteractionState.lastTaskListRenderSig = "";
     renderAutoApproval(nextPayload);
   } catch (error) {
     showText(autoFeedback, error?.message || "フィルタの更新に失敗しました。");
@@ -2926,7 +3016,25 @@ function pickBestConversationTitle(id, ...candidates) {
   return id ? `会話 ${String(id).slice(0, 8)}` : "会話";
 }
 
+const PENDING_ARCHIVE_TTL_MS = 4000;
+const pendingArchiveOps = new Map();
+let pendingArchiveSeq = 0;
+
+function getActivePendingArchiveOp(convId, now = Date.now()) {
+  if (!convId || !pendingArchiveOps.has(convId)) return null;
+  const op = pendingArchiveOps.get(convId);
+  if (!op || op.expiresAt <= now) {
+    pendingArchiveOps.delete(convId);
+    return null;
+  }
+  return op;
+}
+
 function buildMergedConversations(payload) {
+  const now = Date.now();
+  for (const [cid, op] of pendingArchiveOps.entries()) {
+    if (!op || op.expiresAt <= now) pendingArchiveOps.delete(cid);
+  }
   const { config, openTabs = [], history = [], taskTaxonomy = {}, conversationResources = {}, conversationBodies = {}, sidebarCatalog = [], projects = [], deletedConversations = {}, notebookConversations = {} } = payload;
   const deletedSet = new Set(Object.keys(deletedConversations || {}));
   const notebookSet = new Set(Object.keys(notebookConversations || {}));
@@ -3002,8 +3110,11 @@ function buildMergedConversations(payload) {
     const nativePinned = sidebarEntry?.nativePinned === true;
     const localPinned = tax.pinned === true;
     const effectivePinned = inOfficialSidebar ? nativePinned : (localPinned || nativePinned);
-    const archived = tax.archived === true;
-    const archivedAt = archived && Number.isFinite(tax.archivedAt) ? tax.archivedAt : 0;
+    const pendingArch = getActivePendingArchiveOp(base.id, now);
+    const archived = pendingArch ? pendingArch.archived : (tax.archived === true);
+    const archivedAt = archived
+      ? (pendingArch ? pendingArch.archivedAt : (Number.isFinite(tax.archivedAt) ? tax.archivedAt : 0))
+      : 0;
     return {
       ...base,
       title: resolvedTitle,
@@ -3123,6 +3234,27 @@ function buildMergedConversations(payload) {
       grouped: false,
       autoDiscardable: true,
       addedAt: tax.archivedAt || 0,
+      fromArchivedTaxonomy: true,
+      approvedCount: countMap.get(cid) ?? 0,
+      recentHistory: recentMap.get(cid) ?? []
+    }));
+  }
+  for (const [cid, op] of pendingArchiveOps.entries()) {
+    if (!cid || seen.has(cid) || isHiddenConv(cid) || op?.archived !== true) continue;
+    seen.add(cid);
+    const titleFallback = op.title || `会話 ${cid.slice(0, 8)}`;
+    const urlFallback = op.url || `https://gemini.google.com/app/${cid}`;
+    merged.push(decorate({
+      id: cid,
+      url: urlFallback,
+      title: titleFallback,
+      mode: "review",
+      watching: false,
+      openInTab: false,
+      tabId: null,
+      grouped: false,
+      autoDiscardable: true,
+      addedAt: op.archivedAt || 0,
       fromArchivedTaxonomy: true,
       approvedCount: countMap.get(cid) ?? 0,
       recentHistory: recentMap.get(cid) ?? []
@@ -3260,35 +3392,64 @@ function truncateForFeedback(title, max = 22) {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
+async function commitConversationArchive(conv, desiredArchived) {
+  if (!conv?.id) return null;
+  const targetArchived = desiredArchived === true;
+  const now = Date.now();
+  const opSeq = ++pendingArchiveSeq;
+  pendingArchiveOps.set(conv.id, {
+    archived: targetArchived,
+    archivedAt: targetArchived ? now : 0,
+    title: conv.title || "",
+    url: conv.url || "",
+    expiresAt: now + PENDING_ARCHIVE_TTL_MS,
+    seq: opSeq
+  });
+  if (targetArchived && projectUiState.selectedDetailConvId === conv.id && !uiState.lastPayload?.watchViewPrefs?.showArchived) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  if (!targetArchived && projectUiState.selectedDetailConvId === conv.id && uiState.lastPayload?.watchViewPrefs?.showArchived) {
+    projectUiState.selectedDetailConvId = "";
+  }
+  if (uiState.lastPayload) {
+    renderAutoApproval(uiState.lastPayload);
+  }
+  let nextPayload;
+  try {
+    nextPayload = await autoApprovalAction("set-conversation-archived", {
+      id: conv.id,
+      title: conv.title || "",
+      url: conv.url || "",
+      archived: targetArchived
+    });
+  } catch (err) {
+    const cur = pendingArchiveOps.get(conv.id);
+    if (cur && cur.seq === opSeq) {
+      pendingArchiveOps.delete(conv.id);
+      if (uiState.lastPayload) {
+        renderAutoApproval(uiState.lastPayload);
+      }
+    }
+    throw err;
+  }
+  const cur = pendingArchiveOps.get(conv.id);
+  if (cur && cur.seq === opSeq) {
+    pendingArchiveOps.delete(conv.id);
+  }
+  renderAutoApproval(nextPayload);
+  return nextPayload;
+}
+
 async function toggleConversationArchive(conv, desiredArchived) {
   if (!conv?.id) return;
   hideRichTooltip();
-  if (desiredArchived && projectUiState.selectedDetailConvId === conv.id && !uiState.lastPayload?.watchViewPrefs?.showArchived) {
-    projectUiState.selectedDetailConvId = "";
-  }
-  if (!desiredArchived && projectUiState.selectedDetailConvId === conv.id && uiState.lastPayload?.watchViewPrefs?.showArchived) {
-    projectUiState.selectedDetailConvId = "";
-  }
-  const nextPayload = await autoApprovalAction("set-conversation-archived", {
-    id: conv.id,
-    title: conv.title || "",
-    url: conv.url || "",
-    archived: desiredArchived
-  });
-  listInteractionState.lastTaskListRenderSig = "";
-  renderAutoApproval(nextPayload);
+  const targetArchived = desiredArchived === true;
+  await commitConversationArchive(conv, targetArchived);
   const shortTitle = truncateForFeedback(conv.title);
   showUndoableFeedback(
-    desiredArchived ? `「${shortTitle}」をアーカイブしました` : `「${shortTitle}」を通常一覧に戻しました`,
+    targetArchived ? `「${shortTitle}」をアーカイブしました` : `「${shortTitle}」を通常一覧に戻しました`,
     async () => {
-      const reverted = await autoApprovalAction("set-conversation-archived", {
-        id: conv.id,
-        title: conv.title || "",
-        url: conv.url || "",
-        archived: !desiredArchived
-      });
-      listInteractionState.lastTaskListRenderSig = "";
-      renderAutoApproval(reverted);
+      await commitConversationArchive(conv, !targetArchived);
     }
   );
 }
@@ -3306,14 +3467,12 @@ async function removeConversationFromList(conv) {
     wasArchived: conv.archived === true
   };
   const nextPayload = await autoApprovalAction("remove-conversation-entry", { id: conv.id });
-  listInteractionState.lastTaskListRenderSig = "";
   renderAutoApproval(nextPayload);
   const shortTitle = truncateForFeedback(snapshot.title);
   showUndoableFeedback(
     `「${shortTitle}」を一覧から除外しました`,
     async () => {
       const restored = await autoApprovalAction("restore-deleted-conversation", snapshot);
-      listInteractionState.lastTaskListRenderSig = "";
       renderAutoApproval(restored);
     }
   );
@@ -3363,7 +3522,6 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
         id: conv.id,
         pinned: !conv.pinned
       });
-      listInteractionState.lastTaskListRenderSig = "";
       renderAutoApproval(res);
     } catch (error) {
       showText(autoFeedback, error?.message || "ピン留め操作に失敗しました。");
@@ -3473,7 +3631,6 @@ function renderConvPill(conv, isWatchingStack, activeConvId, masterPaused, curre
         title: conv.title,
         mode: nextMode
       });
-      listInteractionState.lastTaskListRenderSig = "";
       renderAutoApproval(res);
     } catch (err) {
       showText(autoFeedback, err?.message || "Turbo切替に失敗しました。");
@@ -3601,12 +3758,15 @@ function createLogItemNode(item, showConvTitle = true) {
 
   const cmdText = item.command || item.detail || "";
   if (cmdText) {
+    const itemKey = `${item.at ?? ""}|${item.conversationId ?? ""}|${cmdText.slice(0, 80)}`;
     const pre = document.createElement("pre");
-    pre.className = "g-history-cmd";
+    pre.className = "g-history-cmd" + (uiState.expandedHistoryKeys.has(itemKey) ? " is-expanded" : "");
     pre.textContent = cmdText;
     pre.title = "クリックでコマンド全文を展開";
     pre.addEventListener("click", () => {
-      pre.classList.toggle("is-expanded");
+      const expanded = pre.classList.toggle("is-expanded");
+      if (expanded) uiState.expandedHistoryKeys.add(itemKey);
+      else uiState.expandedHistoryKeys.delete(itemKey);
     });
     card.append(pre);
   }
@@ -3614,8 +3774,28 @@ function createLogItemNode(item, showConvTitle = true) {
 }
 
 function renderHistory(payload) {
+  if (!payload) return;
+  if (uiState.activeTab !== "logs") {
+    uiState.historyDirty = true;
+    return;
+  }
+  uiState.historyDirty = false;
   const history = payload.history ?? [];
   const merged = buildMergedConversations(payload);
+
+  const historySigParts = [
+    uiState.groupBy,
+    uiState.filterConv,
+    uiState.filterOutcome,
+    uiState.filterQuery.trim().toLowerCase(),
+    merged.length,
+    history.length,
+    ...merged.slice(0, 120).map((c) => `${c.id}:${c.title}`),
+    ...history.slice(0, 200).map((h) => `${h.at ?? ""}|${h.conversationId ?? ""}|${h.outcome ?? ""}|${(h.command || h.detail || "").slice(0, 48)}`)
+  ];
+  const nextHistorySig = historySigParts.join("\n");
+  if (nextHistorySig === uiState.lastHistoryRenderSig) return;
+  uiState.lastHistoryRenderSig = nextHistorySig;
 
   const prevValue = uiState.filterConv;
   const options = [new Option("すべての会話", "all")];
@@ -4036,6 +4216,52 @@ function clearListPointerDown() {
   }
 }
 
+const dockInteractionState = {
+  pointerDownInDock: false,
+  pointerDownTimer: null,
+  pendingArgs: null,
+  lastRenderSig: ""
+};
+
+function clearDockPointerDown() {
+  if (dockInteractionState.pointerDownTimer !== null) {
+    clearTimeout(dockInteractionState.pointerDownTimer);
+    dockInteractionState.pointerDownTimer = null;
+  }
+  if (!dockInteractionState.pointerDownInDock) return;
+  dockInteractionState.pointerDownInDock = false;
+  if (dockInteractionState.pendingArgs) {
+    const queued = dockInteractionState.pendingArgs;
+    dockInteractionState.pendingArgs = null;
+    setTimeout(() => {
+      if (!dockInteractionState.pointerDownInDock && queued) {
+        renderActiveTaskDock(...queued);
+      }
+    }, 0);
+  }
+}
+
+if (activeTaskDockSheet) {
+  activeTaskDockSheet.addEventListener("pointerdown", () => {
+    dockInteractionState.pointerDownInDock = true;
+    if (dockInteractionState.pointerDownTimer !== null) {
+      clearTimeout(dockInteractionState.pointerDownTimer);
+    }
+    dockInteractionState.pointerDownTimer = setTimeout(clearDockPointerDown, 1500);
+  }, true);
+}
+
+function findConnectedConvBtn(convId, fallbackEl = null) {
+  if (convId && watchGroupedContainer) {
+    const sel = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? `.g-conv-btn[data-conv-id="${CSS.escape(convId)}"]`
+      : `.g-conv-btn[data-conv-id="${String(convId).replace(/"/g, '\\"')}"]`;
+    const matched = watchGroupedContainer.querySelector(sel);
+    if (matched) return matched;
+  }
+  return fallbackEl && fallbackEl.isConnected ? fallbackEl : null;
+}
+
 if (watchGroupedContainer) {
   watchGroupedContainer.addEventListener("pointerdown", () => {
     listInteractionState.pointerDownInList = true;
@@ -4058,6 +4284,10 @@ if (watchGroupedContainer) {
 
     hideRichTooltip();
     const rowTitle = (target.querySelector(".g-conv-title")?.textContent || target.getAttribute("aria-label") || "").trim();
+    if (convId) {
+      markPendingFocus(convId);
+      projectUiState.selectedDetailConvId = convId;
+    }
     applyFastFocusResult({
       activeTab: convId ? {
         id: convId,
@@ -4066,7 +4296,9 @@ if (watchGroupedContainer) {
         title: rowTitle || "Gemini"
       } : null
     }, false);
-    target.classList.add("is-opening");
+    // 再描画後に接続中のボタン要素を再取得して is-opening を付与する（孤児ノード付与を防止）
+    let openingEl = findConnectedConvBtn(convId, target);
+    openingEl?.classList.add("is-opening");
     listInteractionState.focusInFlight = true;
     try {
       const nextPayload = await autoApprovalAction("focus-conversation", {
@@ -4078,19 +4310,30 @@ if (watchGroupedContainer) {
       applyFastFocusResult(nextPayload, true);
     } catch (error) {
       showText(autoFeedback, error?.message || "会話タブを開けませんでした。");
-      void refreshAutoApproval();
+      scheduleAutoApprovalRefresh();
     } finally {
       listInteractionState.focusInFlight = false;
-      target.classList.remove("is-opening");
+      openingEl?.classList.remove("is-opening");
+      const latestEl = findConnectedConvBtn(convId);
+      if (latestEl && latestEl !== openingEl) latestEl.classList.remove("is-opening");
     }
   });
 }
 
-window.addEventListener("pointerup", clearListPointerDown, true);
-window.addEventListener("pointercancel", clearListPointerDown, true);
-window.addEventListener("blur", clearListPointerDown);
+window.addEventListener("pointerup", () => {
+  clearListPointerDown();
+  clearDockPointerDown();
+}, true);
+window.addEventListener("pointercancel", () => {
+  clearListPointerDown();
+  clearDockPointerDown();
+}, true);
+window.addEventListener("blur", () => {
+  clearListPointerDown();
+  clearDockPointerDown();
+});
 
-function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, activeFilterTag, queryRaw, quotaState) {
+function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, activeFilterTag, queryRaw, quotaState, activeAttrFilters = []) {
   const parts = [
     activeTabId || "",
     masterPaused ? "1" : "0",
@@ -4104,6 +4347,7 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
     prefs.wrapTitles ? "1" : "0",
     Array.isArray(prefs.collapsedGroups) ? prefs.collapsedGroups.join(",") : "",
     activeFilterTag || "",
+    Array.isArray(activeAttrFilters) ? activeAttrFilters.map((f) => `${f.type}:${f.value}`).join(",") : "",
     queryRaw || "",
     quotaState?.limited ? "1" : "0"
   ];
@@ -4154,8 +4398,15 @@ function buildTaskListSignature(sections, activeTabId, masterPaused, prefs, acti
 let postFocusRefreshTimer = null;
 function applyFastFocusResult(res, scheduleFullSync = true) {
   if (!res) return;
+  autoApprovalRenderSeq += 1;
+  if (res.activeTab?.id) {
+    if (!scheduleFullSync) {
+      markPendingFocus(res.activeTab.id);
+    } else {
+      clearPendingFocusIfMatched(res.activeTab.id);
+    }
+  }
   if (res.config) {
-    listInteractionState.lastTaskListRenderSig = "";
     renderAutoApproval(res);
     return;
   }
@@ -4165,14 +4416,13 @@ function applyFastFocusResult(res, scheduleFullSync = true) {
       activeTab: res.activeTab ?? uiState.lastPayload.activeTab,
       smoothLoop: res.smoothLoop ?? uiState.lastPayload.smoothLoop
     };
-    listInteractionState.lastTaskListRenderSig = "";
     renderAutoApproval(patched);
   }
   if (scheduleFullSync) {
     if (postFocusRefreshTimer !== null) clearTimeout(postFocusRefreshTimer);
     postFocusRefreshTimer = setTimeout(() => {
       postFocusRefreshTimer = null;
-      void refreshAutoApproval();
+      scheduleAutoApprovalRefresh();
     }, 340);
   }
 }
@@ -4284,21 +4534,28 @@ function renderAutoApproval(payload) {
   title.className = "g-current-title";
 
   const activeAlreadyListed = Boolean(activeTab && merged.some((c) => c.id === activeTab.id));
+  const nextCurrentRowSig = activeTab && !activeAlreadyListed
+    ? `${activeTab.id}|${activeTab.title}|${activeTab.url}|${masterPaused ? "1" : "0"}`
+    : "HIDDEN";
   if (activeTab && !activeAlreadyListed) {
     if (addCardEl) addCardEl.hidden = false;
-    title.textContent = activeTab.title;
-    meta.append(label, title);
-    const activeConv = {
-      id: activeTab.id,
-      url: activeTab.url,
-      title: activeTab.title,
-      mode: "review",
-      watching: false
-    };
-    const currentModePill = createModePillButton(activeConv, masterPaused);
-    currentRow.replaceChildren(meta, currentModePill);
-  } else if (addCardEl) {
-    addCardEl.hidden = true;
+    if (nextCurrentRowSig !== uiState.lastCurrentRowSig && currentRow) {
+      uiState.lastCurrentRowSig = nextCurrentRowSig;
+      title.textContent = activeTab.title;
+      meta.append(label, title);
+      const activeConv = {
+        id: activeTab.id,
+        url: activeTab.url,
+        title: activeTab.title,
+        mode: "review",
+        watching: false
+      };
+      const currentModePill = createModePillButton(activeConv, masterPaused);
+      currentRow.replaceChildren(meta, currentModePill);
+    }
+  } else {
+    uiState.lastCurrentRowSig = "HIDDEN";
+    if (addCardEl) addCardEl.hidden = true;
   }
 
   // 互換カウント＆未オープン監視タブ行
@@ -4353,8 +4610,11 @@ function renderAutoApproval(payload) {
   }
 
   // v4.6.0: 開いている Gemini タスクが切り替わったら下段パネル（関連・詳細）を自動追従させる
+  // ただしクリック遷移中の pendingFocusConvId 保護期間中は古い activeTab.id で巻き戻さない
+  // （解除はサーバー確定応答の applyFastFocusResult(res, true) と TTL 失効のみで行う）
+  const protectedFocusId = getActivePendingFocusConvId();
   const activeConvObj = activeTab?.id ? merged.find((c) => c.id === activeTab.id) : null;
-  if (activeTab?.id && activeTab.id !== projectUiState.lastActiveTabId) {
+  if (activeTab?.id && activeTab.id !== projectUiState.lastActiveTabId && (!protectedFocusId || activeTab.id === protectedFocusId)) {
     projectUiState.lastActiveTabId = activeTab.id;
     projectUiState.selectedDetailConvId = activeTab.id;
   }
@@ -4365,7 +4625,9 @@ function renderAutoApproval(payload) {
     const targetProjectId = activeConvObj?.projectId && projectMap.has(activeConvObj.projectId)
       ? activeConvObj.projectId
       : "all";
-    if (targetProjectId !== effectiveProjectId) {
+    const autoFollowKey = `${activeTab.id}:${targetProjectId}`;
+    if (targetProjectId !== effectiveProjectId && projectUiState.lastAutoFollowSyncedKey !== autoFollowKey) {
+      projectUiState.lastAutoFollowSyncedKey = autoFollowKey;
       effectiveProjectId = targetProjectId;
       void autoApprovalAction("update-watch-view-prefs", {
         prefs: { selectedProjectId: targetProjectId, filterTag: "all" }
@@ -4750,7 +5012,8 @@ function renderAutoApproval(payload) {
         prefs,
         activeFilterTag,
         queryRaw,
-        payload.quotaState
+        payload.quotaState,
+        activeAttrFilters
       );
       if (nextTaskListSig !== listInteractionState.lastTaskListRenderSig) {
         listInteractionState.lastTaskListRenderSig = nextTaskListSig;
@@ -4832,7 +5095,8 @@ function renderAutoApproval(payload) {
   syncOpenObjectModalsAndHoverCard(scopedConvs, merged, projects, effectiveProjectId, activeFilterTag, masterPaused);
 
   // v4.12.0: 下部パネルは常に現在表示中のタスク・会話（activeTab）とデータ同期する
-  if (payload.activeTab?.id) {
+  // ただしクリック遷移中の pendingFocusConvId 保護中は古い activeTab.id への巻き戻りを防ぐ
+  if (payload.activeTab?.id && !protectedFocusId) {
     projectUiState.selectedDetailConvId = payload.activeTab.id;
   }
   const dockFallbackConv = activeConvObj || (payload.activeTab?.id
@@ -4866,6 +5130,11 @@ function renderAutoApproval(payload) {
   renderHistory(payload);
   renderDashboardTab();
 
+  // 再描画でツールチップのアンカーが DOM から外れていたら即座に閉じる
+  if (richTooltipAnchor && !richTooltipAnchor.isConnected) {
+    hideRichTooltip();
+  }
+
   if (openMenuCtx) {
     const updatedConv = merged.find((c) => c.id === openMenuCtx.convId) ??
       (activeTab?.id === openMenuCtx.convId
@@ -4884,28 +5153,45 @@ function renderAutoApproval(payload) {
   }
 }
 
-let autoApprovalRenderSeq = 0;
-
 async function refreshAutoApproval() {
+  if (autoApprovalRefreshState.inFlight) {
+    autoApprovalRefreshState.rerunRequested = true;
+    return;
+  }
+  autoApprovalRefreshState.inFlight = true;
   const seq = ++autoApprovalRenderSeq;
   try {
     const payload = await autoApprovalAction("status");
+    // 飛行中にミューテーションまたは新しいリクエストが始まっていたら古い応答を破棄
     if (seq < autoApprovalRenderSeq) return;
+    if (inFlightMutations > 0) return;
     renderAutoApproval(payload);
   } catch {
     if (seq < autoApprovalRenderSeq) return;
+    if (inFlightMutations > 0) return;
     showText(autoFeedback, "自動承認の状態を取得できませんでした。");
+  } finally {
+    autoApprovalRefreshState.inFlight = false;
+    if (autoApprovalRefreshState.rerunRequested) {
+      autoApprovalRefreshState.rerunRequested = false;
+      scheduleAutoApprovalRefresh({ delayMs: 60 });
+    }
   }
 }
 
 async function pollWatchedConversations() {
+  if (pollWatchedInFlight || inFlightMutations > 0) return;
+  pollWatchedInFlight = true;
   const seq = ++autoApprovalRenderSeq;
   try {
     const payload = await autoApprovalAction("poll-watched");
     if (seq < autoApprovalRenderSeq) return;
+    if (inFlightMutations > 0) return;
     renderAutoApproval(payload);
   } catch {
     // 一時的な通信失敗は次回サイクルで再取得
+  } finally {
+    pollWatchedInFlight = false;
   }
 }
 
@@ -5477,21 +5763,8 @@ function connectPanelKeepalive() {
     panelKeepalivePort = chrome.runtime.connect({ name: "gemini-panel-keepalive" });
     panelKeepalivePort.onMessage.addListener((msg) => {
       if (msg?.source !== "gemini-gravity-sync") return;
+      // SQLite drain は db-worker.mjs の BroadcastChannel("gemini-gravity-sync") が自動実行するためここでは二重 drain しない
       queueSidebarAwareAutoApprovalRefresh();
-      if (sqliteUiState.ready && sqliteUiState.client) {
-        void sqliteUiState.client.drain().then((res) => {
-          if (res?.stats) {
-            sqliteUiState.stats = res.stats;
-            sqliteUiState.summaries = res.summaries || sqliteUiState.summaries;
-            renderSqliteStatusUi();
-            if (uiState.watchFilterQuery?.trim()) {
-              scheduleSqliteSearch(uiState.watchFilterQuery);
-            } else if (res.drained > 0 && uiState.lastPayload) {
-              renderAutoApproval(uiState.lastPayload);
-            }
-          }
-        }).catch(() => {});
-      }
     });
     panelKeepalivePort.onDisconnect.addListener(() => {
       panelKeepalivePort = null;
@@ -5527,10 +5800,17 @@ void autoApprovalAction("sync-official-sidebar-now")
   })
   .catch(() => {});
 setInterval(() => {
-  if (!document.hidden && !modeMenuState.open && !listInteractionState.pointerDownInList && !listInteractionState.focusInFlight) {
+  if (
+    !document.hidden &&
+    !modeMenuState.open &&
+    !listInteractionState.pointerDownInList &&
+    !listInteractionState.focusInFlight &&
+    !dockInteractionState.pointerDownInDock &&
+    inFlightMutations === 0
+  ) {
     void pollWatchedConversations();
   }
-}, 4000);
+}, 10_000);
 
 
 usageStripBtn?.addEventListener("click", () => {
@@ -5896,6 +6176,43 @@ function renderDashboardTab() {
     tabDashboardBadge.textContent = String(blockedCount + errorNodeCount > 0 ? blockedCount + errorNodeCount : schedules.length);
   }
 
+  // 非表示タブ中は DOM 構築・タイマー生成をスキップし dirty フラグだけ立てる
+  if (uiState.activeTab !== "dashboard") {
+    uiState.dashboardDirty = true;
+    if (dashboardState.countdownTimer) {
+      clearInterval(dashboardState.countdownTimer);
+      dashboardState.countdownTimer = null;
+    }
+    return;
+  }
+  uiState.dashboardDirty = false;
+
+  const dashSig = JSON.stringify([
+    dashboardState.syncOpen,
+    dashboardState.lastSyncAt,
+    dashboardState.lastSyncSource,
+    dashboardState.lastSyncError,
+    dashboardState.settings,
+    live.openCount,
+    live.turboCount,
+    live.todayApprovals,
+    live.pendingTabs.map((t) => [t.tabId, t.id, t.title]),
+    blockedItems,
+    schedules,
+    nodes
+  ]);
+  if (dashSig === uiState.lastDashboardRenderSig) {
+    if (!dashboardState.countdownTimer) {
+      dashboardState.countdownTimer = setInterval(() => {
+        if (uiState.activeTab !== "dashboard") return;
+        const el = document.querySelector("#gd-countdown-val");
+        if (el) el.textContent = computeNextSparkCountdown(dashboardState.data?.spark_snapshot?.schedules ?? []);
+      }, 1000);
+    }
+    return;
+  }
+  uiState.lastDashboardRenderSig = dashSig;
+
   // 1. 2x2 Clickable Braun KPI Grid
   const firstSchedConv = schedules[0]?.channel_conversation_id || null;
   const firstPendingTab = live.pendingTabs[0] || null;
@@ -6120,11 +6437,13 @@ function renderDashboardTab() {
     nodesCard
   );
 
-  if (dashboardState.countdownTimer) clearInterval(dashboardState.countdownTimer);
-  dashboardState.countdownTimer = setInterval(() => {
-    const el = document.querySelector("#gd-countdown-val");
-    if (el) el.textContent = computeNextSparkCountdown(dashboardState.data?.spark_snapshot?.schedules ?? []);
-  }, 1000);
+  if (!dashboardState.countdownTimer) {
+    dashboardState.countdownTimer = setInterval(() => {
+      if (uiState.activeTab !== "dashboard") return;
+      const el = document.querySelector("#gd-countdown-val");
+      if (el) el.textContent = computeNextSparkCountdown(dashboardState.data?.spark_snapshot?.schedules ?? []);
+    }, 1000);
+  }
 }
 
 async function initDashboardTab() {
@@ -6387,6 +6706,9 @@ const viewSortOptions = [
 ];
 
 function renderWatchViewControls(prefs) {
+  const nextSig = `${prefs?.groupBy || ""}|${prefs?.sortBy || ""}`;
+  if (nextSig === uiState.lastWatchViewControlsSig) return;
+  uiState.lastWatchViewControlsSig = nextSig;
   const gObj = viewGroupOptions.find((o) => o.key === prefs.groupBy) ?? viewGroupOptions[0];
   const sObj = viewSortOptions.find((o) => o.key === prefs.sortBy) ?? viewSortOptions[0];
   if (watchViewPillLabel) {
@@ -6652,14 +6974,13 @@ async function triggerRealtimeSidebarSync(fullCrawl = false) {
   setSqliteFeedback(fullCrawl ? "公式サイドバーを末尾まで自動走査しています…" : "公式サイドバーと会話内容を同期中…");
   try {
     const res = await autoApprovalAction(fullCrawl ? "crawl-official-sidebar" : "sync-official-sidebar-now");
-    renderAutoApproval(res);
     if (sqliteUiState.ready && sqliteUiState.client) {
       const drained = await sqliteUiState.client.drain();
       if (drained?.stats) sqliteUiState.stats = drained.stats;
       if (drained?.summaries) sqliteUiState.summaries = drained.summaries;
       renderSqliteStatusUi();
-      renderAutoApproval(res);
     }
+    renderAutoApproval(res);
     if (fullCrawl) {
       const cnt = res?.crawlResult?.count ?? 0;
       const msg = res?.crawlResult?.ok
@@ -6849,6 +7170,8 @@ function showRichTooltip(anchor) {
     richTooltipSub.hidden = !sub;
   }
   richTooltipEl.hidden = false;
+  // 計測中の left:0 / top:0 での一瞬の表示フラッシュを防ぐ
+  richTooltipEl.style.visibility = "hidden";
   richTooltipEl.style.left = "0px";
   richTooltipEl.style.top = "0px";
   const r = anchor.getBoundingClientRect();
@@ -6861,6 +7184,7 @@ function showRichTooltip(anchor) {
   if (top < 8) top = r.bottom + 8;
   richTooltipEl.style.left = `${Math.round(left)}px`;
   richTooltipEl.style.top = `${Math.round(top)}px`;
+  richTooltipEl.style.visibility = "";
   richTooltipEl.classList.add("is-visible");
 }
 
@@ -7397,8 +7721,14 @@ void (async () => {
 
 function getSelectedDetailConv(payload, fallbackActiveConv = null, preMerged = null) {
   const merged = Array.isArray(preMerged) ? preMerged : (payload ? buildMergedConversations(payload) : []);
+  const protectedFocusId = getActivePendingFocusConvId();
+  if (protectedFocusId && projectUiState.selectedDetailConvId === protectedFocusId) {
+    const protectedFound = merged.find((c) => c.id === protectedFocusId);
+    if (protectedFound) return protectedFound;
+    if (fallbackActiveConv && fallbackActiveConv.id === protectedFocusId) return fallbackActiveConv;
+  }
   const activeId = payload?.activeTab?.id;
-  if (activeId) {
+  if (activeId && (!protectedFocusId || activeId === protectedFocusId)) {
     const activeFound = merged.find((c) => c.id === activeId);
     if (activeFound) return activeFound;
     if (fallbackActiveConv && fallbackActiveConv.id === activeId) return fallbackActiveConv;
@@ -7565,7 +7895,6 @@ function renderRelatedTasksIntoLowerDock(targetConv, merged, projects, masterPau
           id: conv.id,
           pinned: !conv.pinned
         });
-        listInteractionState.lastTaskListRenderSig = "";
         renderAutoApproval(res);
       } catch (error) {
         showText(autoFeedback, error?.message || "ピン留め操作に失敗しました。");
@@ -7648,7 +7977,10 @@ function renderRelatedTasksIntoLowerDock(targetConv, merged, projects, masterPau
     }
 
     btn.addEventListener("click", async () => {
-      projectUiState.selectedDetailConvId = conv.id;
+      if (conv.id) {
+        markPendingFocus(conv.id);
+        projectUiState.selectedDetailConvId = conv.id;
+      }
       pill.classList.add("is-opening");
       try {
         applyFastFocusResult({
@@ -7755,6 +8087,10 @@ function buildP2ConnectedTaskRow(conv, bulletColor, rightNode = null) {
   }
 
   rowBtn.addEventListener("click", async () => {
+    if (conv.id) {
+      markPendingFocus(conv.id);
+      projectUiState.selectedDetailConvId = conv.id;
+    }
     rowBtn.classList.add("is-opening");
     try {
       applyFastFocusResult({
@@ -7798,6 +8134,11 @@ function setSubtabLabelWithCount(btn, label, count) {
 
 function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null) {
   if (!activeTaskDockEl) return;
+  // 下段パネル内での pointerdown〜pointerup 中は再描画を保留し、クリック取りこぼしとアニメ破棄を防ぐ
+  if (dockInteractionState.pointerDownInDock) {
+    dockInteractionState.pendingArgs = [activeConv, projects, masterPaused, merged];
+    return;
+  }
   const allMerged = Array.isArray(merged) ? merged : (uiState.lastPayload ? buildMergedConversations(uiState.lastPayload) : []);
   const targetConv = getSelectedDetailConv(uiState.lastPayload, activeConv, allMerged);
   activeTaskDockEl.hidden = false;
@@ -7807,6 +8148,65 @@ function renderActiveTaskDock(activeConv, projects, masterPaused, merged = null)
   }
 
   syncDockSubtabsUi();
+
+  const relatedPreview = targetConv ? computeRelatedTasks(targetConv, allMerged) : [];
+  const catModalOpen = Boolean(categoriesListModalBackdrop && !categoriesListModalBackdrop.hidden && categoriesModalMode === "assign");
+  const activeAttrFiltersNow = getActiveAttributeFilters();
+  const dockSig = JSON.stringify([
+    targetConv ? [
+      targetConv.id,
+      targetConv.title,
+      targetConv.mode || "",
+      Boolean(targetConv.watching),
+      Boolean(targetConv.pinned),
+      Boolean(targetConv.archived),
+      targetConv.nativeStatus || "",
+      targetConv.projectId || "",
+      targetConv.effectiveCategory || "other",
+      targetConv.customTags || [],
+      targetConv.autoTags || [],
+      targetConv.approvedCount || 0,
+      targetConv.deepSummary ? [
+        targetConv.deepSummary.turnCount || 0,
+        targetConv.deepSummary.charCount || 0,
+        targetConv.deepSummary.codeLangs || [],
+        (targetConv.deepSummary.lastUserPreview || "").slice(0, 120),
+        (targetConv.deepSummary.lastModelPreview || "").slice(0, 120)
+      ] : null,
+      targetConv.resources || null
+    ] : null,
+    Boolean(masterPaused),
+    (Array.isArray(projects) ? projects : []).map((p) => [p.id, p.name, p.color, p.defaultMode || ""]),
+    projectUiState.dockTab || "meta",
+    projectUiState.p2ProjPopoverOpen,
+    projectUiState.p2CatPopoverOpen,
+    projectUiState.p2InlineNewProjOpen,
+    projectUiState.p2SiblingsExpandedForId || "",
+    projectUiState.p2SelectedTagLens || "",
+    projectUiState.p2SummaryOpen,
+    catModalOpen,
+    uiState.lastPayload?.watchViewPrefs?.selectedProjectId || "all",
+    activeAttrFiltersNow.map((f) => `${f.type}:${f.value}`),
+    relatedPreview.map((r) => [
+      r.conv.id,
+      r.conv.title,
+      r.conv.mode || "",
+      Boolean(r.conv.watching),
+      Boolean(r.conv.pinned),
+      Boolean(r.conv.archived),
+      r.conv.nativeStatus || "",
+      r.conv.projectId || "",
+      r.conv.project?.color || "",
+      r.conv.approvedCount || 0,
+      r.sameProject,
+      r.sharedTags,
+      r.sameRepo
+    ])
+  ]);
+  if (dockSig === dockInteractionState.lastRenderSig) {
+    return;
+  }
+  dockInteractionState.lastRenderSig = dockSig;
 
   const projCardEl = document.querySelector("#dock-p2-project-card");
   const projDropdownBtn = document.querySelector("#dock-proj-dropdown-btn");
@@ -8563,7 +8963,6 @@ document.querySelector("#dock-filter-project-btn")?.addEventListener("click", ()
   void autoApprovalAction("update-watch-view-prefs", {
     prefs: { selectedProjectId: nextProj }
   }).then((nextPayload) => {
-    listInteractionState.lastTaskListRenderSig = "";
     renderAutoApproval(nextPayload);
   });
 });
@@ -8724,7 +9123,6 @@ document.querySelector("#dock-filter-tag-btn")?.addEventListener("click", async 
     const nextPayload = await autoApprovalAction("update-watch-view-prefs", {
       prefs: { activeFilters: next }
     });
-    listInteractionState.lastTaskListRenderSig = "";
     renderAutoApproval(nextPayload);
   } catch (error) {
     showText(autoFeedback, error?.message || "タグ絞り込みの更新に失敗しました。");
@@ -8945,6 +9343,21 @@ function renderObjectBarAndFilters(merged, projects, effectiveProjectId, activeF
   }
 
   if (!watchActiveFiltersEl) return;
+  const activeAttrFiltersForSig = getActiveAttributeFilters(prefs);
+  const objectBarSig = JSON.stringify([
+    effectiveProjectId,
+    selectedProj ? [selectedProj.id, selectedProj.name, selectedProj.color] : null,
+    activeFilterTag,
+    effectiveShowArchived,
+    archivedCount,
+    Boolean(prefs?.turboOnly),
+    prefs?.sortBy || "sidebar",
+    merged.length,
+    visibleCount,
+    activeAttrFiltersForSig.map((f) => `${f.type}:${f.value}:${f.label || ""}`)
+  ]);
+  if (objectBarSig === uiState.lastObjectBarRenderSig) return;
+  uiState.lastObjectBarRenderSig = objectBarSig;
   const chips = [];
 
   if (effectiveProjectId !== "all") {
@@ -9702,18 +10115,57 @@ function closeTaskHoverCardImmediate() {
 
 function syncOpenObjectModalsAndHoverCard(scopedConvs, allMerged, projects, effectiveProjectId, activeFilterTag, masterPaused) {
   if (projectsListModalBackdrop && !projectsListModalBackdrop.hidden) {
-    renderProjectsListModal(scopedConvs, projects, effectiveProjectId);
+    const pSig = JSON.stringify([
+      effectiveProjectId,
+      projects.map((p) => [p.id, p.name, p.color, p.defaultMode || ""]),
+      scopedConvs.map((c) => [c.id, c.projectId || ""])
+    ]);
+    if (pSig !== uiState.lastProjectsModalSig) {
+      uiState.lastProjectsModalSig = pSig;
+      renderProjectsListModal(scopedConvs, projects, effectiveProjectId);
+    }
+  } else {
+    uiState.lastProjectsModalSig = "";
   }
   if (tagsListModalBackdrop && !tagsListModalBackdrop.hidden) {
-    renderTagsListModal(scopedConvs, activeFilterTag);
+    const tSig = JSON.stringify([
+      activeFilterTag,
+      tagsModalSearchInput?.value || "",
+      scopedConvs.map((c) => [c.id, c.tags || []])
+    ]);
+    if (tSig !== uiState.lastTagsModalSig) {
+      uiState.lastTagsModalSig = tSig;
+      renderTagsListModal(scopedConvs, activeFilterTag);
+    }
+  } else {
+    uiState.lastTagsModalSig = "";
   }
   if (hoverCardState.open && hoverCardState.convId) {
     const updated = allMerged.find((c) => c.id === hoverCardState.convId);
     if (updated) {
-      renderTaskHoverCardContent(updated, projects, masterPaused);
+      const hSig = JSON.stringify([
+        updated.id,
+        updated.title,
+        updated.mode || "",
+        Boolean(updated.watching),
+        Boolean(updated.pinned),
+        Boolean(updated.archived),
+        updated.nativeStatus || "",
+        updated.approvedCount || 0,
+        updated.projectId || "",
+        Boolean(masterPaused),
+        updated.tags || []
+      ]);
+      if (hSig !== uiState.lastHoverCardSig) {
+        uiState.lastHoverCardSig = hSig;
+        renderTaskHoverCardContent(updated, projects, masterPaused);
+      }
     } else {
+      uiState.lastHoverCardSig = "";
       closeTaskHoverCardImmediate();
     }
+  } else {
+    uiState.lastHoverCardSig = "";
   }
 }
 
