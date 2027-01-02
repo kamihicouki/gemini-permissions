@@ -335,10 +335,16 @@ export function installAgyController() {
   chrome.action.onClicked.addListener((tab) => {
     const tabId = tab?.id;
     const windowId = tab?.windowId;
-    void Promise.any([
-      chrome.sidePanel.open({ windowId }),
-      ...(Number.isInteger(tabId) ? [chrome.sidePanel.open({ tabId })] : [])
-    ]).catch(console.error);
+    // windowId 指定の sidePanel.open を優先し、失敗時または未取得時のみ tabId へフォールバックして二重 open 競合を防ぐ
+    const openPanelPromise = Number.isInteger(windowId)
+      ? chrome.sidePanel.open({ windowId }).catch((err) => {
+          if (Number.isInteger(tabId)) {
+            return chrome.sidePanel.open({ tabId });
+          }
+          throw err;
+        })
+      : (Number.isInteger(tabId) ? chrome.sidePanel.open({ tabId }) : Promise.resolve());
+    void openPanelPromise.catch(console.error);
     void (async () => {
       const { surface, actionClickMode } = await getSurfacePreference();
       const target = actionClickMode === 'last' ? surface : actionClickMode;

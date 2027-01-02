@@ -3988,13 +3988,21 @@ body {
 
 /* ==================== v4.2.0: SQLite FTS5 検索バー・同期UI・深層メタ表示 ==================== */
 .g-search-meta-bar {
+  position: absolute;
+  top: 40px;
+  left: 8px;
+  right: 8px;
+  z-index: 25;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: -2px;
-  padding: 2px 2px 0;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: var(--g-flat-sheet, var(--g-card));
+  border: 1px solid var(--g-flat-divider, var(--g-border));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
 }
 
 .g-search-meta-bar[hidden] {
@@ -5150,6 +5158,7 @@ body {
 }
 
 .g-obj-list {
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -7240,24 +7249,12 @@ body {
   color: var(--g-text);
 }
 
-/* Hide noisy green ✓N pills and yellow ⚡ bolts at rest; show quietly on hover */
+/* .is-pure-row では通常時・ホバー時ともカウント/Turbo バッジを非表示に統一し横幅変動を 0px にする */
 .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row:not(:hover) .g-pure-count-badge,
-.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row:not(:hover) .g-pure-turbo-badge {
-  display: none !important;
-}
-
-.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row:hover .g-pure-count-badge {
-  background: var(--g-liquid-tonal-2);
-  color: var(--g-muted);
-  font-weight: 550;
-  font-size: 10.5px;
-  padding: 1px 6px;
-}
-
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row:not(:hover) .g-pure-turbo-badge,
+.g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row:hover .g-pure-count-badge,
 .g-square-panel.is-upper .g-conv-pill.is-dense-row.is-pure-row:hover .g-pure-turbo-badge {
-  opacity: 0.62;
-  filter: grayscale(1);
-  font-size: 11px;
+  display: none !important;
 }
 
 /* 2. Lower Panel: Pattern 2 Proportions & 1-Row Slim Header */
@@ -9168,19 +9165,38 @@ body {
   margin: 6px var(--g-flat-pad-x) 0;
 }
 
-#panel-watch.is-v45-split > .g-feedback {
+#panel-watch.is-v45-split > .g-feedback,
+#auto-approval-feedback {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 60;
   margin: 0;
-  padding: 0 var(--g-flat-pad-x);
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--g-flat-sheet, var(--g-card));
+  color: var(--g-text);
+  border: 1px solid var(--g-flat-divider, var(--g-border));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  font-size: 11.5px;
+  line-height: 1.35;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: auto;
 }
 
-#panel-watch.is-v45-split > .g-feedback:not(:empty) {
-  padding-top: 4px;
-  padding-bottom: 2px;
+#panel-watch.is-v45-split > .g-feedback:empty,
+#auto-approval-feedback:empty {
+  display: none !important;
 }
 
 .g-square-panel,
 .g-square-panel.is-upper,
 .g-square-panel.is-lower {
+  position: relative;
   width: 100%;
   aspect-ratio: 1 / 1 !important;
   background: var(--g-flat-sheet) !important;
@@ -9320,6 +9336,7 @@ body {
 .g-square-panel.is-upper .g-grouped-container {
   padding: 1px 6px 8px !important;
   gap: 1px !important;
+  scrollbar-gutter: stable;
 }
 
 /* 4. Lower 1:1 Panel ①: 1-Line Header + 1-Line Attribute Bar + Left Color-Line Lists */
@@ -9358,6 +9375,7 @@ body {
 
 .g-square-panel.is-lower .g-lower-body.is-p2-body {
   padding: 2px var(--g-flat-pad-x) 8px !important;
+  scrollbar-gutter: stable;
 }
 
 .g-dock-pane.is-p2-pane {
