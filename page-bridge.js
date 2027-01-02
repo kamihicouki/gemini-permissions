@@ -699,6 +699,16 @@
     return;
   }
 
+  // v2 以前のブリッジはグローバルデリゲートを持たずネイティブ API を直接ラップ済みのため、
+  // 再注入時にラッパーを積み増すと isNativelyHidden() の破綻や IO/RO/fetch の二重通知が起きる。
+  // ここでは SPA ブリッジ参照のみ最新へ更新して二重ラップを防ぎ、
+  // コア側のホットスワップはタブ再読み込み後（デリゲート生成後）から有効化する。
+  const legacyBridge = globalThis[bridgeKey];
+  if (legacyBridge && !globalThis[coreDelegateKey]) {
+    legacyBridge.navigateSpa = globalThis[spaBridgeKey]?.navigateSpa;
+    return;
+  }
+
   const bootGraceMs = 15_000;
   const observerReflushThrottleMs = 180;
   const activeAttr = "data-gemini-permissions-active";

@@ -477,3 +477,54 @@ test("ホットスワップ: 再注入時に SPA ブリッジをクリーン dis
   xhr.send("body");
   assert.deepEqual(env.getXhrCounts(), { open: 1, send: 1 });
 });
+
+test("旧 v2 ブリッジ（デリゲート未生成）注入済みタブへの再注入でネイティブ API を二重ラップしない", () => {
+  const env = createDomSandbox({ hidden: true });
+  const w = env.sandbox;
+
+  // 旧 v2 ブリッジ（__geminiPermissionsCoreDelegate なし）が事前導入されている状態を模擬
+  const legacyBridge = { version: 2, navigateSpa: null };
+  w.__geminiPermissionsPageBridge = legacyBridge;
+
+  let oldSpaDisposeCalls = 0;
+  w.__geminiPermissionsSpaNavBridge = {
+    version: 3,
+    bootId: "legacy99",
+    dispose() {
+      oldSpaDisposeCalls += 1;
+    }
+  };
+
+  // 注入前の API 参照とリスナー数を記録
+  const beforeRaf = w.requestAnimationFrame;
+  const beforeIO = w.IntersectionObserver;
+  const beforeRO = w.ResizeObserver;
+  const beforeFetch = w.fetch;
+  const beforeXhrOpen = w.XMLHttpRequest.prototype.open;
+  const beforeXhrSend = w.XMLHttpRequest.prototype.send;
+  const beforeHiddenGet = Object.getOwnPropertyDescriptor(w.Document.prototype, "hidden").get;
+  const beforeDocVisCount = env.listenerAddCounts.document.get("visibilitychange") || 0;
+  const beforeWinVisCount = env.listenerAddCounts.window.get("visibilitychange") || 0;
+
+  env.runBridge();
+
+  // コア側のラッパーは積み増さず、ネイティブ（既存 v2 ラッパー）参照を一切変更しないこと
+  assert.equal(w.requestAnimationFrame, beforeRaf);
+  assert.equal(w.IntersectionObserver, beforeIO);
+  assert.equal(w.ResizeObserver, beforeRO);
+  assert.equal(w.fetch, beforeFetch);
+  assert.equal(w.XMLHttpRequest.prototype.open, beforeXhrOpen);
+  assert.equal(w.XMLHttpRequest.prototype.send, beforeXhrSend);
+  assert.equal(Object.getOwnPropertyDescriptor(w.Document.prototype, "hidden").get, beforeHiddenGet);
+  assert.equal(env.listenerAddCounts.document.get("visibilitychange") || 0, beforeDocVisCount);
+  assert.equal(env.listenerAddCounts.window.get("visibilitychange") || 0, beforeWinVisCount);
+  assert.equal(w.__geminiPermissionsCoreDelegate, undefined);
+  assert.equal(w.__geminiPermissionsPageBridge, legacyBridge);
+  assert.equal(w.__geminiPermissionsPageBridge.version, 2);
+
+  // SPA ブリッジのみクリーン dispose のうえ最新へ更新され、legacyBridge.navigateSpa 参照も最新化されること
+  assert.equal(oldSpaDisposeCalls, 1);
+  assert.equal(w.__geminiPermissionsSpaNavBridge.version, 3);
+  assert.equal(w.__geminiPermissionsSpaNavBridge.revision, 1);
+  assert.equal(legacyBridge.navigateSpa, w.__geminiPermissionsSpaNavBridge.navigateSpa);
+});
